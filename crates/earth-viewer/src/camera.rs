@@ -56,9 +56,11 @@ impl View {
         if let Some(alt) = self.alt {
             query.push_str(&format!("&alt={alt:.1}"));
         }
+        // A heading that rounds to 360 is written as 0.
+        let heading = (self.heading * 10.0).round() / 10.0 % 360.0;
         query.push_str(&format!(
-            "&range={:.1}&heading={:.1}&pitch={:.1}",
-            self.range, self.heading, self.pitch
+            "&range={:.1}&heading={heading:.1}&pitch={:.1}",
+            self.range, self.pitch
         ));
         query
     }
@@ -213,9 +215,15 @@ impl Pose {
     /// `right` metres across it, carrying the camera's turn with the ground beneath it.
     pub fn pan(&mut self, forward: f64, right: f64) {
         let up = geo::up(self.pos);
-        let ahead = (self.forward() - up * self.forward().dot(up))
-            .try_normalize()
-            .unwrap_or_else(|| self.rot * DVec3::Y);
+        // Looking straight down, the forward's level part is rounding noise: ahead is the
+        // top of the screen.
+        let level = |v: DVec3| v - up * v.dot(up);
+        let ahead = if self.forward().dot(up).abs() < 0.9999 {
+            level(self.forward())
+        } else {
+            level(self.rot * DVec3::Y)
+        }
+        .normalize();
         let across = ahead.cross(up);
         let height = self.height();
         let (lat, lon, _) = geo::geodetic(self.pos + ahead * forward + across * right);
@@ -423,6 +431,37 @@ mod tests {
         assert!(close(geo::geodetic(middle.target).2, 0.0, 1e-3));
         assert!(close(stockholm.toward(&paris, 0.25).heading, 355.0, 1e-9));
         assert!(close(stockholm.toward(&paris, 0.75).heading, 5.0, 1e-9));
+    }
+
+    #[test]
+    fn a_pan_looking_straight_down_moves_toward_the_top_of_the_screen() {
+        for heading in [0.0, 90.0, 200.0] {
+            let mut pose = Pose::look_at(&Look {
+                target: geo::ecef(48.858, 2.295, 0.0),
+                range: 1_600.0,
+                heading,
+                pitch: -90.0,
+            });
+            let start = pose.pos;
+            pose.pan(1_000.0, 0.0);
+            let (east, north, _) = geo::enu(48.858, 2.295);
+            let moved = (pose.pos - start).normalize();
+            let facing = north * heading.to_radians().cos() + east * heading.to_radians().sin();
+            assert!(
+                moved.dot(facing) > 0.999,
+                "{heading}: {}",
+                moved.dot(facing)
+            );
+        }
+    }
+
+    #[test]
+    fn a_heading_that_rounds_to_north_is_written_as_zero() {
+        assert!(
+            view(1.0, 2.0, 0.0, 10.0, 359.97, -30.0)
+                .query()
+                .contains("&heading=0.0&")
+        );
     }
 
     #[test]
