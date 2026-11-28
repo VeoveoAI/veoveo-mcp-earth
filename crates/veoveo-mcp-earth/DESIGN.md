@@ -106,7 +106,10 @@ makes under `target/globe/`, at the root of its app origin, so the page and ever
 | `/shims.js`, `/libktx_read.js`, `/libktx_read.wasm`, `/draco/…` | The KTX2 and Draco decoders |
 | `/tiles/v1/3dtiles/…` | The [Map Tiles forwarder](#map-tiles-forwarding) |
 
-The files say `Cache-Control: no-cache`, so the browser revalidates them. The page sets `window.__tt_draco_base` to
+The files say `Cache-Control: no-cache`, so the browser revalidates them. A CDN in front of the origin may still keep
+scripts for hours (Cloudflare turns a `.js` file's `no-cache` into `max-age=14400`, and leaves the page and the WASM
+alone), so the page names `shims.js`, the glue and the WASM with the build's digest in a `v` query parameter, which
+`openshell/run` writes into it: a page always loads the glue and the WASM of one build. The page sets `window.__tt_draco_base` to
 `/draco/` before the shims load. The globe attaches Google's root tileset at `/tiles/v1/3dtiles/root.json` on its own
 origin, with no key, and resolves the tileset's absolute paths under `/tiles`, so every request it makes reaches the
 forwarder.

@@ -11,6 +11,12 @@ wasm-bindgen --target web --no-typescript --remove-name-section --remove-produce
     target/wasm32-unknown-unknown/wasm-release/earth-viewer.wasm
 cp -R crates/earth-viewer/web/. target/globe/
 rm -f target/globe/README.md
+# The page names its scripts and the WASM with the build's digest: a CDN in front of the
+# origin may keep scripts for hours whatever the origin says, and the glue and the WASM
+# must come from the same build.
+build=$(cat target/globe/earth_viewer.js target/globe/earth_viewer_bg.wasm target/globe/shims.js \
+    | sha256sum | cut -c1-16)
+sed -i "s/__BUILD__/$build/g" target/globe/index.html
 gzip --best --keep --force target/globe/earth_viewer_bg.wasm target/globe/earth_viewer.js \
     target/globe/libktx_read.wasm target/globe/libktx_read.js target/globe/draco/draco_decoder_gltf.wasm
 cargo build --locked --release --bin veoveo-mcp-earth

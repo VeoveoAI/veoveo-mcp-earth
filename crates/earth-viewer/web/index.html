@@ -40,7 +40,8 @@
   </style>
   <!-- The Draco decoder comes from this origin; the shims must know before they load. -->
   <script>window.__tt_draco_base = "/draco/";</script>
-  <script src="/shims.js"></script>
+  <!-- Each `v` is the build's digest, which openshell/run writes: a new build's scripts are new URLs. -->
+  <script src="/shims.js?v=__BUILD__"></script>
 </head>
 <body data-state="loading">
 <canvas id="globe" oncontextmenu="return false"></canvas>
@@ -91,9 +92,9 @@
     document.getElementById("no-webgpu").hidden = false;
     report("failed", "this browser has no WebGPU adapter");
   } else {
-    const { default: init } = await import("/earth_viewer.js");
+    const { default: init } = await import("/earth_viewer.js?v=__BUILD__");
     // Bevy ends its start function with an exception so that the browser keeps the event loop.
-    init().catch((error) => {
+    init({ module_or_path: "/earth_viewer_bg.wasm?v=__BUILD__" }).catch((error) => {
       if (!String(error).includes("Using exceptions for control flow")) report("failed", error);
     });
   }
