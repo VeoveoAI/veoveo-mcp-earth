@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Earth</title>
+<style>
+  :root { --bg: #ffffff; --fg: #1d2330; --muted: #5b6475; --line: #dde2ea; --accent: #1f5fbf; --accent-fg: #ffffff; }
+  [data-theme="dark"] { --bg: #171b22; --fg: #e8ecf2; --muted: #9aa4b5; --line: #2c3340; --accent: #6aa3ff; --accent-fg: #0d1420; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  h1 { margin: 0; font-size: 16px; font-weight: 600; }
+  #place { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin: 0; }
+  #fields div { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+  #fields dt { color: var(--muted); font-size: 12px; }
+  #fields dd { margin: 0; font-variant-numeric: tabular-nums; }
+  button { align-self: flex-start; font: inherit; padding: 7px 14px; border: 0; border-radius: 6px; background: var(--accent); color: var(--accent-fg); cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  #status { margin: 0; color: var(--muted); min-height: 1.4em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Earth</h1>
+  <p id="place">The whole Earth</p>
+  <dl id="fields" hidden></dl>
+  <button id="open" type="button">Open the globe</button>
+  <p id="status" role="status"></p>
+</main>
+<script>
+/*APP_SCRIPT*/
+(() => {
+  "use strict";
+  // The whole Earth, when nothing names a place.
+  const WHOLE_EARTH = { lat: 20, lon: 0, height: 20000000, heading: 0, pitch: -90 };
+  let asked = null;
+  let link = null;
+  const $ = (id) => document.getElementById(id);
+  const degrees = (value, positive, negative) =>
+    `${Math.abs(value).toFixed(4)}° ${value >= 0 ? positive : negative}`;
+  const metres = (value) => value >= 10000 ? `${(value / 1000).toLocaleString("en", { maximumFractionDigits: 0 })} km` : `${value.toLocaleString("en", { maximumFractionDigits: 0 })} m`;
+  const show = (view) => {
+    if (!view) return;
+    $("place").textContent = `${degrees(view.lat, "N", "S")}, ${degrees(view.lon, "E", "W")}`;
+    const fields = [["Height", metres(view.height)], ["Heading", `${Math.round(view.heading)}°`], ["Pitch", `${Math.round(view.pitch)}°`]];
+    $("fields").replaceChildren(...fields.map(([name, value]) => {
+      const cell = document.createElement("div");
+      const dt = document.createElement("dt");
+      const dd = document.createElement("dd");
+      dt.textContent = name;
+      dd.textContent = value;
+      cell.append(dt, dd);
+      return cell;
+    }));
+    $("fields").hidden = false;
+  };
+  const number = (value) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+  // A host hands the arguments of the call that opened this App, or the query of its
+  // page; both are a stranger's text, so only the view's numbers are taken.
+  const admit = (args) => {
+    if (!args || typeof args !== "object") return null;
+    const view = {};
+    for (const key of ["lat", "lon", "height", "heading", "pitch"]) {
+      const value = number(typeof args[key] === "string" ? Number(args[key]) : args[key]);
+      if (value !== undefined) view[key] = value;
+    }
+    return view.lat !== undefined && view.lon !== undefined ? view : null;
+  };
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent) return;
+    const message = event.data;
+    if (!message || message.jsonrpc !== "2.0") return;
+    if (message.method === "ui/notifications/tool-input") {
+      asked = admit(message.params && message.params.arguments) || asked;
+      if (asked) show({ heading: 0, pitch: -45, height: 1500, ...asked });
+    }
+    if (message.method === "ui/notifications/tool-result") {
+      const result = message.params && message.params.structuredContent;
+      if (result && typeof result.url === "string" && result.view) {
+        link = result;
+        show(result.view);
+      }
+    }
+  });
+  $("open").addEventListener("click", async () => {
+    $("open").disabled = true;
+    $("status").textContent = "Opening the globe…";
+    try {
+      if (!link) link = await veoveoApp.tool("open_view", asked || WHOLE_EARTH);
+      show(link.view);
+      await veoveoApp.openLink(link.url);
+      $("status").textContent = "";
+    } catch (error) {
+      $("status").textContent = String(error.message || error);
+    } finally {
+      $("open").disabled = false;
+    }
+  });
+  veoveoApp.connect("earth-globe").catch((error) => {
+    $("status").textContent = String(error.message || error);
+  });
+})();
+</script>
+</body>
+</html>

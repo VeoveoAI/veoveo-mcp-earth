@@ -1,0 +1,138 @@
+//! The hosted process: register with the Hub, connect with the registration's database
+//! login, hold a process instance and declare the usage kinds, then serve MCP under the
+//! mount and the globe on the app origin until SIGTERM or Ctrl-C or until the instance
+//! loses its lock. Process stop preserves native resume credentials.
+mod config;
+mod registration;
+
+use std::{net::SocketAddr, sync::Arc};
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use veoveo_hub_sdk::{
+    PublicDeployment, TelemetryGuard,
+    hosting::{Hosted, HostedServer},
+    init_server_telemetry,
+    registration::client::Registration,
+};
+use veoveo_store::{Instance, PlatformStore, StoreConfig};
+use veoveo_usage::UsageStore;
+
+use crate::{
+    globe,
+    mcp::{self, EarthMcp},
+    tiles::{EarthUsage, Forwarder, LedgerSessions},
+};
+
+use config::Args;
+
+pub async fn run() -> Result<()> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = dotenvy::dotenv();
+    let args = Args::parse();
+    let deployment = args.public_deployment()?;
+    let declaration = mcp::registration(&deployment, args.deployment_id)?;
+    mcp::REGISTRATION
+        .set(declaration.clone())
+        .map_err(|_| anyhow::anyhow!("the registration was declared twice"))?;
+    mcp::force_setup();
+    if args.describe_registration {
+        let metadata = registration::prepare(&args, declaration)?;
+        serde_json::to_writer_pretty(std::io::stdout().lock(), &metadata)?;
+        println!();
+        return Ok(());
+    }
+    let _telemetry: TelemetryGuard =
+        init_server_telemetry("veoveo-mcp-earth", "info,veoveo_mcp_earth=debug")?;
+    let app = mcp::app_document().context("building the App's document")?;
+    let (client, registration, http) = registration::register(&args, declaration).await?;
+    // Process stop preserves saved native registration; explicit retirement and the
+    // Hub's existing orphan grace remain separate.
+    let issued = registration.clone();
+    let mut served = None;
+    let maintained = client
+        .maintain(registration, async {
+            served = Some(serve(&args, &deployment, &issued, http, app).await);
+        })
+        .await;
+    if let Err(error) = maintained {
+        tracing::warn!(%error, "registration lifecycle failed");
+    }
+    served.context("the registration ended before serving finished")?
+}
+
+/// Connect with the registration's database login, declare the usage kinds and serve
+/// until SIGTERM or Ctrl-C, or until the process instance loses its lock.
+async fn serve(
+    args: &Args,
+    deployment: &PublicDeployment,
+    registration: &Registration,
+    http: reqwest::Client,
+    app: veoveo_hub_sdk::apps::AppHtml,
+) -> Result<()> {
+    let grant = registration
+        .database()
+        .context("the Hub issued no database login")?;
+    let store = PlatformStore::connect(
+        StoreConfig::builder(grant.url.as_str(), grant.password.clone())
+            .username(grant.username.as_str())
+            .build()?,
+    )
+    .await
+    .context("connecting to the installation database")?;
+    let instance = Arc::new(
+        Instance::start(&store, &crate::server())
+            .await
+            .context("starting the process instance")?,
+    );
+    let usage = UsageStore::new(store.clone());
+    let kinds: Vec<_> = EarthUsage::ALL
+        .iter()
+        .map(|kind| kind.declaration())
+        .collect();
+    usage
+        .declare_as_server(&kinds)
+        .await
+        .context("declaring the usage kinds")?;
+    let origin = registration.app_origin().cloned();
+    match &origin {
+        Some(origin) => tracing::info!(%origin, "serving the globe on the app origin"),
+        None => tracing::warn!("the Hub named no app origin; the globe is not served"),
+    }
+    if args.google_maps_api_key.is_none() {
+        tracing::warn!(
+            provider = crate::tiles::PROVIDER,
+            "no GOOGLE_MAPS_API_KEY: the Map Tiles provider is not attached, and the forwarder answers 503"
+        );
+    }
+    let forwarder = Forwarder::new(
+        args.tiles_upstream.clone(),
+        args.google_maps_api_key.clone(),
+        Arc::new(LedgerSessions(usage)),
+    )?;
+    let domain = EarthMcp::new(app, origin.clone());
+    let ready_instance = instance.clone();
+    let hosted = HostedServer::for_domain::<EarthMcp>()
+        .deployment(deployment, args.allow_loopback_hosts)?
+        .allowed_hosts(args.allowed_hosts.iter().cloned())
+        .internal_trust(registration.access_tokens(), http)?
+        .handler(move || Hosted::new(domain.clone()))
+        .authenticated_routes(globe::router(&args.globe_directory, forwarder))
+        .app_origin(origin)
+        // The SDK's anonymous /readyz is installed only after native registration,
+        // the database connection and the usage declaration succeeded.
+        .readiness(move || {
+            let instance = ready_instance.clone();
+            async move { !instance.is_lost() }
+        })
+        .build();
+    let served = tokio::select! {
+        served = hosted.serve(SocketAddr::from(([0, 0, 0, 0], args.port))) => served,
+        () = instance.lost() => Err(anyhow::anyhow!("the process instance lost its lock")),
+    };
+    if let Err(error) = instance.shutdown().await {
+        tracing::warn!(%error, "the process instance did not stop cleanly");
+    }
+    store.close().await;
+    served
+}
