@@ -14,7 +14,10 @@ use veoveo_hub_sdk::{
     server_contract::McpServerSetup,
 };
 
-use crate::contract::{EarthPermission, OpenViewRequest, ViewLink};
+use crate::{
+    contract::{EarthPermission, FindPlaceRequest, FoundPlaces, OpenViewRequest, ViewLink},
+    places::Geocoder,
+};
 
 pub use app::{APP_URI, app_document};
 pub use declarations::{REGISTRATION, registration};
@@ -33,13 +36,43 @@ pub fn force_setup() {
 pub struct EarthMcp {
     app: AppHtml,
     origin: Option<AppOrigin>,
+    geocoder: Option<Geocoder>,
 }
 
 impl EarthMcp {
     /// The server's domain: the App's document and the app origin the Hub named, under
     /// which `open_view` writes the globe's link.
     pub fn new(app: AppHtml, origin: Option<AppOrigin>) -> Self {
-        Self { app, origin }
+        Self {
+            app,
+            origin,
+            geocoder: None,
+        }
+    }
+
+    /// The place search `find_place` asks; without one it answers an error.
+    pub fn with_geocoder(mut self, geocoder: Geocoder) -> Self {
+        self.geocoder = Some(geocoder);
+        self
+    }
+
+    async fn find_place(
+        &self,
+        request: FindPlaceRequest,
+        context: RequestContext<RoleServer>,
+    ) -> Result<FoundPlaces, ToolError> {
+        let geocoder = self.geocoder.as_ref().ok_or_else(|| {
+            ToolError::Rejected("this server has no place search configured".to_owned())
+        })?;
+        let identity = veoveo_hub_sdk::hosting::hub_identity(&context)?;
+        let actor = veoveo_usage::UsageActor {
+            tenant: identity.authority.tenant.clone(),
+            principal: identity.actor.id.clone(),
+        };
+        geocoder
+            .find(actor, &request)
+            .await
+            .map_err(|error| ToolError::Rejected(error.to_string()))
     }
 
     async fn open_view(
@@ -83,6 +116,11 @@ static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
             "Make the link that opens the Earth globe, Google's photorealistic 3D tiles, at a view: the camera looks at the point `lat`, `lon` (at `alt` metres above the ellipsoid, or on the surface when omitted) from `range` metres away, facing `heading` degrees from north and looking `pitch` degrees below the horizon, with optional labelled `markers`. A signed-in person opens `url`; the App opens it for them.",
             policy(),
             |domain, request, context| async move { domain.open_view(request, context).await },
+        )
+        .tool::<FindPlaceRequest, _, _>(
+            "Find places by name or address with Google's Geocoding API: up to five, the likeliest first, each with its address, its point and a `view` that frames it, to pass to `open_view`. Each search is billed to the installation.",
+            policy(),
+            |domain, request, context| async move { domain.find_place(request, context).await },
         )
         .app(
             AppBuilder::new(app(), APP_NAME)

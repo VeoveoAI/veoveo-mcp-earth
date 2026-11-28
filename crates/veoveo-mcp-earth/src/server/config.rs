@@ -57,6 +57,9 @@ pub(super) struct Args {
     /// Where the forwarder sends the globe's Map Tiles requests.
     #[arg(long, env = "EARTH_TILES_UPSTREAM", default_value = crate::tiles::GOOGLE_TILES)]
     pub tiles_upstream: Url,
+    /// Where the place search asks Google's Geocoding API.
+    #[arg(long, env = "EARTH_PLACES_UPSTREAM", default_value = crate::places::GOOGLE_MAPS)]
+    pub places_upstream: Url,
     #[arg(long, env = "VEOVEO_ALLOW_LOOPBACK_HOSTS", default_value_t = false)]
     pub allow_loopback_hosts: bool,
     #[arg(

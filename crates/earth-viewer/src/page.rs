@@ -1,6 +1,6 @@
 //! The page around the canvas (`web/index.html`): the state its loading screen follows,
-//! the commands its buttons queue, the compass needle, and the markers drawn over the
-//! globe. Elements are found by id each time; the page owns them.
+//! the commands its buttons and search box queue, the compass needle, and the markers
+//! drawn over the globe. Elements are found by id each time; the page owns them.
 use wasm_bindgen::JsCast as _;
 
 fn document() -> Option<web_sys::Document> {
@@ -28,6 +28,44 @@ pub fn take_commands() -> Vec<String> {
     let commands = queue.iter().filter_map(|value| value.as_string()).collect();
     queue.set_length(0);
     commands
+}
+
+/// A place the search box chose: its view and the label for its marker.
+pub struct Flight {
+    pub view: crate::camera::View,
+    pub label: String,
+}
+
+/// `fly {"view":{…},"label":"…"}`, as the search box queues it.
+pub fn flight(command: &str) -> Option<Flight> {
+    let json = command.strip_prefix("fly ")?;
+    let value = js_sys::JSON::parse(json).ok()?;
+    let get =
+        |object: &wasm_bindgen::JsValue, key: &str| js_sys::Reflect::get(object, &key.into()).ok();
+    let view = get(&value, "view")?;
+    let number = |key: &str| {
+        get(&view, key)
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+    };
+    let label: String = get(&value, "label")?
+        .as_string()?
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    Some(Flight {
+        view: crate::camera::View {
+            lat: number("lat")?.clamp(-90.0, 90.0),
+            lon: number("lon")?.clamp(-180.0, 180.0),
+            alt: number("alt"),
+            range: number("range")?.clamp(1.0, 40_000_000.0),
+            heading: number("heading").unwrap_or(0.0).rem_euclid(360.0),
+            pitch: number("pitch").unwrap_or(-45.0).clamp(-90.0, 0.0),
+        },
+        label,
+    })
 }
 
 /// Turn the compass needle so that it points north while the camera faces `heading`.

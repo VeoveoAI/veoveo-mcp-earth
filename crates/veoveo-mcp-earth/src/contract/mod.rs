@@ -4,9 +4,11 @@
 mod calls;
 pub use calls::EarthProvider;
 mod permissions;
+mod place;
 mod resource;
 mod view;
 
 pub use permissions::{EarthPermission, EarthScope};
+pub use place::{FindPlaceRequest, FoundPlaces, MAX_PLACES, Place, PlaceError, framing_range};
 pub use resource::{EarthDocument, EarthResource, EarthResourceError};
 pub use view::{Marker, OpenViewRequest, View, ViewError, ViewLink};

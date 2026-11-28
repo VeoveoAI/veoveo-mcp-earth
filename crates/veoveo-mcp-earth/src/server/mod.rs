@@ -21,7 +21,9 @@ use veoveo_usage::UsageStore;
 use crate::{
     globe,
     mcp::{self, EarthMcp},
-    tiles::{EarthUsage, Forwarder, LedgerSessions},
+    places::Geocoder,
+    tiles::Forwarder,
+    usage::{EarthUsage, LedgerStore},
 };
 
 use config::Args;
@@ -105,19 +107,25 @@ async fn serve(
             "no GOOGLE_MAPS_API_KEY: the Map Tiles provider is not attached, and the forwarder answers 503"
         );
     }
+    let ledger = Arc::new(LedgerStore(usage));
     let forwarder = Forwarder::new(
         args.tiles_upstream.clone(),
         args.google_maps_api_key.clone(),
-        Arc::new(LedgerSessions(usage)),
+        ledger.clone(),
     )?;
-    let domain = EarthMcp::new(app, origin.clone());
+    let geocoder = Geocoder::new(
+        args.places_upstream.clone(),
+        args.google_maps_api_key.clone(),
+        ledger,
+    )?;
+    let domain = EarthMcp::new(app, origin.clone()).with_geocoder(geocoder.clone());
     let ready_instance = instance.clone();
     let hosted = HostedServer::for_domain::<EarthMcp>()
         .deployment(deployment, args.allow_loopback_hosts)?
         .allowed_hosts(args.allowed_hosts.iter().cloned())
         .internal_trust(registration.access_tokens(), http)?
         .handler(move || Hosted::new(domain.clone()))
-        .authenticated_routes(globe::router(&args.globe_directory, forwarder))
+        .authenticated_routes(globe::router(&args.globe_directory, forwarder, geocoder))
         .app_origin(origin)
         // The SDK's anonymous /readyz is installed only after native registration,
         // the database connection and the usage declaration succeeded.

@@ -1,16 +1,18 @@
-//! The app origin's router: the globe's built files at the origin's root and the Map
-//! Tiles forwarder under `/tiles/`. The files hold nothing private; the browser
+//! The app origin's router: the globe's built files at the origin's root, the Map Tiles
+//! forwarder under `/tiles/` and the place search at `/places`. The files hold nothing private; the browser
 //! revalidates them, and takes the gzip copies `openshell/run` makes.
 use std::path::Path;
 
 use axum::{Router, http::header};
 use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
 
-use crate::tiles::Forwarder;
+use crate::{places::Geocoder, tiles::Forwarder};
 
-/// The router for the globe's files in `directory` and the forwarder.
-pub fn router(directory: &Path, forwarder: Forwarder) -> Router {
-    files(directory).merge(forwarder.router())
+/// The router for the globe's files in `directory`, the forwarder and the place search.
+pub fn router(directory: &Path, forwarder: Forwarder, geocoder: Geocoder) -> Router {
+    files(directory)
+        .merge(forwarder.router())
+        .merge(geocoder.router())
 }
 
 fn files(directory: &Path) -> Router {

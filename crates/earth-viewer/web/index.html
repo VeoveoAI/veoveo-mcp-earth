@@ -37,6 +37,18 @@
       box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45); box-sizing: border-box; }
     .marker .label { padding: 2px 7px; border-radius: 5px; background: rgba(12, 16, 24, 0.78); font-size: 12.5px; }
     .marker[hidden] { display: none; }
+    #search { position: fixed; top: 12px; left: 12px; z-index: 2; width: min(360px, calc(100vw - 88px)); margin: 0; }
+    #query { box-sizing: border-box; width: 100%; height: 40px; padding: 0 14px; border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 20px; background: rgba(12, 16, 24, 0.78); color: #e8ecf2; font: inherit; outline: none; }
+    #query:focus { border-color: #7fb2ff; }
+    #query::placeholder { color: #9aa6b8; }
+    #results { list-style: none; margin: 6px 0 0; padding: 4px; border-radius: 12px; background: rgba(12, 16, 24, 0.9);
+      border: 1px solid rgba(255, 255, 255, 0.12); }
+    #results[hidden] { display: none; }
+    #results button { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none;
+      color: #e8ecf2; font: inherit; text-align: left; cursor: pointer; }
+    #results button:hover, #results button:focus-visible { background: rgba(127, 178, 255, 0.16); outline: none; }
+    #results .note { padding: 8px 10px; color: #9aa6b8; }
   </style>
   <!-- The Draco decoder comes from this origin; the shims must know before they load. -->
   <script>window.__tt_draco_base = "/draco/";</script>
@@ -44,8 +56,12 @@
   <script src="/shims.js?v=__BUILD__"></script>
 </head>
 <body data-state="loading">
-<canvas id="globe" oncontextmenu="return false"></canvas>
+<canvas id="globe" tabindex="0" oncontextmenu="return false"></canvas>
 <div id="markers"></div>
+<form id="search" role="search" autocomplete="off">
+  <input id="query" type="search" maxlength="200" placeholder="Search for a place" aria-label="Search for a place">
+  <ul id="results" hidden></ul>
+</form>
 <div id="controls">
   <button id="north" type="button" title="North up" aria-label="Turn the view north up">
     <svg viewBox="0 0 24 24" aria-hidden="true"><g id="needle"><path d="M12 3l3.2 9H8.8z" fill="#ff5a4f"/><path d="M12 21l-3.2-9h6.4z" fill="#e8ecf2"/></g></svg>
@@ -67,6 +83,11 @@
   };
   // The globe drains this queue every frame: "north" and "down" from the buttons.
   window.earthCommands = [];
+  // A control clicked with the mouse hands the keyboard back to the globe, so the keys
+  // keep moving it; one pressed from the keyboard keeps the focus.
+  const globe = document.getElementById("globe");
+  const back = (event) => { if (event.detail > 0) globe.focus({ preventScroll: true }); };
+  for (const id of ["north", "down", "copy"]) document.getElementById(id).addEventListener("click", back);
   const command = (name) => () => window.earthCommands.push(name);
   document.getElementById("north").addEventListener("click", command("north"));
   document.getElementById("down").addEventListener("click", command("down"));
@@ -78,6 +99,51 @@
     clearTimeout(hide);
     hide = setTimeout(() => toast.classList.remove("shown"), 1600);
   };
+  // The place search: the server asks Google's Geocoding API; choosing a place queues a
+  // flight there for the globe, marked with what the person typed.
+  const query = document.getElementById("query");
+  const results = document.getElementById("results");
+  const note = (text) => {
+    const item = document.createElement("li");
+    item.className = "note";
+    item.textContent = text;
+    results.replaceChildren(item);
+    results.hidden = false;
+  };
+  const choose = (place, label) => {
+    window.earthCommands.push("fly " + JSON.stringify({ view: place.view, label }));
+    results.hidden = true;
+    globe.focus({ preventScroll: true });
+  };
+  document.getElementById("search").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const text = query.value.trim();
+    if (!text) return;
+    note("Searching…");
+    try {
+      const answer = await fetch(`/places?q=${encodeURIComponent(text)}`);
+      const body = await answer.json();
+      if (!answer.ok) return note(body.detail || `The search failed (${answer.status})`);
+      if (!body.places.length) return note("Nothing found");
+      results.replaceChildren(...body.places.map((place) => {
+        const item = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = place.address;
+        button.addEventListener("click", () => choose(place, text));
+        item.append(button);
+        return item;
+      }));
+      results.hidden = false;
+      if (body.places.length === 1) choose(body.places[0], text);
+    } catch (error) {
+      note(`The search failed: ${error.message || error}`);
+    }
+  });
+  query.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") { results.hidden = true; globe.focus({ preventScroll: true }); }
+  });
+
   // The address follows the view, so the link is the page's own address.
   document.getElementById("copy").addEventListener("click", async () => {
     try {

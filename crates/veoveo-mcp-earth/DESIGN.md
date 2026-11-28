@@ -55,13 +55,14 @@ port         8809
 
 ## Domain Contract
 
-The server answers one question for a caller: how do I show a person this place?
+The server answers two questions for a caller: where is this place, and how do I show a person it?
 
 | Surface | Name | Permission | Result |
 |---|---|---|---|
 | Tool | `open_view` | `earth.globe.view` | `ViewLink`: the view, its markers, the app origin's URL that opens the globe there, and the App's URI |
+| Tool | `find_place` | `earth.globe.view` | `FoundPlaces`: up to five places Google's Geocoding API finds for a name or an address, each with its address, its point and a view that frames it |
 | App | `ui://earth/globe` | `earth.globe.view` | The place a view shows and the button that opens the globe there |
-| App origin | `earth.{apps domain}` | `earth.globe.view` | The globe's page, its files and the Map Tiles forwarder |
+| App origin | `earth.{apps domain}` | `earth.globe.view` | The globe's page, its files, the Map Tiles forwarder and the page's place search |
 | Resource | `earth://docs`, `earth://docs/{doc_id}`, `earth://contract` | `earth.globe.view` | The embedded documents and the contract declaration |
 | Skill | `skill://earth/fly-earth/SKILL.md` | `earth.globe.view` | The skill's manifest from `skills/get` and its text from `resources/read` |
 
@@ -105,6 +106,7 @@ makes under `target/globe/`, at the root of its app origin, so the page and ever
 | `/earth_viewer.js`, `/earth_viewer_bg.wasm` | The globe, and its gzip copies |
 | `/shims.js`, `/libktx_read.js`, `/libktx_read.wasm`, `/draco/…` | The KTX2 and Draco decoders |
 | `/tiles/v1/3dtiles/…` | The [Map Tiles forwarder](#map-tiles-forwarding) |
+| `/places?q=…` | The [place search](#place-search), for the page's search box |
 
 The files say `Cache-Control: no-cache`, so the browser revalidates them. A CDN in front of the origin may still keep
 scripts for hours (Cloudflare turns a `.js` file's `no-cache` into `max-age=14400`, and leaves the page and the WASM
@@ -142,7 +144,10 @@ wheel notch and a double-click move the camera over a few frames rather than at 
 
 The page draws its controls over the globe: a compass whose needle points north, which turns the view north-up around
 the point at the centre of the screen when clicked; a button that tilts the view to look straight down at that point;
-and a button that copies the page's address, which holds the current view. Until the first tiles are on screen the page
+and a button that copies the page's address, which holds the current view. A search box at the top left asks the
+[place search](#place-search) for what the person types and lists what it finds; choosing a place flies the camera there
+along a great circle, rising on a long flight, marks it with what the person typed, and puts its point on the surface
+found beneath it. Until the first tiles are on screen the page
 shows the sky's gradient and says the Earth is loading. A marker is drawn where its point falls on the screen, and not
 when the point is behind the camera or beyond the Earth's horizon. Any input stops a turn or tilt the buttons began.
 
@@ -184,13 +189,27 @@ the real key never enters the sandbox; a request that carried anything else ther
 instance the profile is not attached to has no `GOOGLE_MAPS_API_KEY`, and the forwarder answers 503 with a problem that
 names the missing provider.
 
+The same binding takes the Geocoding API's route for the [place search](#place-search).
+
 A request without `session` opens a session, which Google bills as a root request. Before forwarding one, the server
 records one `earth.map_tiles_session` in the usage ledger for the person whose forwarded token came with it. Requests in a
 session are not billed and are not recorded. The SDK's `UsageLedger` is built from a Task runtime, which this server
 does not run, so the server declares its kind and appends its records through core's `UsageStore` with its own database
 login, the calls `UsageLedger` makes inside. A record the ledger refuses refuses the request.
 
-### The App
+### Place Search
+
+`find_place` and the app origin's `GET /places?q=…` find places by name or address with Google's Geocoding API,
+`GET https://maps.googleapis.com/maps/api/geocode/json?address=…`, which takes the same key as the tiles: the server
+sends the placeholder in `GOOGLE_MAPS_API_KEY` as `key`, and the profile `vv-factory-map-tiles` binds it at that route
+as it does at the tiles'. A query is 1 to 200 characters. Google bills each request, so before sending one the server
+records one `earth.geocoding_request` in the usage ledger for the person whose forwarded token came with it; a record
+the ledger refuses refuses the search. The server stores nothing, and its log names neither a query nor a URL.
+
+Each place found is its address as Google writes it, its point, and a view of the point with `alt` left to the
+globe: `range` one and a half times the diagonal of the area Google gives for the place, from 300 m to 20,000 km,
+heading north, and pitch −45 below 100 km of range and −90 above, so a building is seen from a few hundred metres and a
+country from space. Google's `ZERO_RESULTS` is an empty list; any other status Google answers is an error that names it.
 
 `ui://earth/globe` is one self-contained document in [veoveo-hub-ui](https://github.com/VeoveoAI/veoveo-hub-ui)'s look,
 with its bridge. It shows the view it was given, from `open_view`'s result or from the arguments the host hands it, or the

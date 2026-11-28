@@ -49,6 +49,10 @@ const TILT_PER_PX: f64 = 0.005;
 const LOOK_PER_PX: f64 = 0.002;
 /// How long the compass's and the top-down button's turns take, seconds.
 const TURN_S: f32 = 0.8;
+/// A flight to a place found takes this long, and a second more for every thousand
+/// kilometres, up to the longest.
+const FLIGHT_S: f32 = 1.5;
+const FLIGHT_LONGEST_S: f32 = 4.0;
 /// How often the address bar follows the view, seconds.
 const ADDRESS_EVERY_S: f32 = 0.5;
 /// How often the opening view's point, and the markers, look for the surface beneath them.
@@ -125,8 +129,10 @@ struct Globe {
     markers: Vec<Marker>,
     /// A wheel or double-click zoom still gliding: where to, and the notches left.
     zoom: Option<(ZoomTarget, f64)>,
-    /// A turn the compass or the top-down button began.
+    /// A turn the compass or the top-down button began, or a flight to a place found.
     turn: Option<Turn>,
+    /// The marker of the last place the search box flew to.
+    searched: Option<usize>,
     /// The last left press, for double-clicks: seconds since start and where.
     last_press: Option<(f64, Vec2)>,
     since_surface: f32,
@@ -164,10 +170,14 @@ enum ZoomTarget {
     Along(DVec3),
 }
 
+/// A turn the compass or the top-down button began, or a flight to a place found.
 struct Turn {
     from: Look,
     to: Look,
     elapsed: f32,
+    seconds: f32,
+    /// A flight's place: its point goes on the surface found beneath it on arrival.
+    then: Option<View>,
 }
 
 #[derive(Clone, Copy)]
@@ -205,6 +215,7 @@ impl Globe {
             markers,
             zoom: None,
             turn: None,
+            searched: None,
             last_press: None,
             since_surface: SURFACE_EVERY_S,
             anchor: None,
@@ -613,12 +624,14 @@ fn control(
                 );
             }
             if around != 0.0 {
-                globe.pose.tilt(centre, around * KEY_TURN_PER_S * dt, 0.0);
+                // E turns the view to the right: the heading grows.
+                globe.pose.tilt(centre, -around * KEY_TURN_PER_S * dt, 0.0);
             }
         }
     }
 
-    // The page's buttons: north up, and straight down, around the centre.
+    // The page's buttons turn north up or straight down around the centre; its search box
+    // flies to the place chosen and marks it.
     for command in page::take_commands() {
         let (centre, _) = centre_point(&globe, &tiles, size);
         let now = globe.pose.view_of(centre);
@@ -628,16 +641,35 @@ fn control(
             heading: now.heading,
             pitch: now.pitch,
         };
-        let to = match command.as_str() {
-            "north" => Look {
-                heading: 0.0,
-                ..from
-            },
-            "down" => Look {
-                pitch: -90.0,
-                ..from
-            },
-            _ => continue,
+        let (to, seconds, then) = match command.as_str() {
+            "north" => (
+                Look {
+                    heading: 0.0,
+                    ..from
+                },
+                TURN_S,
+                None,
+            ),
+            "down" => (
+                Look {
+                    pitch: -90.0,
+                    ..from
+                },
+                TURN_S,
+                None,
+            ),
+            command => {
+                let Some(flight) = page::flight(command) else {
+                    continue;
+                };
+                let view = flight.view;
+                let found = surface_under(&globe, &tiles, view.lat, view.lon);
+                let to = view.look(found.unwrap_or(0.0));
+                let apart_km = (to.target - from.target).length() / 1_000.0;
+                let seconds = (FLIGHT_S + apart_km as f32 / 1_000.0).min(FLIGHT_LONGEST_S);
+                mark(&mut globe, view.lat, view.lon, flight.label);
+                (to, seconds, view.alt.is_none().then_some(view))
+            }
         };
         globe.opening = None;
         globe.zoom = None;
@@ -645,6 +677,8 @@ fn control(
             from,
             to,
             elapsed: 0.0,
+            seconds,
+            then,
         });
     }
 
@@ -667,13 +701,39 @@ fn control(
     }
     if let Some(mut turn) = globe.turn.take() {
         turn.elapsed += time.delta_secs();
-        let s = ease(f64::from(turn.elapsed / TURN_S));
+        let s = ease(f64::from(turn.elapsed / turn.seconds));
         globe.pose = Pose::look_at(&turn.from.toward(&turn.to, s));
         if s < 1.0 {
             globe.turn = Some(turn);
+        } else if let Some(view) = turn.then {
+            globe.opening = Some(Opening { view, found: None });
         }
     }
     globe.pose.level();
+}
+
+/// Mark a place the search found with what the person typed: the search's marker moves
+/// there, after the page's own markers.
+fn mark(globe: &mut Globe, lat: f64, lon: f64, label: String) {
+    if label.is_empty() {
+        return;
+    }
+    let marker = Marker {
+        lat,
+        lon,
+        label,
+        alt: 0.0,
+    };
+    match globe.searched {
+        Some(index) => globe.markers[index] = marker,
+        None if globe.markers.len() < MAX_MARKERS => {
+            globe.searched = Some(globe.markers.len());
+            globe.markers.push(marker);
+        }
+        None => return,
+    }
+    let labels: Vec<String> = globe.markers.iter().map(|m| m.label.clone()).collect();
+    page::make_markers(&labels);
 }
 
 /// Until the person moves, the opening view's point sits on the surface found beneath

@@ -8,9 +8,16 @@ description: Send a person to a place on the Earth, in a globe of Google's photo
 The Earth server shows a globe of Google's photorealistic 3D tiles on its own web origin. You send a person there with a
 link; you do not see the globe yourself.
 
+## Find a place
+
+When you know a place's name or address but not its coordinates, call `earth__find_place` with it as `query`, such as
+`"Eiffel Tower"` or `"Stortorget 2, Stockholm"`. It answers up to five places, the likeliest first, each with its
+`address`, `lat`, `lon` and a `view` that frames it. Pick the one the person means; if several fit, ask. Each search is
+billed to the installation, so search once for what you need.
+
 ## Send a person to a place
 
-Call `earth__open_view` with the `lat` and `lon` of the place to look at, in degrees. The globe puts that point at the
+Call `earth__open_view` with the `lat` and `lon` of the place to look at, in degrees, or with a found place's `view`. The globe puts that point at the
 centre of the screen and finds the ground beneath it, so you do not need its elevation. Choose the rest by what they want
 to see:
 
@@ -39,6 +46,7 @@ The controls are CesiumJS's:
 - Drag with Shift and the left button to look around from where the camera is.
 - Arrow keys or W A S D move over the ground, + and − zoom, Q and E turn.
 - The compass turns the view north up, a button looks straight down, and another copies a link to the view.
+- The search box at the top left finds a place by name or address and flies there.
 
 The globe needs WebGPU: a current Chrome, Edge, Safari or Firefox.
 

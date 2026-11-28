@@ -1,7 +1,7 @@
 //! The globe on a developer's own machine, without a Hub: the server's app origin at
 //! `http://localhost:8809`, behind the SDK's own authentication with the test Hub's
 //! tokens, forwarding to Google with the key in `GOOGLE_MAPS_API_KEY`. The sessions it
-//! opens are printed, not recorded.
+//! opens and the searches it sends are printed, not recorded.
 //!
 //! ```sh
 //! openshell/run's globe steps, or any build of target/globe, then:
@@ -25,37 +25,46 @@ use veoveo_mcp_earth::{
     contract::EarthPermission,
     globe,
     mcp::{EarthMcp, app_document},
-    tiles::{Forwarder, GOOGLE_TILES, SessionLedger},
+    places::{GOOGLE_MAPS, Geocoder},
+    tiles::{Forwarder, GOOGLE_TILES},
+    usage::{EarthUsage, UsageRecorder},
 };
 use veoveo_usage::UsageActor;
 
 const PORT: u16 = 8809;
 
 struct Printed;
-impl SessionLedger for Printed {
-    fn record(&self, actor: UsageActor) -> BoxFuture<'_, Result<(), String>> {
-        println!(
-            "a Map Tiles session opened for {}",
-            actor.principal.as_str()
-        );
+impl UsageRecorder for Printed {
+    fn record(&self, usage: EarthUsage, actor: UsageActor) -> BoxFuture<'_, Result<(), String>> {
+        println!("{:?} for {}", usage, actor.principal.as_str());
         Box::pin(async { Ok(()) })
     }
 }
 
 fn server(
     origin: &AppOrigin,
-    forwarder: Option<Forwarder>,
+    google: Option<(Forwarder, Geocoder)>,
 ) -> anyhow::Result<veoveo_hub_sdk::hosting::HostedServer> {
     let app = app_document()?;
     let mcp_origin = Some(origin.clone());
+    let geocoder = google.as_ref().map(|(_, geocoder)| geocoder.clone());
     let mut builder = testing::for_domain::<EarthMcp>()
-        .handler(move || Hosted::new(EarthMcp::new(app.clone(), mcp_origin.clone())))
+        .handler(move || {
+            let domain = EarthMcp::new(app.clone(), mcp_origin.clone());
+            Hosted::new(match &geocoder {
+                Some(geocoder) => domain.with_geocoder(geocoder.clone()),
+                None => domain,
+            })
+        })
         .app_origin(Some(origin.clone()));
-    if let Some(forwarder) = forwarder {
+    if let Some((forwarder, geocoder)) = google {
         let directory =
             std::env::var("VEOVEO_GLOBE_DIRECTORY").unwrap_or_else(|_| "target/globe".to_owned());
-        builder = builder
-            .authenticated_routes(globe::router(std::path::Path::new(&directory), forwarder));
+        builder = builder.authenticated_routes(globe::router(
+            std::path::Path::new(&directory),
+            forwarder,
+            geocoder,
+        ));
     }
     Ok(builder.build())
 }
@@ -64,16 +73,18 @@ fn server(
 async fn main() -> anyhow::Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let origin = AppOrigin::parse(&format!("http://localhost:{PORT}"))?;
+    let key = std::env::var("GOOGLE_MAPS_API_KEY").ok();
     let forwarder = Forwarder::new(
         url::Url::parse(GOOGLE_TILES)?,
-        std::env::var("GOOGLE_MAPS_API_KEY").ok(),
+        key.clone(),
         Arc::new(Printed),
     )?;
+    let geocoder = Geocoder::new(url::Url::parse(GOOGLE_MAPS)?, key, Arc::new(Printed))?;
     // One server mints the test user's tokens; the other serves, behind the SDK's checks.
     let tokens = Arc::new(
         TestHub::new(server(&origin, None)?).granting([EarthPermission::GlobeView.name()]),
     );
-    let router = server(&origin, Some(forwarder))?
+    let router = server(&origin, Some((forwarder, geocoder)))?
         .into_router()
         .layer(axum::middleware::from_fn(
             move |mut request: Request, next: Next| {

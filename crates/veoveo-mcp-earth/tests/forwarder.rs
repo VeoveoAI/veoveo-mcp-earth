@@ -23,7 +23,8 @@ use veoveo_hub_sdk::hosting::{
 use veoveo_mcp_earth::{
     contract::EarthPermission,
     mcp::EarthMcp,
-    tiles::{Forwarder, SessionLedger},
+    tiles::Forwarder,
+    usage::{EarthUsage, UsageRecorder},
 };
 use veoveo_usage::UsageActor;
 
@@ -32,8 +33,9 @@ const ROOT: &str = r#"{"asset":{"version":"1.0"},"geometricError":1e7,"root":{}}
 /// The sessions the forwarder records, in memory.
 #[derive(Default)]
 struct Recorded(Mutex<Vec<UsageActor>>);
-impl SessionLedger for Recorded {
-    fn record(&self, actor: UsageActor) -> BoxFuture<'_, Result<(), String>> {
+impl UsageRecorder for Recorded {
+    fn record(&self, usage: EarthUsage, actor: UsageActor) -> BoxFuture<'_, Result<(), String>> {
+        assert_eq!(usage, EarthUsage::MapTilesSession);
         self.0.lock().unwrap().push(actor);
         Box::pin(async { Ok(()) })
     }

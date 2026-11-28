@@ -14,13 +14,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use futures::{TryStreamExt as _, future::BoxFuture};
+use futures::TryStreamExt as _;
 use url::{Url, form_urlencoded};
 use veoveo_hub_sdk::HubInternalIdentity;
-use veoveo_usage::{
-    ChargePeriod, Quantity, ServiceCategory, UsageActor, UsageDraft, UsageKind,
-    UsageKindDeclaration, UsagePhase, UsageSourceId, UsageStore, UsageUnit,
-};
+use veoveo_usage::UsageActor;
+
+use crate::usage::{EarthUsage, UsageRecorder};
 
 /// Where Google serves the tiles.
 pub const GOOGLE_TILES: &str = "https://tile.googleapis.com";
@@ -41,67 +40,6 @@ const ANSWER_HEADERS: [header::HeaderName; 5] = [
     header::ETAG,
 ];
 
-/// The server's usage kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EarthUsage {
-    /// A Map Tiles root request that opens a session, which Google bills.
-    MapTilesSession,
-}
-
-impl EarthUsage {
-    pub const ALL: [Self; 1] = [Self::MapTilesSession];
-
-    pub fn kind(self) -> UsageKind {
-        match self {
-            Self::MapTilesSession => {
-                UsageKind::parse("earth.map_tiles_session").expect("Earth's usage kind")
-            }
-        }
-    }
-
-    pub fn declaration(self) -> UsageKindDeclaration {
-        UsageKindDeclaration {
-            kind: self.kind(),
-            service_category: ServiceCategory::Other,
-            unit: UsageUnit::requests(),
-            monetary: false,
-        }
-    }
-}
-
-/// Where the forwarder records the sessions it opens.
-pub trait SessionLedger: Send + Sync + 'static {
-    fn record(&self, actor: UsageActor) -> BoxFuture<'_, Result<(), String>>;
-}
-
-/// The usage ledger through the server's own database login.
-#[derive(Clone)]
-pub struct LedgerSessions(pub UsageStore);
-
-impl SessionLedger for LedgerSessions {
-    fn record(&self, actor: UsageActor) -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move {
-            let source = UsageSourceId::parse(format!("earth:session:{}", uuid::Uuid::now_v7()))
-                .map_err(|error| error.to_string())?;
-            let draft = UsageDraft::builder(
-                EarthUsage::MapTilesSession.kind(),
-                UsagePhase::Actual,
-                actor,
-                Quantity::whole(1),
-                source,
-                ChargePeriod::at(chrono::Utc::now()),
-            )
-            .build()
-            .map_err(|error| error.to_string())?;
-            self.0
-                .append_as_server(&[draft])
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string())
-        })
-    }
-}
-
 /// The forwarder's state: the HTTP client, Google's origin, the key's placeholder when
 /// the provider is attached, and the ledger.
 #[derive(Clone)]
@@ -109,7 +47,7 @@ pub struct Forwarder {
     http: reqwest::Client,
     upstream: Url,
     key: Option<String>,
-    ledger: Arc<dyn SessionLedger>,
+    ledger: Arc<dyn UsageRecorder>,
 }
 
 impl Forwarder {
@@ -118,7 +56,7 @@ impl Forwarder {
     pub fn new(
         upstream: Url,
         key: Option<String>,
-        ledger: Arc<dyn SessionLedger>,
+        ledger: Arc<dyn UsageRecorder>,
     ) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
@@ -214,7 +152,11 @@ async fn forward(
             tenant: identity.authority.tenant.clone(),
             principal: identity.actor.id.clone(),
         };
-        if let Err(error) = forwarder.ledger.record(actor).await {
+        if let Err(error) = forwarder
+            .ledger
+            .record(EarthUsage::MapTilesSession, actor)
+            .await
+        {
             tracing::error!(%error, "recording a Map Tiles session failed");
             return problem(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -279,8 +221,12 @@ mod tests {
     use super::*;
 
     struct NoLedger;
-    impl SessionLedger for NoLedger {
-        fn record(&self, _: UsageActor) -> BoxFuture<'_, Result<(), String>> {
+    impl UsageRecorder for NoLedger {
+        fn record(
+            &self,
+            _: EarthUsage,
+            _: UsageActor,
+        ) -> futures::future::BoxFuture<'_, Result<(), String>> {
             Box::pin(async { Ok(()) })
         }
     }
@@ -344,14 +290,5 @@ mod tests {
         assert!(opens_session(Some("key=K")));
         assert!(!opens_session(Some("session=S")));
         assert!(!opens_session(Some("a=1&session=S&key=K")));
-    }
-
-    #[test]
-    fn the_usage_kind_is_the_servers_own() {
-        for usage in EarthUsage::ALL {
-            let declaration = usage.declaration();
-            assert_eq!(declaration.kind.owner(), crate::server().as_str());
-            assert!(!declaration.monetary);
-        }
     }
 }

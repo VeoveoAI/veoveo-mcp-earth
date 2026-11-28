@@ -45,7 +45,7 @@ async fn the_tool_is_listed_with_its_permission() {
         let viewer = hub(&[GlobeView], Some(ORIGIN));
         assert_eq!(
             tool_names(&viewer.rpc("tools/list", json!({})).await),
-            ["open_view"]
+            ["find_place", "open_view"]
         );
 
         let nothing = hub(&[], Some(ORIGIN));

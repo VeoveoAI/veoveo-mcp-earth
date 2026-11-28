@@ -1,7 +1,8 @@
 //! The Earth server's library. The `contract` feature holds the server's public types;
 //! the default `server` feature adds the hosted server: MCP through the SDK, the App that
-//! opens the globe, the globe's files on the server's app origin and the forwarder that
-//! carries the globe's Map Tiles requests to Google with the installation's key.
+//! opens the globe, the globe's files on the server's app origin, the forwarder that
+//! carries the globe's Map Tiles requests to Google with the installation's key, and the
+//! place search through Google's Geocoding API.
 
 #[cfg(feature = "contract")]
 pub mod contract;
@@ -11,9 +12,13 @@ pub mod globe;
 #[cfg(feature = "server")]
 pub mod mcp;
 #[cfg(feature = "server")]
+pub mod places;
+#[cfg(feature = "server")]
 pub mod server;
 #[cfg(feature = "server")]
 pub mod tiles;
+#[cfg(feature = "server")]
+pub mod usage;
 
 #[cfg(feature = "contract")]
 use veoveo_types::ServerSlug;
