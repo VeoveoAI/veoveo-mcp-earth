@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Earth</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #e8ecf2; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+    #no-webgpu { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; background: #000; }
+    #no-webgpu[hidden] { display: none; }
+  </style>
+  <!-- The Draco decoder comes from this origin; the shims must know before they load. -->
+  <script>window.__tt_draco_base = "/draco/";</script>
+  <script src="/shims.js"></script>
+</head>
+<body>
+<canvas id="globe" oncontextmenu="return false"></canvas>
+<div id="no-webgpu" hidden><p><strong>The globe needs WebGPU.</strong><br>Use a current Chrome, Edge, Safari or Firefox.</p></div>
+<script type="module">
+  const report = (state, error) =>
+    console.log(JSON.stringify({ earthViewer: error ? { state, error: String(error) } : { state } }));
+  const adapter = navigator.gpu && (await navigator.gpu.requestAdapter().catch(() => null));
+  if (!adapter) {
+    document.getElementById("no-webgpu").hidden = false;
+    report("failed", "this browser has no WebGPU adapter");
+  } else {
+    const { default: init } = await import("/earth_viewer.js");
+    // Bevy ends its start function with an exception so that the browser keeps the event loop.
+    init().catch((error) => {
+      if (!String(error).includes("Using exceptions for control flow")) report("failed", error);
+    });
+  }
+</script>
+</body>
+</html>
