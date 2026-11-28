@@ -1,9 +1,20 @@
 #!/bin/sh
-# Builds this branch, then replaces itself with the server. The installation runs it
-# from the branch's checkout after every fetch and supplies the server's deployment,
-# Hub and registration settings in the environment.
+# Builds the globe and the server in the branch's checkout, then runs the server.
 set -e
-cargo build --locked --release --bin veoveo-template-mcp-rust
+# The template's CPU limit, which cargo cannot read from inside the sandbox.
+export CARGO_BUILD_JOBS=4
+cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p earth-viewer
+rm -rf target/globe
+mkdir -p target/globe
+wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section \
+    --out-dir target/globe --out-name earth_viewer \
+    target/wasm32-unknown-unknown/wasm-release/earth-viewer.wasm
+cp -R crates/earth-viewer/web/. target/globe/
+rm -f target/globe/README.md
+gzip --best --keep --force target/globe/earth_viewer_bg.wasm target/globe/earth_viewer.js \
+    target/globe/libktx_read.wasm target/globe/libktx_read.js target/globe/draco/draco_decoder_gltf.wasm
+cargo build --locked --release --bin veoveo-mcp-earth
 export VEOVEO_KEY_DIRECTORY=/sandbox/state/keys
+export VEOVEO_GLOBE_DIRECTORY="$PWD/target/globe"
 mkdir -p "$VEOVEO_KEY_DIRECTORY"
-exec target/release/veoveo-template-mcp-rust
+exec target/release/veoveo-mcp-earth

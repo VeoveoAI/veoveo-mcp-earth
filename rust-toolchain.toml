@@ -2,3 +2,5 @@
 channel = "1.100.0"
 profile = "minimal"
 components = ["clippy", "rustfmt"]
+# The globe builds for the browser.
+targets = ["wasm32-unknown-unknown"]

@@ -1,0 +1,6 @@
+# The installation's providers this branch asks for. vv-factory-map-tiles holds the Map
+# Tiles key in OpenShell's custody and gives the sandbox its placeholder in
+# GOOGLE_MAPS_API_KEY; the proxy replaces it in the `key` query parameter at
+# tile.googleapis.com alone.
+providers:
+  - vv-factory-map-tiles

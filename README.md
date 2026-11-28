@@ -1,180 +1,42 @@
-# veoveo-template-mcp-rust
+# veoveo-mcp-earth
 
-This template holds the starting files for a Veoveo MCP server written in Rust. A new
-component repository copies them once and owns them from then on. A server serves MCP
-through [veoveo-hub-sdk](https://github.com/VeoveoAI/veoveo-hub-sdk), which registers it with the Hub and verifies the
-identity the Hub forwards, and stores its state through
-[veoveo-core](https://github.com/VeoveoAI/veoveo-core). Components couple
-only through contracts, conformance suites and the `rust-version` of the crates they
-compile from other repositories, so each repository keeps its own image, toolchain
-and gate configuration current.
+The Earth for Veoveo: a globe of Google's Photorealistic 3D Tiles that a person flies over in
+their browser, on the server's own app origin, and a tool and an App with which an agent sends a
+person to a place. The server forwards the globe's Map Tiles requests to Google and adds the
+installation's key on the way, from OpenShell's custody, so no browser and no process of this
+server ever holds it.
 
-## Contents
+The design is [crates/veoveo-mcp-earth/DESIGN.md](crates/veoveo-mcp-earth/DESIGN.md), and the
+agent manual is [AGENTS.md](AGENTS.md) with its
+[crate delta](crates/veoveo-mcp-earth/AGENTS.md).
 
-| Path | Purpose |
+| Crate | What it is |
 |---|---|
-| `Dockerfile` | The `dev` environment, the `check` gate, the release `build` and the `runtime` image |
-| `env/profile.d/rust.sh` | Toolchain variables for login shells inside the environment |
-| `rust-toolchain.toml`, `rustfmt.toml`, `clippy.toml` | The pinned toolchain and code rules |
-| `deny.toml` | Dependency licenses, advisories, bans and allowed sources |
-| `.config/nextest.toml` | Test profiles for local runs and machine-readable results |
-| `.cargo/config.toml` | `SQLX_OFFLINE`, so every build reads the committed query metadata |
-| `.sqlx/` | sqlx's checked metadata for every query the workspace compiles |
-| `crates/veoveo-template-mcp-rust/` | The server: its contract, MCP surface, store, binary, migrations, tests and the documents it serves |
-| `crates/*/migrations/` | The server's schema, applied in its own PostgreSQL schema at startup |
+| `crates/veoveo-mcp-earth` | The server: MCP through the Hub SDK, the App, the app origin, the forwarder |
+| `crates/earth-viewer` | The globe: the [VeoveoAI fork](https://github.com/VeoveoAI/bevy_3d_tiles) of `bevy_3d_tiles` in WASM on WebGPU, with CesiumJS's controls |
 
-## Server
-
-The crate is a working MCP server hosted through veoveo-hub-sdk. It keeps a list of
-named items for each tenant: the `create_item` tool records one and returns its address
-as `resultUri`, `template://item/{item_id}` reads it, and `template://items` pages
-through the tenant's items. The crate's [`DESIGN.md`](crates/veoveo-template-mcp-rust/DESIGN.md)
-describes the domain, and its [`AGENTS.md`](crates/veoveo-template-mcp-rust/AGENTS.md)
-holds its authored operating manual. The server serves both documents under
-`template://docs`.
-
-| Module | Holds |
-|---|---|
-| `src/contract/` | The `contract` feature: `ItemId` through the shared `id` declaration, `TemplateResource` through `resource_address`, the `Vocabulary` scope and permissions, and the tool's request and result |
-| `src/mcp/` | One typed `Routes` table for tools, resource readers and access policies; setup with `server_docs!`; registration and permission requirements derived from those routes |
-| `src/store/` | The `template` schema's statements and the keyset listing |
-| `src/server/` | Configuration, registration with the Hub, the database login it issues, the process instance and serving |
-
-At startup the server registers with the Hub, connects with the database login the
-Hub issues, starts a process instance, applies its migrations and serves MCP at
-`{public_base_url}/template/mcp`. Process stop retains the native saved registration for restart; explicit retirement deletes it.
-
-`tests/mcp.rs` calls the server through the SDK's in-process test Hub, with the
-permissions each case grants, against a migrated database.
-
-## Database
-
-The server owns one tenant-scoped table, `template.item`, and one listing over it. The
-listing pages by key with veoveo-core's `PageSize` and a `KeysetCursor` bound to the
-tenant, through a first-page and a next-page statement. Every statement is a `.sql`
-file that sqlx checks at compile time against the migrated schema.
-
-The statements and tables follow the server schema rules of veoveo-core's
-[database design](https://github.com/VeoveoAI/veoveo-core/blob/9a6b3ff95469ff19f9ccb513421a57ba6751aa9e/docs/DATABASE.md):
-tenant predicates, row bounds, index use under generic plans, and a primary key, an
-index behind every foreign key and a `Retention:` comment on every table.
-The crate's `tests/database_conformance.rs` checks them against a fresh database. Tests need the
-PostgreSQL 19 server programs on `PATH`; each test clones its own database from a
-migrated template.
-
-After changing a query or a migration, regenerate `.sqlx` against a database with the
-kernel migrations of the pinned veoveo-core and the crate's migrations applied, from a
-target directory with no earlier build:
+## Build And Check
 
 ```sh
-CARGO_TARGET_DIR=<empty directory> cargo sqlx prepare --workspace -- --all-targets --all-features
-```
-
-The metadata also covers the queries of the core crates, and prepare records only the
-crates it compiles. The `check` stage of the `Dockerfile` builds that database and fails
-when the metadata is stale.
-
-## Tasks, providers, usage and audit
-
-The template's crate runs no Tasks. A server that does runs them through the SDK's
-`TaskWorker`, where `ctx.step` keeps a restarted Task from repeating finished work and
-`ctx.operation` with `ctx.wait` parks a Task on an outside provider until the
-provider's event reaches the server's callback route; the SDK's
-[Task work](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#task-work) describes both. Metered or billed work records an estimate
-and the actual usage through `ctx.usage()` against usage kinds the server declares, in
-core's [usage ledger](https://github.com/VeoveoAI/veoveo-core/blob/9a6b3ff95469ff19f9ccb513421a57ba6751aa9e/platform/usage/DESIGN.md). Audit classes, reason codes and
-target URIs are the server's own, under its slug, as core's
-[audit record contract](https://github.com/VeoveoAI/veoveo-core/blob/9a6b3ff95469ff19f9ccb513421a57ba6751aa9e/platform/audit/contract/DESIGN.md) describes.
-
-## Start a component
-
-Create the repository from this template and rename the crate to the repository name,
-`veoveo-mcp-<name>`. In the `Dockerfile`, set `COMPONENT`, the `ENTRYPOINT` path and the
-prefix of every cache mount `id` to that name: the crate, binary, image, image title and
-build caches all use the repository name.
-
-The server's slug names its schema, its URI scheme, its permissions and its MCP path.
-Replace `template` in `server()`, the scheme in `src/mcp/setup.rs`, the addresses in
-`src/contract/resource.rs` and the ready routes in `src/mcp/mod.rs`, the scope and permissions in
-`src/contract/permissions.rs`, the crate's `sqlx.toml`, its migrations and statements,
-the key directory and the `Dockerfile`'s `ensure_server`
-call and key directory. Give the server the next free port of the installation. Then
-replace the item domain with the server's own, update the crate's `DESIGN.md` and
-`AGENTS.md`, and regenerate `.sqlx`.
-
-Build the runtime image with its version and source revision:
-
-```sh
-docker build --target runtime -t <repository>:<version> \
-  --build-arg VERSION=<version> --build-arg REVISION="$(git rev-parse HEAD)" .
-```
-
-## Gate
-
-```sh
+cargo test --workspace
+cargo clippy --locked --target wasm32-unknown-unknown -p earth-viewer -- -D warnings
 docker build --target check .
 ```
 
-The `check` stage checks the `.sqlx` metadata against a migrated PostgreSQL 19.0
-database, then runs rustfmt, clippy with warnings denied, cargo-deny, cargo-hack on each
-feature and the nextest `ci` profile. It runs the same way on macOS and Linux.
+The factory builds the globe and the server with [openshell/run](openshell/run) in the
+environment of [openshell/image](openshell/image/Dockerfile), and asks the installation for its
+Map Tiles provider in [openshell/providers.yaml](openshell/providers.yaml).
 
-## Development environment
+On your own machine, with your own key, after the globe steps of `openshell/run`:
 
 ```sh
-docker build --target dev -t <repository>:dev .
+GOOGLE_MAPS_API_KEY=… cargo run -p veoveo-mcp-earth --example local_globe
 ```
 
-An installation from
-[veoveo-template-installation](https://github.com/VeoveoAI/veoveo-template-installation)
-runs this image, under its own layer, as a Compose service that works in the
-installation's Lore repository at `/sandbox/src` and reaches PostgreSQL at
-`vv-postgres.internal:5432`. Add the component to the installation like `vv-mcp-time`:
-a service with its `.internal` alias and Lore token volume, a `vv-lore-tokens` target,
-a `--lore-environment` for the Hub's Lore clients, and a published port on the edge.
-
-Compose services and containers use a short form of the repository name: `vv-` plus a
-short kind and the component name. The kinds are `srv` for services, `mcp` for MCP
-servers, `rt` for runtimes, `app`, `sdk`, `tpl` for templates, `demo` for showcases and
-`qual` for qualification suites, and repositories without a kind use `vv-<name>`. For
-example, `veoveo-hub` runs as `vv-srv-hub` and `veoveo-mcp-time` as
-`vv-mcp-time`. Repositories, crates, binaries and images keep their full names.
-
-Inside the environment, the `sandbox` user owns the Rust toolchain and Cargo home, so
-rustup and Cargo install components, targets and crates as needed through the
-installation's proxy. A coding agent works in the environment's Lore working copy,
-pushes its own branch to Lore, and builds and tests inside the environment.
+opens the app origin at `http://localhost:8809`, behind the SDK's own authentication with the
+test Hub's tokens.
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
-
-## Registration And Offline Description
-
-`VEOVEO_DEPLOYMENT_ID` (`--deployment-id`) is a UUIDv7 shared by registration and
-token verification; Hub supplies it with the registration token. Keep it and the
-private key directory on ordinary process restart.
-
-The server registers with `VEOVEO_REGISTRATION_SECRET` on its first start and resumes
-its saved registration afterwards, including the original private database grant;
-process stop does not retire it. When its declarations change, or the Hub no longer
-knows the saved registration, it registers again with the same token and replaces
-the saved state.
-
-To print the public registration metadata offline, reusing the key in
-`--key-directory`, without registering or connecting to Hub or the database:
-
-```sh
-veoveo-template-mcp-rust --describe-registration \
-  --deployment-id <allocated-uuidv7> \
-  --public-base-url https://candidate.example \
-  --key-directory /sandbox/builds/<build-id>/keys
-```
-
-
-The SDK serves readiness at the listener root, `/readyz`. The template installs this
-readiness check after registration, database connection and migration, and
-reports unavailable if its kernel instance is lost. Server authors should bind
-`HostedServer::readiness` to their actual application prerequisites. This probe is
-not authenticated MCP qualification; discovery, schemas and tools must still pass
-through an ordinarily admitted selected Hub session.
+Apache-2.0. `crates/earth-viewer/web/` holds copied browser files under their own licenses, listed
+in its [README](crates/earth-viewer/web/README.md).
