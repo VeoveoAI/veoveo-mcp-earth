@@ -13,8 +13,9 @@ The globe draws the tiles with `bevy_3d_tiles` from [VeoveoAI/bevy_3d_tiles](htt
 fork of [Arvikasoft/bevy_3d_tiles](https://github.com/Arvikasoft/bevy_3d_tiles), by Git revision. Its
 [VEOVEO_FORK.md](https://github.com/VeoveoAI/bevy_3d_tiles/blob/main/VEOVEO_FORK.md) records the upstream base and the
 changes the globe needs: a live session that holds no key and resolves the tileset's absolute paths under a forwarder's
-mount, a Draco decoder that the page serves itself, a live session renewed when Google ends it, and no Google logo drawn
-by the crate, since the host presents attribution.
+mount, a Draco decoder that the page serves itself, a live session renewed when Google ends it, no Google logo drawn
+by the crate, since the host presents attribution, the streaming progress the globe reports, and tiles that fill a gap on
+screen loaded before tiles that only add detail.
 
 `crates/earth-viewer/web/` holds copies of the fork's browser shims, `shims.js`, `libktx_read.js` and
 `libktx_read.wasm` (KTX-Software, Apache-2.0), and of Google's glTF Draco decoder 1.5.7,
@@ -102,7 +103,9 @@ The camera's state is its position and orientation in ECEF, in `f64`. The world 
 at a floating origin, which the crate's `EcefOrigin` holds: when the ground under the camera strays from it by more than
 2 km, or a twentieth of the camera's height when that is more, the origin moves under the camera and the crate places every tile again from its absolute position. Each frame the camera's transform is
 composed in `f64` and cast to `f32` only after the Earth-sized magnitudes cancel, as the tiles' are, so nothing shakes at
-any height. The far plane is 100,000 km and the projection is reverse-Z with an infinite far, so the whole Earth fits in
+any height. The camera is placed, with its frustum, before the crate places and selects tiles in the same frame, so no
+frame draws tiles placed against one origin under a camera placed against another, and the crate chooses tiles for the
+camera the frame draws. The far plane is 100,000 km and the projection is reverse-Z with an infinite far, so the whole Earth fits in
 one view without losing depth precision.
 
 The controls are CesiumJS's for a 3D globe. Each picks the surface under the pointer from the tiles' CPU geometry, and
@@ -135,9 +138,11 @@ on a high-density screen the crate's own 10 physical pixels would ask for about 
 The globe reports to the console as `{"earthViewer":{"state":...}}` messages: `started`, `streaming` (the root tileset's
 session opened), `ready` (the first tiles are on screen) and `failed`, with the cause. While tiles stream it also reports
 its progress once a second, and once when streaming settles, as
-`{"earthViewerProgress":{"t":...,"rendered":[...],"inFlight":...,"waiting":[...],"covered":...}}`: seconds since it
-started, the tiles on screen by tree depth, the requests in flight, the wanted requests not yet started (urgent, frontier,
-in the cut, ancestors) and whether the view has no hole. A browser without WebGPU gets a page that says so.
+`{"earthViewerProgress":{"t":...,"rendered":[...],"inFlight":...,"waiting":[...],"covered":...,"gaps":...}}`: seconds
+since it started, the tiles on screen by tree depth, the requests in flight, the wanted requests not yet started (urgent,
+frontier, in the cut, ancestors), whether the view has no hole, and the requests for tiles that fill a gap beside finer
+tiles on screen. The crate loads those first, before any tile that only adds detail. A browser without WebGPU gets a page
+that says so.
 
 ### Map Tiles Forwarding
 

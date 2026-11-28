@@ -3,7 +3,7 @@
 //! behind the tiles, the view kept in the address bar, and the page's state reported to the
 //! console.
 use bevy::{
-    camera::primitives::Aabb,
+    camera::primitives::{Aabb, Frustum},
     core_pipeline::tonemapping::Tonemapping,
     input::mouse::{MouseScrollUnit, MouseWheel},
     math::{DMat3, DMat4, DQuat, DVec3},
@@ -11,8 +11,8 @@ use bevy::{
     window::PrimaryWindow,
 };
 use bevy_3d_tiles::{
-    EcefOrigin, P3dtParams, TilePickMesh, Tiles3dAttach, Tiles3dCamera, Tiles3dPlugin, Tiles3dSets,
-    geodesy,
+    EcefOrigin, P3dtParams, TilePickMesh, Tiles3dAttach, Tiles3dCamera, Tiles3dPlugin, Tiles3dSet,
+    Tiles3dSets, geodesy,
 };
 use wasm_bindgen::JsValue;
 
@@ -59,9 +59,17 @@ pub fn run() {
         .add_plugins((Tiles3dPlugin, SkyPlugin))
         .insert_resource(Globe::new(Pose::from_view(view)))
         .add_systems(Startup, setup)
+        // The camera is placed before the crate places and selects tiles in the same
+        // frame: see `place_camera`.
         .add_systems(
             Update,
-            (control, place_camera, report, follow_address, progress).chain(),
+            (control, place_camera).chain().before(Tiles3dSet::Receive),
+        )
+        .add_systems(
+            Update,
+            (report, follow_address, progress)
+                .chain()
+                .after(Tiles3dSet::Drive),
         )
         .run();
 }
@@ -379,10 +387,24 @@ fn control(
 }
 
 /// Place the camera from its `f64` pose: compose against the origin, then cast.
+///
+/// Runs before the crate's systems, and writes the camera's `GlobalTransform` and
+/// `Frustum` as well as its `Transform`, which Bevy would otherwise bring up to date only
+/// after `Update`. So in every frame the crate places its tiles against the same origin
+/// as the camera (a moved origin otherwise drew the whole map offset by the move, ≥ 2 km,
+/// for one frame), and selects them from the camera the frame draws.
 fn place_camera(
     mut globe: ResMut<Globe>,
     mut origin: ResMut<EcefOrigin>,
-    mut camera: Single<&mut Transform, With<Tiles3dCamera>>,
+    camera: Single<
+        (
+            &mut Transform,
+            &mut GlobalTransform,
+            &mut Frustum,
+            &Projection,
+        ),
+        With<Tiles3dCamera>,
+    >,
     mut sky: ResMut<SkyView>,
 ) {
     if globe.rebase() {
@@ -390,8 +412,11 @@ fn place_camera(
     }
     let position = globe.world_from_ecef.transform_point3(globe.pose.pos);
     let rotation = globe.world_rotation() * globe.pose.rot;
-    camera.translation = position.as_vec3();
-    camera.rotation = rotation.as_quat().normalize();
+    let (mut transform, mut global, mut frustum, projection) = camera.into_inner();
+    transform.translation = position.as_vec3();
+    transform.rotation = rotation.as_quat().normalize();
+    *global = GlobalTransform::from(*transform);
+    *frustum = projection.compute_frustum(&global);
     sky.set_if_neq(SkyView {
         up: (globe.world_rotation() * geo::up(globe.pose.pos)).as_vec3(),
         height_m: globe.pose.height() as f32,
@@ -473,12 +498,13 @@ fn progress(
             .join(",")
     };
     let message = format!(
-        r#"{{"earthViewerProgress":{{"t":{:.2},"rendered":[{}],"inFlight":{},"waiting":[{}],"covered":{}}}}}"#,
+        r#"{{"earthViewerProgress":{{"t":{:.2},"rendered":[{}],"inFlight":{},"waiting":[{}],"covered":{},"gaps":{}}}}}"#,
         time.elapsed_secs(),
         list(&stats.rendered_by_depth),
         stats.in_flight,
         list(&stats.waiting),
         stats.covered,
+        stats.gaps,
     );
     web_sys::console::log_1(&JsValue::from_str(&message));
 }
