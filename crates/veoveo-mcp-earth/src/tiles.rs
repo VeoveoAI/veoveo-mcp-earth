@@ -222,6 +222,8 @@ async fn forward(
                 "The server records every Map Tiles session before opening it, and the usage ledger refused this one.",
             );
         }
+        // The path alone: the query holds the key's placeholder and the session.
+        tracing::info!(path = %path, "opening a Map Tiles session");
     }
     let mut upstream = forwarder.http.get(url);
     if let Some(encoding) = request_headers.get(header::ACCEPT_ENCODING) {
@@ -239,6 +241,9 @@ async fn forward(
         }
     };
     let status = answer.status();
+    if !status.is_success() {
+        tracing::warn!(path = %path, status = status.as_u16(), "Map Tiles answered with an error");
+    }
     let mut response = Response::builder().status(status);
     for name in ANSWER_HEADERS {
         if let Some(value) = answer.headers().get(&name) {

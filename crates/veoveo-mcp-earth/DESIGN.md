@@ -125,7 +125,8 @@ that says so.
 `GET /tiles/v1/3dtiles/{path}` on the app origin forwards to `https://tile.googleapis.com/v1/3dtiles/{path}`. The
 forwarder takes nothing else: another path or method answers 404 or 405. It keeps the browser's query except `key`, adds
 `key` with the placeholder in `GOOGLE_MAPS_API_KEY`, and streams Google's answer back with its status, `Content-Type`,
-`Content-Length`, `Content-Encoding` and `Cache-Control`. It stores nothing.
+`Content-Length`, `Content-Encoding` and `Cache-Control`. It stores nothing. Its log names the path of each session's opening request
+and of each answer Google refuses, with the status, and never a query, which holds the key's placeholder and the session.
 
 The key itself is a credential of the installation's provider profile `vv-factory-map-tiles`, in OpenShell's custody. Its
 query-parameter binding at `tile.googleapis.com` lets OpenShell's proxy replace the placeholder in `key` on the way out, so
