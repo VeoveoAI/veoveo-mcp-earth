@@ -59,25 +59,37 @@ The server answers one question for a caller: how do I show a person this place?
 
 | Surface | Name | Permission | Result |
 |---|---|---|---|
-| Tool | `open_view` | `earth.globe.view` | `ViewLink`: the view, the app origin's URL that opens the globe there, and the App's URI |
+| Tool | `open_view` | `earth.globe.view` | `ViewLink`: the view, its markers, the app origin's URL that opens the globe there, and the App's URI |
 | App | `ui://earth/globe` | `earth.globe.view` | The place a view shows and the button that opens the globe there |
 | App origin | `earth.{apps domain}` | `earth.globe.view` | The globe's page, its files and the Map Tiles forwarder |
 | Resource | `earth://docs`, `earth://docs/{doc_id}`, `earth://contract` | `earth.globe.view` | The embedded documents and the contract declaration |
 | Skill | `skill://earth/fly-earth/SKILL.md` | `earth.globe.view` | The skill's manifest from `skills/get` and its text from `resources/read` |
 
-A view is a camera over the WGS84 ellipsoid:
+A view is a camera looking at a point of the Earth, as CesiumJS's `lookAt` and Google Earth's views are:
 
 | Field | Range | Default |
 |---|---|---|
-| `lat` | degrees, −90 to 90 | required |
+| `lat` | degrees, −90 to 90: the point looked at | required |
 | `lon` | degrees, −180 to 180 | required |
-| `height` | metres above the ellipsoid, 1 to 40,000,000 | 1,500 |
-| `heading` | degrees clockwise from north, 0 to 360 | 0 |
-| `pitch` | degrees below the horizon, −90 (straight down) to 0 | −45 |
+| `alt` | the point's metres above the WGS84 ellipsoid, −1,000 to 100,000 | the surface the globe finds there |
+| `range` | metres from the camera to the point, 1 to 40,000,000 | 1,500 |
+| `heading` | degrees clockwise from north the camera faces, 0 to 360 | 0 |
+| `pitch` | degrees below the point's horizon the camera looks, −90 (straight down) to 0 | −45 |
 
-The camera stands at `height` above the point, looking along `heading` and `pitch`. The globe's URL holds the view in the
-same fields as its query, `/?lat=…&lon=…&height=…&heading=…&pitch=…`, and the globe keeps the query current as the person
-flies, so a copied address opens the same view. A page with no view shows the whole Earth.
+The point is at the centre of the screen: the camera stands `range` metres from it, back along `heading` and `pitch`
+measured in the point's own east-north-up frame. A caller who knows a place's coordinates and not its elevation leaves
+`alt` out, and the globe puts the point on the surface it finds beneath it, from the coarse tiles first and again as finer
+ones arrive, until the person moves.
+
+A view may carry up to 20 markers, each a `lat`, a `lon` and a `label` of 1 to 80 characters of text, shown as a dot and
+the label on the surface the globe finds beneath the point.
+
+The globe's URL holds the view in the same fields as its query, `/?lat=…&lon=…&alt=…&range=…&heading=…&pitch=…`, with
+`alt` only when it is known, and one `marker=lat,lon,label` per marker. The globe keeps the query current as the person
+flies: the point is where the centre of the screen meets the surface, with its `alt`, so a copied address opens the same
+view. Where the centre of the screen meets no surface, as when looking at the sky, the point is on the centre's ray as
+far away as the camera is high, and the copied view is the nearest one with the camera looking at or below the horizon.
+A page with no view shows the whole Earth.
 
 `open_view` needs the app origin, which the Hub names in the registration; a server registered without one answers the
 tool with an error that says so.
@@ -115,10 +127,21 @@ from the ellipsoid where no tile is loaded:
 |---|---|
 | Left drag | Spins the globe: the point under the pointer stays under it |
 | Wheel, right drag | Zooms toward the point under the pointer, by a share of the distance to it |
+| Double-click | Zooms halfway to the point under the pointer |
 | Middle drag, Ctrl + left drag | Tilts and turns the view around the point at the centre of the screen |
 | Shift + left drag | Looks around from where the camera is |
+| Arrow keys, W A S D | Move over the ground, faster the higher the camera |
+| + and −, Page Up and Page Down | Zoom toward the point at the centre of the screen |
+| Q and E | Turn the view around the point at the centre of the screen |
 
-A zoom stops 2 m short of the surface, and a tilt keeps the camera above the horizon of the point it turns around.
+A zoom stops 2 m short of the surface, and a tilt keeps the camera above the horizon of the point it turns around. A
+wheel notch and a double-click move the camera over a few frames rather than at once, so a zoom reads as motion.
+
+The page draws its controls over the globe: a compass whose needle points north, which turns the view north-up around
+the point at the centre of the screen when clicked; a button that tilts the view to look straight down at that point;
+and a button that copies the page's address, which holds the current view. Until the first tiles are on screen the page
+shows the sky's gradient and says the Earth is loading. A marker is drawn where its point falls on the screen, and not
+when the point is behind the camera or beyond the Earth's horizon. Any input stops a turn or tilt the buttons began.
 
 Google ends a Map Tiles session after some hours and answers `400 INVALID_ARGUMENT` to every request under it. The
 globe then opens a new session, once for all the requests that failed under the old one, and retries them, so a page left

@@ -1,7 +1,7 @@
 //! The globe in the browser: Google's tileset through the server's forwarder on this
-//! origin, a camera in `f64` ECEF over a floating origin, CesiumJS's mouse controls, a sky
-//! behind the tiles, the view kept in the address bar, and the page's state reported to the
-//! console.
+//! origin, a camera in `f64` ECEF over a floating origin, CesiumJS's mouse controls with
+//! keys and gliding zooms, a sky behind the tiles, markers and controls on the page, the
+//! view kept in the address bar, and the page's state reported to the console.
 use bevy::{
     camera::primitives::{Aabb, Frustum},
     core_pipeline::tonemapping::Tonemapping,
@@ -17,8 +17,8 @@ use bevy_3d_tiles::{
 use wasm_bindgen::JsValue;
 
 use crate::{
-    camera::{Pose, View},
-    geo,
+    camera::{Look, Pose, View, ease},
+    geo, page,
     sky::{SkyPlugin, SkyView},
 };
 
@@ -31,19 +31,52 @@ const REBASE_M: f64 = 2_000.0;
 const ZOOM_PER_NOTCH: f64 = 0.15;
 /// Pixels of a vertical right drag per wheel notch.
 const ZOOM_DRAG_PX: f64 = 60.0;
+/// A wheel notch's zoom is spread over frames: the share left after `t` seconds is
+/// `exp(-t / ZOOM_GLIDE_S)`.
+const ZOOM_GLIDE_S: f64 = 0.07;
+/// A double-click's zoom in notches: about half the distance to the point.
+const DOUBLE_CLICK_NOTCHES: f64 = 4.6;
+/// Two presses this close in time and place are a double-click.
+const DOUBLE_CLICK_S: f64 = 0.35;
+const DOUBLE_CLICK_PX: f32 = 6.0;
+/// Keys: notches a second for + and −, radians a second for Q and E, and the ground
+/// covered a second by the arrows, as a share of the camera's height.
+const KEY_ZOOM_NOTCHES_PER_S: f64 = 5.0;
+const KEY_TURN_PER_S: f64 = 1.0;
+const KEY_PAN_HEIGHTS_PER_S: f64 = 0.9;
 /// Radians per pixel of a tilt and of a look.
 const TILT_PER_PX: f64 = 0.005;
 const LOOK_PER_PX: f64 = 0.002;
+/// How long the compass's and the top-down button's turns take, seconds.
+const TURN_S: f32 = 0.8;
 /// How often the address bar follows the view, seconds.
 const ADDRESS_EVERY_S: f32 = 0.5;
+/// How often the opening view's point, and the markers, look for the surface beneath them.
+const SURFACE_EVERY_S: f32 = 0.25;
+/// Where a vertical pick for the surface starts, metres above the ellipsoid.
+const SURFACE_FROM_M: f64 = 12_000.0;
 /// A tile refines while its geometric error covers more than this on screen, in CSS
 /// pixels: CesiumJS's default.
 const DETAIL_CSS_PX: f64 = 16.0;
 /// How often the console reports progress while tiles stream, seconds.
 const PROGRESS_EVERY_S: f32 = 1.0;
+/// The most markers a page shows, and the longest label.
+const MAX_MARKERS: usize = 20;
+const MAX_LABEL_CHARS: usize = 80;
+
+type PickTiles<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static TilePickMesh,
+        &'static GlobalTransform,
+        Option<&'static Aabb>,
+        &'static InheritedVisibility,
+    ),
+>;
 
 pub fn run() {
-    let view = page_view();
+    let (view, markers) = page_view();
     App::new()
         .insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
         .add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -57,13 +90,15 @@ pub fn run() {
             ..default()
         }))
         .add_plugins((Tiles3dPlugin, SkyPlugin))
-        .insert_resource(Globe::new(Pose::from_view(view)))
+        .insert_resource(Globe::new(view, markers))
         .add_systems(Startup, setup)
         // The camera is placed before the crate places and selects tiles in the same
         // frame: see `place_camera`.
         .add_systems(
             Update,
-            (control, place_camera).chain().before(Tiles3dSet::Receive),
+            (control, settle_on_surface, place_camera, overlay)
+                .chain()
+                .before(Tiles3dSet::Receive),
         )
         .add_systems(
             Update,
@@ -74,7 +109,8 @@ pub fn run() {
         .run();
 }
 
-/// The camera's pose, the floating origin, the drag in progress and the page's state.
+/// The camera's pose, the floating origin, the input in progress, the page's view and
+/// markers, and the page's state.
 #[derive(Resource)]
 struct Globe {
     pose: Pose,
@@ -83,10 +119,55 @@ struct Globe {
     origin: DVec3,
     drag: Option<Drag>,
     pointer: Option<Vec2>,
+    /// The page's view until the person first moves: its point goes on the surface found
+    /// beneath it.
+    opening: Option<Opening>,
+    markers: Vec<Marker>,
+    /// A wheel or double-click zoom still gliding: where to, and the notches left.
+    zoom: Option<(ZoomTarget, f64)>,
+    /// A turn the compass or the top-down button began.
+    turn: Option<Turn>,
+    /// The last left press, for double-clicks: seconds since start and where.
+    last_press: Option<(f64, Vec2)>,
+    since_surface: f32,
     anchor: Option<Entity>,
     state: State,
     shown: Option<String>,
     since_address: f32,
+}
+
+struct Opening {
+    view: View,
+    /// The surface's height found under the point so far.
+    found: Option<f64>,
+}
+
+struct Marker {
+    lat: f64,
+    lon: f64,
+    label: String,
+    /// The surface's height found under it, metres above the ellipsoid.
+    alt: f64,
+}
+
+impl Marker {
+    fn point(&self) -> DVec3 {
+        geo::ecef(self.lat, self.lon, self.alt)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ZoomTarget {
+    /// Toward a point of the surface.
+    Point(DVec3),
+    /// Along a ray that meets no surface, by a share of the height.
+    Along(DVec3),
+}
+
+struct Turn {
+    from: Look,
+    to: Look,
+    elapsed: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -111,7 +192,8 @@ enum State {
 }
 
 impl Globe {
-    fn new(pose: Pose) -> Self {
+    fn new(view: View, markers: Vec<Marker>) -> Self {
+        let pose = Pose::from_view(view, 0.0);
         let (lat, lon, _) = geo::geodetic(pose.pos);
         Self {
             pose,
@@ -119,6 +201,12 @@ impl Globe {
             origin: geo::ecef(lat, lon, 0.0),
             drag: None,
             pointer: None,
+            opening: view.alt.is_none().then_some(Opening { view, found: None }),
+            markers,
+            zoom: None,
+            turn: None,
+            last_press: None,
+            since_surface: SURFACE_EVERY_S,
             anchor: None,
             state: State::Started,
             shown: None,
@@ -140,6 +228,36 @@ impl Globe {
         (self.pose.pos, dir)
     }
 
+    /// Where an ECEF point falls in a window of `size` CSS pixels, if in front of the
+    /// camera and on the camera's side of the Earth.
+    fn project(&self, point: DVec3, size: Vec2) -> Option<(f32, f32)> {
+        // Beyond the horizon: the camera is below the point's tangent plane.
+        if (self.pose.pos - point).dot(geo::up(point)) < -1.0 {
+            return None;
+        }
+        let local = self.pose.rot.inverse() * (point - self.pose.pos);
+        if local.z >= -1e-6 {
+            return None;
+        }
+        let half = (FOV_DEG.to_radians() / 2.0).tan();
+        let aspect = f64::from(size.x / size.y.max(1.0));
+        let x = local.x / -local.z / (half * aspect);
+        let y = local.y / -local.z / half;
+        let at = (
+            ((x + 1.0) / 2.0 * f64::from(size.x)) as f32,
+            ((1.0 - y) / 2.0 * f64::from(size.y)) as f32,
+        );
+        let margin = 200.0;
+        ((-margin..size.x + margin).contains(&at.0) && (-margin..size.y + margin).contains(&at.1))
+            .then_some(at)
+    }
+
+    /// The person moved: the opening view and any turn give way.
+    fn interrupt(&mut self) {
+        self.opening = None;
+        self.turn = None;
+    }
+
     /// Move the origin under the camera when it has strayed: the crate then places every
     /// tile again from its absolute position.
     fn rebase(&mut self) -> bool {
@@ -154,8 +272,8 @@ impl Globe {
     }
 }
 
-/// The view the page's query names, or the whole Earth.
-fn page_view() -> View {
+/// The view and markers the page's query names, or the whole Earth.
+fn page_view() -> (View, Vec<Marker>) {
     let search = web_sys::window()
         .and_then(|window| window.location().search().ok())
         .unwrap_or_default();
@@ -167,16 +285,64 @@ fn page_view() -> View {
             .and_then(|value| value.parse::<f64>().ok())
             .filter(|value| value.is_finite())
     };
-    match (number("lat"), number("lon")) {
+    let view = match (number("lat"), number("lon")) {
         (Some(lat), Some(lon)) => View {
             lat: lat.clamp(-90.0, 90.0),
             lon: lon.clamp(-180.0, 180.0),
-            height: number("height").unwrap_or(1_500.0).clamp(1.0, 40_000_000.0),
+            alt: number("alt").map(|alt| alt.clamp(-1_000.0, 100_000.0)),
+            range: number("range").unwrap_or(1_500.0).clamp(1.0, 40_000_000.0),
             heading: number("heading").unwrap_or(0.0).rem_euclid(360.0),
             pitch: number("pitch").unwrap_or(-45.0).clamp(-90.0, 0.0),
         },
         _ => View::WHOLE_EARTH,
-    }
+    };
+    let markers = params
+        .map(|params| {
+            params
+                .get_all("marker")
+                .iter()
+                .filter_map(|value| value.as_string())
+                .filter_map(|value| marker(&value))
+                .take(MAX_MARKERS)
+                .collect()
+        })
+        .unwrap_or_default();
+    (view, markers)
+}
+
+/// `lat,lon,label`, the label being the rest after the second comma.
+fn marker(value: &str) -> Option<Marker> {
+    let mut parts = value.splitn(3, ',');
+    let lat = parts.next()?.trim().parse::<f64>().ok()?;
+    let lon = parts.next()?.trim().parse::<f64>().ok()?;
+    let label: String = parts
+        .next()?
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_LABEL_CHARS)
+        .collect();
+    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) && !label.is_empty())
+        .then_some(Marker {
+            lat,
+            lon,
+            label,
+            alt: 0.0,
+        })
+}
+
+/// The markers as the query writes them, after the view.
+fn markers_query(markers: &[Marker]) -> String {
+    markers
+        .iter()
+        .map(|marker| {
+            let value = format!("{:.6},{:.6},{}", marker.lat, marker.lon, marker.label);
+            format!(
+                "&marker={}",
+                String::from(js_sys::encode_uri_component(&value))
+            )
+        })
+        .collect()
 }
 
 fn device_pixel_ratio() -> f64 {
@@ -234,18 +400,15 @@ fn setup(
         ..default()
     });
     globe.anchor = Some(anchor);
+    let labels: Vec<String> = globe.markers.iter().map(|m| m.label.clone()).collect();
+    page::make_markers(&labels);
     console("started", None);
 }
 
-/// The surface under a ray: the nearest loaded tile it meets, else the ellipsoid.
-fn pick(
+/// The nearest loaded tile a ray meets, in ECEF.
+fn pick_tiles(
     globe: &Globe,
-    tiles: &Query<(
-        &TilePickMesh,
-        &GlobalTransform,
-        Option<&Aabb>,
-        &InheritedVisibility,
-    )>,
+    tiles: &PickTiles<'_, '_>,
     origin: DVec3,
     dir: DVec3,
 ) -> Option<DVec3> {
@@ -279,9 +442,28 @@ fn pick(
             }
         }
     }
-    match nearest {
-        Some((_, hit)) => Some(ecef_from_world.transform_point3(hit.as_dvec3())),
-        None => geo::ray_ellipsoid(origin, dir).map(|t| origin + dir * t),
+    nearest.map(|(_, hit)| ecef_from_world.transform_point3(hit.as_dvec3()))
+}
+
+/// The surface under a ray: the nearest loaded tile it meets, else the ellipsoid.
+fn pick(globe: &Globe, tiles: &PickTiles<'_, '_>, origin: DVec3, dir: DVec3) -> Option<DVec3> {
+    pick_tiles(globe, tiles, origin, dir)
+        .or_else(|| geo::ray_ellipsoid(origin, dir).map(|t| origin + dir * t))
+}
+
+/// The surface's height under a point, from the loaded tiles.
+fn surface_under(globe: &Globe, tiles: &PickTiles<'_, '_>, lat: f64, lon: f64) -> Option<f64> {
+    let above = geo::ecef(lat, lon, SURFACE_FROM_M);
+    pick_tiles(globe, tiles, above, -geo::up(above)).map(|hit| geo::geodetic(hit).2)
+}
+
+/// The point at the centre of the screen: the surface there, or on the centre's ray as
+/// far away as the camera is high.
+fn centre_point(globe: &Globe, tiles: &PickTiles<'_, '_>, size: Vec2) -> (DVec3, bool) {
+    let (origin, dir) = globe.ray(size / 2.0, size);
+    match pick(globe, tiles, origin, dir) {
+        Some(point) => (point, true),
+        None => (origin + dir * globe.pose.height().max(1.0), false),
     }
 }
 
@@ -292,14 +474,11 @@ fn control(
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut wheel: MessageReader<MouseWheel>,
-    tiles: Query<(
-        &TilePickMesh,
-        &GlobalTransform,
-        Option<&Aabb>,
-        &InheritedVisibility,
-    )>,
+    time: Res<Time>,
+    tiles: PickTiles<'_, '_>,
 ) {
     let size = Vec2::new(window.width(), window.height());
+    let dt = f64::from(time.delta_secs());
     let pointer = window.cursor_position();
     let moved = match (pointer, globe.pointer) {
         (Some(now), Some(before)) => now - before,
@@ -312,22 +491,41 @@ fn control(
     let pressed = [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
         .into_iter()
         .find(|button| buttons.just_pressed(*button));
+    if pressed.is_some() {
+        globe.interrupt();
+        globe.zoom = None;
+    }
     if let (Some(button), Some(at)) = (pressed, pointer) {
         let (origin, dir) = globe.ray(at, size);
-        globe.drag = match button {
-            MouseButton::Left if shift => Some(Drag::Look),
-            MouseButton::Left if !ctrl => {
-                pick(&globe, &tiles, origin, dir).map(|grabbed| Drag::Spin {
-                    grabbed,
-                    radius: grabbed.length(),
-                })
-            }
-            MouseButton::Right => {
-                pick(&globe, &tiles, origin, dir).map(|target| Drag::Zoom { target })
-            }
-            _ => {
-                let (center_origin, center_dir) = globe.ray(size / 2.0, size);
-                pick(&globe, &tiles, center_origin, center_dir).map(|pivot| Drag::Tilt { pivot })
+        let now = time.elapsed_secs_f64();
+        let double = button == MouseButton::Left
+            && !shift
+            && !ctrl
+            && globe.last_press.is_some_and(|(then, where_)| {
+                now - then <= DOUBLE_CLICK_S && where_.distance(at) <= DOUBLE_CLICK_PX
+            });
+        globe.last_press = (button == MouseButton::Left && !double).then_some((now, at));
+        globe.drag = if double {
+            globe.zoom = pick(&globe, &tiles, origin, dir)
+                .map(|point| (ZoomTarget::Point(point), DOUBLE_CLICK_NOTCHES));
+            None
+        } else {
+            match button {
+                MouseButton::Left if shift => Some(Drag::Look),
+                MouseButton::Left if !ctrl => {
+                    pick(&globe, &tiles, origin, dir).map(|grabbed| Drag::Spin {
+                        grabbed,
+                        radius: grabbed.length(),
+                    })
+                }
+                MouseButton::Right => {
+                    pick(&globe, &tiles, origin, dir).map(|target| Drag::Zoom { target })
+                }
+                _ => {
+                    let (center_origin, center_dir) = globe.ray(size / 2.0, size);
+                    pick(&globe, &tiles, center_origin, center_dir)
+                        .map(|pivot| Drag::Tilt { pivot })
+                }
             }
         };
     }
@@ -363,6 +561,7 @@ fn control(
         _ => {}
     }
 
+    // The wheel: notches toward the point under the pointer, glided over a few frames.
     let notches: f64 = wheel
         .read()
         .map(|event| match event.unit {
@@ -371,19 +570,138 @@ fn control(
         })
         .sum();
     if notches != 0.0 {
+        globe.interrupt();
         let at = pointer.unwrap_or(size / 2.0);
         let (origin, dir) = globe.ray(at, size);
-        match pick(&globe, &tiles, origin, dir) {
-            Some(target) => globe.pose.zoom_toward(target, ZOOM_PER_NOTCH * notches),
-            None => {
-                let height = globe.pose.height();
-                globe
-                    .pose
-                    .zoom_along(dir, height * ZOOM_PER_NOTCH * notches);
+        let target = match pick(&globe, &tiles, origin, dir) {
+            Some(point) => ZoomTarget::Point(point),
+            None => ZoomTarget::Along(dir),
+        };
+        let left = globe.zoom.map_or(0.0, |(_, left)| left);
+        globe.zoom = Some((target, left + notches));
+    }
+
+    // Keys: move over the ground, zoom toward and turn around the centre.
+    let key = |codes: &[KeyCode]| keys.any_pressed(codes.iter().copied());
+    let ahead = f64::from(i8::from(key(&[KeyCode::ArrowUp, KeyCode::KeyW])))
+        - f64::from(i8::from(key(&[KeyCode::ArrowDown, KeyCode::KeyS])));
+    let across = f64::from(i8::from(key(&[KeyCode::ArrowRight, KeyCode::KeyD])))
+        - f64::from(i8::from(key(&[KeyCode::ArrowLeft, KeyCode::KeyA])));
+    let closer = f64::from(i8::from(key(&[
+        KeyCode::Equal,
+        KeyCode::NumpadAdd,
+        KeyCode::PageUp,
+    ]))) - f64::from(i8::from(key(&[
+        KeyCode::Minus,
+        KeyCode::NumpadSubtract,
+        KeyCode::PageDown,
+    ])));
+    let around =
+        f64::from(i8::from(key(&[KeyCode::KeyE]))) - f64::from(i8::from(key(&[KeyCode::KeyQ])));
+    if ahead != 0.0 || across != 0.0 || closer != 0.0 || around != 0.0 {
+        globe.interrupt();
+        let step = globe.pose.height().max(30.0) * KEY_PAN_HEIGHTS_PER_S * dt;
+        if ahead != 0.0 || across != 0.0 {
+            globe.pose.pan(ahead * step, across * step);
+        }
+        if closer != 0.0 || around != 0.0 {
+            let (centre, _) = centre_point(&globe, &tiles, size);
+            if closer != 0.0 {
+                globe.pose.zoom_toward(
+                    centre,
+                    ZOOM_PER_NOTCH * KEY_ZOOM_NOTCHES_PER_S * closer * dt,
+                );
+            }
+            if around != 0.0 {
+                globe.pose.tilt(centre, around * KEY_TURN_PER_S * dt, 0.0);
             }
         }
     }
+
+    // The page's buttons: north up, and straight down, around the centre.
+    for command in page::take_commands() {
+        let (centre, _) = centre_point(&globe, &tiles, size);
+        let now = globe.pose.view_of(centre);
+        let from = Look {
+            target: centre,
+            range: now.range,
+            heading: now.heading,
+            pitch: now.pitch,
+        };
+        let to = match command.as_str() {
+            "north" => Look {
+                heading: 0.0,
+                ..from
+            },
+            "down" => Look {
+                pitch: -90.0,
+                ..from
+            },
+            _ => continue,
+        };
+        globe.opening = None;
+        globe.zoom = None;
+        globe.turn = Some(Turn {
+            from,
+            to,
+            elapsed: 0.0,
+        });
+    }
+
+    // Glides: a zoom spreads its notches over frames, a turn eases to its look.
+    if let Some((target, left)) = globe.zoom {
+        let share = 1.0 - (-dt / ZOOM_GLIDE_S).exp();
+        let step = if left.abs() < 0.01 {
+            left
+        } else {
+            left * share
+        };
+        match target {
+            ZoomTarget::Point(point) => globe.pose.zoom_toward(point, ZOOM_PER_NOTCH * step),
+            ZoomTarget::Along(dir) => {
+                let height = globe.pose.height();
+                globe.pose.zoom_along(dir, height * ZOOM_PER_NOTCH * step);
+            }
+        }
+        globe.zoom = (left - step != 0.0).then_some((target, left - step));
+    }
+    if let Some(mut turn) = globe.turn.take() {
+        turn.elapsed += time.delta_secs();
+        let s = ease(f64::from(turn.elapsed / TURN_S));
+        globe.pose = Pose::look_at(&turn.from.toward(&turn.to, s));
+        if s < 1.0 {
+            globe.turn = Some(turn);
+        }
+    }
     globe.pose.level();
+}
+
+/// Until the person moves, the opening view's point sits on the surface found beneath
+/// it, from coarse tiles first and finer ones as they arrive; markers always do.
+fn settle_on_surface(mut globe: ResMut<Globe>, time: Res<Time>, tiles: PickTiles<'_, '_>) {
+    globe.since_surface += time.delta_secs();
+    if globe.since_surface < SURFACE_EVERY_S {
+        return;
+    }
+    globe.since_surface = 0.0;
+    if let Some(opening) = &globe.opening {
+        let view = opening.view;
+        let found = opening.found;
+        if let Some(alt) = surface_under(&globe, &tiles, view.lat, view.lon)
+            && found.is_none_or(|before| (alt - before).abs() > 0.25)
+        {
+            globe.pose = Pose::from_view(view, alt);
+            if let Some(opening) = globe.opening.as_mut() {
+                opening.found = Some(alt);
+            }
+        }
+    }
+    for index in 0..globe.markers.len() {
+        let (lat, lon) = (globe.markers[index].lat, globe.markers[index].lon);
+        if let Some(alt) = surface_under(&globe, &tiles, lat, lon) {
+            globe.markers[index].alt = alt;
+        }
+    }
 }
 
 /// Place the camera from its `f64` pose: compose against the origin, then cast.
@@ -423,6 +741,23 @@ fn place_camera(
     });
 }
 
+/// The page over the canvas: the markers where their points fall, the compass needle.
+fn overlay(
+    globe: Res<Globe>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    mut heading_shown: Local<Option<f64>>,
+) {
+    let size = Vec2::new(window.width(), window.height());
+    for (index, marker) in globe.markers.iter().enumerate() {
+        page::place_marker(index, globe.project(marker.point(), size));
+    }
+    let heading = globe.pose.heading();
+    if heading_shown.is_none_or(|shown| (shown - heading).abs() > 0.1) {
+        page::set_compass(heading);
+        *heading_shown = Some(heading);
+    }
+}
+
 /// Report the page's state to the console once per change.
 fn report(
     mut globe: ResMut<Globe>,
@@ -447,23 +782,43 @@ fn report(
     globe.state = next;
     match next {
         State::Streaming => console("streaming", None),
-        State::Ready => console("ready", None),
-        State::Failed => console(
-            "failed",
-            Some("the Map Tiles root did not open; the server's log says why"),
-        ),
+        State::Ready => {
+            page::set_state("ready");
+            console("ready", None);
+        }
+        State::Failed => {
+            page::set_state("failed");
+            console(
+                "failed",
+                Some("the Map Tiles root did not open; the server's log says why"),
+            );
+        }
         State::Started | State::Opening => {}
     }
 }
 
-/// Keep the address bar on the current view, so a copied address opens it.
-fn follow_address(mut globe: ResMut<Globe>, time: Res<Time>) {
+/// Keep the address bar on the current view, so a copied address opens it: the point at
+/// the centre of the screen, or the page's own view until the person moves.
+fn follow_address(
+    mut globe: ResMut<Globe>,
+    time: Res<Time>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    tiles: PickTiles<'_, '_>,
+) {
     globe.since_address += time.delta_secs();
     if globe.since_address < ADDRESS_EVERY_S {
         return;
     }
     globe.since_address = 0.0;
-    let query = globe.pose.view().query();
+    let view = match &globe.opening {
+        Some(opening) => opening.view,
+        None => {
+            let size = Vec2::new(window.width(), window.height());
+            let (point, _) = centre_point(&globe, &tiles, size);
+            globe.pose.view_of(point)
+        }
+    };
+    let query = format!("{}{}", view.query(), markers_query(&globe.markers));
     if globe.shown.as_deref() == Some(query.as_str()) {
         return;
     }

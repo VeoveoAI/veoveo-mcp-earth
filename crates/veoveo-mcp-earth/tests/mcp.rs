@@ -69,23 +69,29 @@ async fn open_view_links_the_app_origin_at_the_view() {
             .rpc(
                 "tools/call",
                 json!({"name": "open_view", "arguments": {
-                    "lat": 48.8584, "lon": 2.2945, "height": 600, "heading": 300, "pitch": -25,
+                    "lat": 48.8584, "lon": 2.2945, "range": 600, "heading": 300, "pitch": -25,
+                    "markers": [{"lat": 48.8606, "lon": 2.3376, "label": "Louvre"}],
                 }}),
             )
             .await;
         let link = &opened["result"]["structuredContent"];
         assert_eq!(
             link["url"],
-            "https://earth.apps.veoveo.example/?lat=48.858400&lon=2.294500&height=600.0&heading=300.0&pitch=-25.0",
+            "https://earth.apps.veoveo.example/?lat=48.858400&lon=2.294500&range=600.0&heading=300.0&pitch=-25.0&marker=48.860600%2C2.337600%2CLouvre",
             "{opened}"
         );
         assert_eq!(link["app"], "ui://earth/globe");
-        assert_eq!(link["view"]["height"], 600.0);
+        assert_eq!(link["view"]["range"], 600.0);
+        assert!(link["view"].get("alt").is_none(), "{link}");
+        assert_eq!(link["markers"][0]["label"], "Louvre");
 
         for arguments in [
             json!({"lat": 91, "lon": 0}),
-            json!({"lat": 0, "lon": 0, "height": 0.5}),
+            json!({"lat": 0, "lon": 0, "range": 0.5}),
+            json!({"lat": 0, "lon": 0, "height": 600}),
             json!({"lat": 0, "lon": 0, "pitch": 10}),
+            json!({"lat": 0, "lon": 0, "alt": 200000}),
+            json!({"lat": 0, "lon": 0, "markers": [{"lat": 0, "lon": 0, "label": ""}]}),
         ] {
             let refused = viewer
                 .rpc("tools/call", json!({"name": "open_view", "arguments": arguments}))

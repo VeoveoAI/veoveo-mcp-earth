@@ -9,4 +9,4 @@ mod view;
 
 pub use permissions::{EarthPermission, EarthScope};
 pub use resource::{EarthDocument, EarthResource, EarthResourceError};
-pub use view::{OpenViewRequest, View, ViewError, ViewLink};
+pub use view::{Marker, OpenViewRequest, View, ViewError, ViewLink};

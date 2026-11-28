@@ -50,6 +50,9 @@ impl EarthMcp {
         let view = request
             .view()
             .map_err(|error| ToolError::Rejected(error.to_string()))?;
+        let markers = request
+            .markers()
+            .map_err(|error| ToolError::Rejected(error.to_string()))?;
         let origin = self.origin.as_ref().ok_or_else(|| {
             ToolError::Rejected(
                 "the Hub named no app origin for this server, so the globe has no address"
@@ -58,7 +61,8 @@ impl EarthMcp {
         })?;
         Ok(ViewLink {
             view,
-            url: format!("{origin}/?{}", view.query()),
+            url: format!("{origin}/?{}", view.query(&markers)),
+            markers,
             app: APP_URI.to_owned(),
         })
     }
@@ -76,7 +80,7 @@ static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
     Routes::<EarthMcp>::builder(policy())
         .app_origin(policy())
         .tool::<OpenViewRequest, _, _>(
-            "Make the link that opens the Earth globe, Google's photorealistic 3D tiles, at a view: the camera over `lat`, `lon` at `height` metres above the ellipsoid, facing `heading` degrees from north and looking `pitch` degrees below the horizon. A signed-in person opens `url`; the App opens it for them.",
+            "Make the link that opens the Earth globe, Google's photorealistic 3D tiles, at a view: the camera looks at the point `lat`, `lon` (at `alt` metres above the ellipsoid, or on the surface when omitted) from `range` metres away, facing `heading` degrees from north and looking `pitch` degrees below the horizon, with optional labelled `markers`. A signed-in person opens `url`; the App opens it for them.",
             policy(),
             |domain, request, context| async move { domain.open_view(request, context).await },
         )

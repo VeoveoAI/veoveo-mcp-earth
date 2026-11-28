@@ -1,6 +1,7 @@
 //! The camera in ECEF, in `f64`, and CesiumJS's moves for a 3D globe: spin the globe
 //! under the pointer, zoom toward a point, tilt and turn around a point, look around
-//! from where the camera is. The camera looks along its −Z with +Y up, as Bevy's does.
+//! from where the camera is, and glide from one view to another. The camera looks along
+//! its −Z with +Y up, as Bevy's does.
 use bevy::math::{DMat3, DQuat, DVec3};
 
 use crate::geo;
@@ -25,12 +26,15 @@ pub struct Pose {
     pub rot: DQuat,
 }
 
-/// A view: geodetic degrees, ellipsoidal metres, heading and pitch in degrees.
+/// A view: the point looked at in geodetic degrees and, when known, its metres above the
+/// ellipsoid; the camera's distance from it in metres; heading and pitch in degrees in
+/// the point's east-north-up frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct View {
     pub lat: f64,
     pub lon: f64,
-    pub height: f64,
+    pub alt: Option<f64>,
+    pub range: f64,
     pub heading: f64,
     pub pitch: f64,
 }
@@ -40,35 +44,114 @@ impl View {
     pub const WHOLE_EARTH: Self = Self {
         lat: 20.0,
         lon: 0.0,
-        height: 20_000_000.0,
+        alt: Some(0.0),
+        range: 20_000_000.0,
         heading: 0.0,
         pitch: -90.0,
     };
 
-    /// The globe's query, as the server's `View::query` writes it.
+    /// The globe's query, as the server's `View::query` writes it before the markers.
     pub fn query(&self) -> String {
-        format!(
-            "lat={:.6}&lon={:.6}&height={:.1}&heading={:.1}&pitch={:.1}",
-            self.lat, self.lon, self.height, self.heading, self.pitch
-        )
+        let mut query = format!("lat={:.6}&lon={:.6}", self.lat, self.lon);
+        if let Some(alt) = self.alt {
+            query.push_str(&format!("&alt={alt:.1}"));
+        }
+        query.push_str(&format!(
+            "&range={:.1}&heading={:.1}&pitch={:.1}",
+            self.range, self.heading, self.pitch
+        ));
+        query
+    }
+
+    /// The point looked at, in ECEF, at `alt` or else at `fallback` metres.
+    pub fn target(&self, fallback: f64) -> DVec3 {
+        geo::ecef(self.lat, self.lon, self.alt.unwrap_or(fallback))
+    }
+
+    pub fn look(&self, fallback: f64) -> Look {
+        Look {
+            target: self.target(fallback),
+            range: self.range,
+            heading: self.heading,
+            pitch: self.pitch,
+        }
     }
 }
 
+/// A camera looking at an ECEF point from `range` metres, facing `heading` and looking
+/// `pitch` below the point's horizon, degrees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    pub target: DVec3,
+    pub range: f64,
+    pub heading: f64,
+    pub pitch: f64,
+}
+
+impl Look {
+    /// The look `s` of the way from `self` to `to`, 0 to 1: the point along the great
+    /// circle at an interpolated height, the distance interpolated geometrically and raised
+    /// mid-way to keep both points in sight on a long move, heading the short way round.
+    pub fn toward(&self, to: &Look, s: f64) -> Look {
+        // The points' ellipsoid normals, interpolated along the great circle between them,
+        // give the point's latitude and longitude exactly at both ends.
+        let (from_dir, to_dir) = (geo::up(self.target), geo::up(to.target));
+        let angle = from_dir.angle_between(to_dir);
+        let dir = if angle < 1e-9 {
+            to_dir
+        } else {
+            (from_dir * ((1.0 - s) * angle).sin() + to_dir * (s * angle).sin()) / angle.sin()
+        };
+        let lat = dir.z.clamp(-1.0, 1.0).asin().to_degrees();
+        let lon = dir.y.atan2(dir.x).to_degrees();
+        let height = lerp(geo::geodetic(self.target).2, geo::geodetic(to.target).2, s);
+        let base = (self.range.ln() + (to.range.ln() - self.range.ln()) * s).exp();
+        let apart = angle * geo::A;
+        let hop = (apart - base.max(self.range).max(to.range)).max(0.0);
+        let turn = (to.heading - self.heading + 540.0).rem_euclid(360.0) - 180.0;
+        Look {
+            target: geo::ecef(lat, lon, height),
+            range: base + hop * (std::f64::consts::PI * s).sin(),
+            heading: (self.heading + turn * s).rem_euclid(360.0),
+            pitch: lerp(self.pitch, to.pitch, s),
+        }
+    }
+}
+
+fn lerp(a: f64, b: f64, s: f64) -> f64 {
+    a + (b - a) * s
+}
+
+/// Ease in and out: 0 at 0, 1 at 1, flat at both.
+pub fn ease(s: f64) -> f64 {
+    let s = s.clamp(0.0, 1.0);
+    s * s * (3.0 - 2.0 * s)
+}
+
 impl Pose {
-    /// The camera at a view: over `lat`, `lon` at `height`, facing `heading` clockwise
-    /// from north and `pitch` below the horizon.
-    pub fn from_view(view: View) -> Self {
-        let (east, north, up) = geo::enu(view.lat, view.lon);
-        let (sin_h, cos_h) = view.heading.to_radians().sin_cos();
-        let (sin_p, cos_p) = view.pitch.to_radians().sin_cos();
+    /// The camera looking at `look.target` from `look.range` metres, facing `look.heading`
+    /// clockwise from north and `look.pitch` below the target's horizon, with its own
+    /// horizon level.
+    pub fn look_at(look: &Look) -> Self {
+        let (lat, lon, _) = geo::geodetic(look.target);
+        let (east, north, up) = geo::enu(lat, lon);
+        let (sin_h, cos_h) = look.heading.to_radians().sin_cos();
+        let (sin_p, cos_p) = look.pitch.to_radians().sin_cos();
         let level = north * cos_h + east * sin_h;
         let forward = level * cos_p + up * sin_p;
         let right = east * cos_h - north * sin_h;
         let camera_up = right.cross(forward);
-        Self {
-            pos: geo::ecef(view.lat, view.lon, view.height),
+        let mut pose = Self {
+            pos: look.target - forward * look.range,
             rot: DQuat::from_mat3(&DMat3::from_cols(right, camera_up, -forward)).normalize(),
-        }
+        };
+        pose.level();
+        pose
+    }
+
+    /// The camera at a view, its point at `fallback` metres when the view has no `alt`.
+    pub fn from_view(view: View, fallback: f64) -> Self {
+        Self::look_at(&view.look(fallback))
     }
 
     pub fn forward(&self) -> DVec3 {
@@ -79,29 +162,67 @@ impl Pose {
         self.rot * DVec3::X
     }
 
-    /// The view the camera has: pitch kept within −90 to 0 and heading within 0 to 360.
-    pub fn view(&self) -> View {
-        let (lat, lon, height) = geo::geodetic(self.pos);
+    /// The view of the camera looking at `target`, a point on its centre ray, in the
+    /// target's frame: pitch kept within −90 to 0 and heading within 0 to 360.
+    pub fn view_of(&self, target: DVec3) -> View {
+        let (lat, lon, alt) = geo::geodetic(target);
         let (east, north, up) = geo::enu(lat, lon);
-        let right = self.right();
-        let heading = (-right.dot(north))
-            .atan2(right.dot(east))
-            .to_degrees()
-            .rem_euclid(360.0);
+        let forward = self.forward();
+        let rise = forward.dot(up).clamp(-1.0, 1.0);
+        // Straight down, the forward has no heading: the camera's right keeps it.
+        let heading = if rise.abs() < 0.9999 {
+            forward.dot(east).atan2(forward.dot(north))
+        } else {
+            let right = self.right();
+            (-right.dot(north)).atan2(right.dot(east))
+        };
+        let heading = heading.to_degrees().rem_euclid(360.0);
         // Rounding just below north wraps to 360, which the view writes as 0.
         let heading = if heading >= 360.0 - 1e-9 {
             0.0
         } else {
             heading
         };
-        let pitch = self.forward().dot(up).clamp(-1.0, 1.0).asin().to_degrees();
         View {
             lat,
             lon,
-            height,
+            alt: Some(alt),
+            range: (target - self.pos).length(),
             heading,
-            pitch: pitch.clamp(-90.0, 0.0),
+            pitch: rise.asin().to_degrees().clamp(-90.0, 0.0),
         }
+    }
+
+    /// The heading the camera faces where it stands, degrees clockwise from north.
+    pub fn heading(&self) -> f64 {
+        let (east, north, up) = {
+            let (lat, lon, _) = geo::geodetic(self.pos);
+            geo::enu(lat, lon)
+        };
+        let forward = self.forward();
+        let heading = if forward.dot(up).abs() < 0.9999 {
+            forward.dot(east).atan2(forward.dot(north))
+        } else {
+            let right = self.right();
+            (-right.dot(north)).atan2(right.dot(east))
+        };
+        heading.to_degrees().rem_euclid(360.0)
+    }
+
+    /// Move over the ground at the camera's height: `forward` metres along the heading and
+    /// `right` metres across it, carrying the camera's turn with the ground beneath it.
+    pub fn pan(&mut self, forward: f64, right: f64) {
+        let up = geo::up(self.pos);
+        let ahead = (self.forward() - up * self.forward().dot(up))
+            .try_normalize()
+            .unwrap_or_else(|| self.rot * DVec3::Y);
+        let across = ahead.cross(up);
+        let height = self.height();
+        let (lat, lon, _) = geo::geodetic(self.pos + ahead * forward + across * right);
+        let moved = geo::ecef(lat, lon, height);
+        let turn = DQuat::from_rotation_arc(up, geo::up(moved));
+        self.pos = moved;
+        self.rot = (turn * self.rot).normalize();
     }
 
     /// Height above the ellipsoid, metres.
@@ -199,65 +320,134 @@ mod tests {
         (a - b).abs() <= tolerance
     }
 
-    #[test]
-    fn a_view_round_trips_through_the_pose() {
-        for view in [
-            View {
-                lat: 59.3293,
-                lon: 18.0686,
-                height: 1_500.0,
-                heading: 0.0,
-                pitch: -45.0,
-            },
-            View {
-                lat: 48.8584,
-                lon: 2.2945,
-                height: 600.0,
-                heading: 300.0,
-                pitch: -25.0,
-            },
-            View {
-                lat: -33.86,
-                lon: 151.21,
-                height: 30_000.0,
-                heading: 135.0,
-                pitch: -90.0,
-            },
-            View::WHOLE_EARTH,
-        ] {
-            let back = Pose::from_view(view).view();
-            assert!(close(back.lat, view.lat, 1e-9), "{view:?} {back:?}");
-            assert!(close(back.lon, view.lon, 1e-9), "{view:?} {back:?}");
-            assert!(close(back.height, view.height, 1e-3), "{view:?} {back:?}");
-            assert!(close(back.heading, view.heading, 1e-6), "{view:?} {back:?}");
-            assert!(close(back.pitch, view.pitch, 1e-6), "{view:?} {back:?}");
+    /// A camera standing at `height` over a point, facing `heading` and looking `pitch`
+    /// below its own horizon.
+    fn standing(lat: f64, lon: f64, height: f64, heading: f64, pitch: f64) -> Pose {
+        let mut pose = Pose::look_at(&Look {
+            target: geo::ecef(lat, lon, height),
+            range: 1.0,
+            heading,
+            pitch,
+        });
+        pose.pos = geo::ecef(lat, lon, height);
+        pose
+    }
+
+    fn view(lat: f64, lon: f64, alt: f64, range: f64, heading: f64, pitch: f64) -> View {
+        View {
+            lat,
+            lon,
+            alt: Some(alt),
+            range,
+            heading,
+            pitch,
         }
     }
 
     #[test]
+    fn a_view_round_trips_through_the_pose() {
+        for view in [
+            view(59.3293, 18.0686, 25.0, 1_500.0, 0.0, -45.0),
+            view(48.8584, 2.2945, 35.0, 600.0, 300.0, -25.0),
+            view(-33.86, 151.21, 0.0, 30_000.0, 135.0, -90.0),
+            view(4.711, -74.0721, 2_600.0, 250_000.0, 80.0, -10.0),
+            View::WHOLE_EARTH,
+        ] {
+            let pose = Pose::from_view(view, 0.0);
+            let target = view.target(0.0);
+            // The point is at the centre of the screen, `range` away.
+            let to = (target - pose.pos).normalize();
+            assert!(to.dot(pose.forward()) > 1.0 - 1e-12, "{view:?}");
+            let back = pose.view_of(target);
+            assert!(close(back.lat, view.lat, 1e-9), "{view:?} {back:?}");
+            assert!(close(back.lon, view.lon, 1e-9), "{view:?} {back:?}");
+            assert!(
+                close(back.alt.unwrap(), view.alt.unwrap(), 1e-3),
+                "{view:?} {back:?}"
+            );
+            assert!(close(back.range, view.range, 1e-3), "{view:?} {back:?}");
+            assert!(close(back.heading, view.heading, 1e-6), "{view:?} {back:?}");
+            assert!(close(back.pitch, view.pitch, 1e-6), "{view:?} {back:?}");
+            // The camera's own horizon is level.
+            assert!(pose.right().dot(geo::up(pose.pos)).abs() < 1e-9, "{view:?}");
+        }
+    }
+
+    #[test]
+    fn a_view_looks_at_its_point_not_down_from_over_it() {
+        // Earth's old default: 1,500 m over the point at pitch −45 left the point out of a
+        // 60° field of view. Looked at, it is at the centre, 1,500 m away.
+        let paris = view(48.8584, 2.2945, 35.0, 1_500.0, 0.0, -45.0);
+        let pose = Pose::from_view(paris, 0.0);
+        let (lat, _, height) = geo::geodetic(pose.pos);
+        assert!(
+            lat < 48.8584,
+            "the camera stands back, south of a north-facing point"
+        );
+        assert!(
+            close(height, 35.0 + 1_500.0 * 45f64.to_radians().sin(), 1.0),
+            "{height}"
+        );
+    }
+
+    #[test]
     fn the_query_matches_the_servers() {
-        let view = View {
-            lat: 48.8584,
-            lon: 2.2945,
-            height: 600.0,
-            heading: 300.0,
-            pitch: -25.0,
-        };
         assert_eq!(
-            view.query(),
-            "lat=48.858400&lon=2.294500&height=600.0&heading=300.0&pitch=-25.0"
+            view(48.8584, 2.2945, 35.0, 600.0, 300.0, -25.0).query(),
+            "lat=48.858400&lon=2.294500&alt=35.0&range=600.0&heading=300.0&pitch=-25.0"
+        );
+        let mut unknown = view(48.8584, 2.2945, 0.0, 600.0, 300.0, -25.0);
+        unknown.alt = None;
+        assert_eq!(
+            unknown.query(),
+            "lat=48.858400&lon=2.294500&range=600.0&heading=300.0&pitch=-25.0"
+        );
+    }
+
+    #[test]
+    fn a_glide_starts_and_ends_at_its_looks_and_rises_between_far_ones() {
+        let stockholm = view(59.3293, 18.0686, 0.0, 1_500.0, 350.0, -45.0).look(0.0);
+        let paris = view(48.8584, 2.2945, 0.0, 800.0, 10.0, -30.0).look(0.0);
+        let start = stockholm.toward(&paris, 0.0);
+        let end = stockholm.toward(&paris, 1.0);
+        assert!((start.target - stockholm.target).length() < 1e-3);
+        assert!((end.target - paris.target).length() < 1e-3);
+        assert!(close(start.range, 1_500.0, 1e-6) && close(end.range, 800.0, 1e-6));
+        assert!(
+            close(end.heading, 10.0, 1e-9),
+            "the short way round: {}",
+            end.heading
+        );
+        let middle = stockholm.toward(&paris, 0.5);
+        assert!(middle.range > 500_000.0, "{}", middle.range);
+        assert!(close(geo::geodetic(middle.target).2, 0.0, 1e-3));
+        assert!(close(stockholm.toward(&paris, 0.25).heading, 355.0, 1e-9));
+        assert!(close(stockholm.toward(&paris, 0.75).heading, 5.0, 1e-9));
+    }
+
+    #[test]
+    fn a_pan_keeps_the_height_and_the_heading() {
+        let mut pose = standing(59.33, 18.07, 800.0, 30.0, -35.0);
+        let heading = pose.heading();
+        let start = pose.pos;
+        pose.pan(1_000.0, 0.0);
+        assert!(close(pose.height(), 800.0, 1e-3));
+        assert!(close((pose.pos - start).length(), 1_000.0, 1.0));
+        assert!(
+            close(pose.heading(), heading, 0.05),
+            "{} {heading}",
+            pose.heading()
+        );
+        let (_, north, _) = geo::enu(59.33, 18.07);
+        assert!(
+            (pose.pos - start).normalize().dot(north) > 0.8,
+            "moved ahead, north-east"
         );
     }
 
     #[test]
     fn a_spin_brings_the_grabbed_point_under_the_pointer() {
-        let mut pose = Pose::from_view(View {
-            lat: 10.0,
-            lon: 10.0,
-            height: 5_000_000.0,
-            heading: 0.0,
-            pitch: -90.0,
-        });
+        let mut pose = standing(10.0, 10.0, 5_000_000.0, 0.0, -90.0);
         let grabbed = geo::ecef(10.0, 10.0, 0.0);
         // The controller meets the pointer's ray with the sphere through the grabbed point.
         let under_pointer = geo::ecef(12.0, 9.0, 0.0).normalize() * grabbed.length();
@@ -277,25 +467,13 @@ mod tests {
 
     #[test]
     fn a_zoom_stops_short_of_its_target_and_below_the_ceiling() {
-        let mut pose = Pose::from_view(View {
-            lat: 0.0,
-            lon: 0.0,
-            height: 100.0,
-            heading: 0.0,
-            pitch: -90.0,
-        });
+        let mut pose = standing(0.0, 0.0, 100.0, 0.0, -90.0);
         let target = geo::ecef(0.0, 0.0, 0.0);
         pose.zoom_toward(target, 0.5);
         assert!(close((target - pose.pos).length(), 50.0, 1e-6));
         pose.zoom_toward(target, 1.0);
         assert!(close((target - pose.pos).length(), NEAREST_M, 1e-6));
-        let mut high = Pose::from_view(View {
-            lat: 0.0,
-            lon: 0.0,
-            height: 39_000_000.0,
-            heading: 0.0,
-            pitch: -90.0,
-        });
+        let mut high = standing(0.0, 0.0, 39_000_000.0, 0.0, -90.0);
         let before = high.pos;
         high.zoom_toward(target, -0.5);
         assert_eq!(high.pos, before, "no zoom out past the ceiling");
@@ -304,13 +482,7 @@ mod tests {
     #[test]
     fn a_tilt_keeps_the_distance_and_stays_above_the_horizon() {
         let pivot = geo::ecef(59.33, 18.07, 0.0);
-        let mut pose = Pose::from_view(View {
-            lat: 59.32,
-            lon: 18.07,
-            height: 1_000.0,
-            heading: 0.0,
-            pitch: -45.0,
-        });
+        let mut pose = standing(59.32, 18.07, 1_000.0, 0.0, -45.0);
         let distance = (pose.pos - pivot).length();
         pose.tilt(pivot, 0.7, 0.2);
         assert!(close((pose.pos - pivot).length(), distance, 1e-6));
@@ -328,21 +500,15 @@ mod tests {
 
     #[test]
     fn a_look_turns_in_place_and_keeps_the_horizon_level() {
-        let mut pose = Pose::from_view(View {
-            lat: 59.33,
-            lon: 18.07,
-            height: 300.0,
-            heading: 0.0,
-            pitch: -30.0,
-        });
+        let mut pose = standing(59.33, 18.07, 300.0, 0.0, -30.0);
         let at = pose.pos;
         pose.look(0.5, 0.1);
         pose.level();
         assert_eq!(pose.pos, at);
-        let view = pose.view();
         assert!(
-            close(view.heading, 360.0 - 0.5f64.to_degrees(), 1e-6),
-            "{view:?}"
+            close(pose.heading(), 360.0 - 0.5f64.to_degrees(), 1e-6),
+            "{}",
+            pose.heading()
         );
         assert!(pose.right().dot(geo::up(pose.pos)).abs() < 1e-9);
     }

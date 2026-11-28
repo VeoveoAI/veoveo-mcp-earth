@@ -18,6 +18,7 @@ contract = [
     "dep:schemars",
     "dep:serde",
     "dep:thiserror",
+    "dep:url",
     "dep:veoveo-hub-sdk",
     "dep:veoveo-types",
 ]

@@ -7,19 +7,85 @@
   <style>
     html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #e8ecf2; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
     canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
-    #no-webgpu { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; background: #000; }
+    #no-webgpu { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; background: #000; z-index: 4; }
     #no-webgpu[hidden] { display: none; }
+
+    /* Until the first tiles are on screen: the sky's colours, ground-level blue to the pale horizon. */
+    #loading { position: fixed; inset: 0; z-index: 3; display: flex; align-items: center; justify-content: center;
+      background: linear-gradient(180deg, #0b2a8f 0%, #2f63c8 45%, #9fb8de 62%, #1b2330 62.2%, #0d1219 100%);
+      transition: opacity 0.6s ease; pointer-events: none; }
+    #loading p { margin: 0; padding: 8px 14px; border-radius: 8px; background: rgba(10, 14, 22, 0.55); letter-spacing: 0.01em; }
+    #loading .failed { display: none; }
+    body[data-state="ready"] #loading { opacity: 0; }
+    body[data-state="failed"] #loading .loading { display: none; }
+    body[data-state="failed"] #loading .failed { display: inline; }
+
+    /* The globe's controls and its markers, over the canvas. */
+    #controls { position: fixed; top: 12px; right: 12px; z-index: 2; display: flex; flex-direction: column; gap: 8px; }
+    #controls button { width: 40px; height: 40px; padding: 0; border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 50%;
+      background: rgba(12, 16, 24, 0.72); color: #e8ecf2; cursor: pointer; display: grid; place-items: center; }
+    #controls button:hover { background: rgba(28, 36, 52, 0.9); }
+    #controls button:focus-visible { outline: 2px solid #7fb2ff; outline-offset: 2px; }
+    #controls svg { width: 22px; height: 22px; }
+    #needle { transform-origin: 50% 50%; }
+    #toast { position: fixed; top: 16px; right: 64px; z-index: 2; padding: 6px 10px; border-radius: 6px; background: rgba(12, 16, 24, 0.85);
+      opacity: 0; transition: opacity 0.2s ease; pointer-events: none; }
+    #toast.shown { opacity: 1; }
+    #markers { position: fixed; inset: 0; z-index: 1; pointer-events: none; overflow: hidden; }
+    .marker { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 6px; white-space: nowrap; will-change: transform; }
+    .marker .dot { width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: #ff5a4f; border: 2px solid #fff;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45); box-sizing: border-box; }
+    .marker .label { padding: 2px 7px; border-radius: 5px; background: rgba(12, 16, 24, 0.78); font-size: 12.5px; }
+    .marker[hidden] { display: none; }
   </style>
   <!-- The Draco decoder comes from this origin; the shims must know before they load. -->
   <script>window.__tt_draco_base = "/draco/";</script>
   <script src="/shims.js"></script>
 </head>
-<body>
+<body data-state="loading">
 <canvas id="globe" oncontextmenu="return false"></canvas>
+<div id="markers"></div>
+<div id="controls">
+  <button id="north" type="button" title="North up" aria-label="Turn the view north up">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><g id="needle"><path d="M12 3l3.2 9H8.8z" fill="#ff5a4f"/><path d="M12 21l-3.2-9h6.4z" fill="#e8ecf2"/></g></svg>
+  </button>
+  <button id="down" type="button" title="Look straight down" aria-label="Look straight down">
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="M8 10l4 4 4-4"/><path d="M4 19h16"/></svg>
+  </button>
+  <button id="copy" type="button" title="Copy a link to this view" aria-label="Copy a link to this view">
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
+  </button>
+</div>
+<div id="toast" role="status"></div>
+<div id="loading"><p><span class="loading">Loading the Earth…</span><span class="failed">The Earth could not be loaded.</span></p></div>
 <div id="no-webgpu" hidden><p><strong>The globe needs WebGPU.</strong><br>Use a current Chrome, Edge, Safari or Firefox.</p></div>
 <script type="module">
-  const report = (state, error) =>
+  const report = (state, error) => {
+    if (state === "failed") document.body.dataset.state = "failed";
     console.log(JSON.stringify({ earthViewer: error ? { state, error: String(error) } : { state } }));
+  };
+  // The globe drains this queue every frame: "north" and "down" from the buttons.
+  window.earthCommands = [];
+  const command = (name) => () => window.earthCommands.push(name);
+  document.getElementById("north").addEventListener("click", command("north"));
+  document.getElementById("down").addEventListener("click", command("down"));
+  const toast = document.getElementById("toast");
+  let hide;
+  const say = (text) => {
+    toast.textContent = text;
+    toast.classList.add("shown");
+    clearTimeout(hide);
+    hide = setTimeout(() => toast.classList.remove("shown"), 1600);
+  };
+  // The address follows the view, so the link is the page's own address.
+  document.getElementById("copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      say("Link copied");
+    } catch {
+      say("Copy the address bar to share this view");
+    }
+  });
   const adapter = navigator.gpu && (await navigator.gpu.requestAdapter().catch(() => null));
   if (!adapter) {
     document.getElementById("no-webgpu").hidden = false;
