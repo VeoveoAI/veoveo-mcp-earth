@@ -34,6 +34,11 @@ const TILT_PER_PX: f64 = 0.005;
 const LOOK_PER_PX: f64 = 0.002;
 /// How often the address bar follows the view, seconds.
 const ADDRESS_EVERY_S: f32 = 0.5;
+/// A tile refines while its geometric error covers more than this on screen, in CSS
+/// pixels: CesiumJS's default.
+const DETAIL_CSS_PX: f64 = 16.0;
+/// How often the console reports progress while tiles stream, seconds.
+const PROGRESS_EVERY_S: f32 = 1.0;
 
 pub fn run() {
     let view = page_view();
@@ -54,7 +59,7 @@ pub fn run() {
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (control, place_camera, report, follow_address).chain(),
+            (control, place_camera, report, follow_address, progress).chain(),
         )
         .run();
 }
@@ -164,6 +169,13 @@ fn page_view() -> View {
     }
 }
 
+fn device_pixel_ratio() -> f64 {
+    web_sys::window()
+        .map(|window| window.device_pixel_ratio())
+        .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+        .unwrap_or(1.0)
+}
+
 fn origin() -> String {
     web_sys::window()
         .and_then(|window| window.location().origin().ok())
@@ -201,6 +213,8 @@ fn setup(
         anchor,
         url: format!("{origin}/tiles/v1/3dtiles/root.json"),
         label: "earth".into(),
+        // The crate measures screen-space error in physical pixels.
+        sse_threshold_px: Some(DETAIL_CSS_PX * device_pixel_ratio()),
         // The server adds the key; the tileset's absolute paths resolve under its mount.
         p3dt: Some(P3dtParams {
             api_key: None,
@@ -425,6 +439,41 @@ fn follow_address(mut globe: ResMut<Globe>, time: Res<Time>) {
         let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&format!("?{query}")));
     }
     globe.shown = Some(query);
+}
+
+/// Once a second while tiles stream, and once when streaming settles:
+/// `{"earthViewerProgress":{…}}` on the console, for measuring time to detail.
+fn progress(
+    sets: Res<Tiles3dSets>,
+    time: Res<Time>,
+    mut since: Local<f32>,
+    mut streaming: Local<bool>,
+) {
+    *since += time.delta_secs();
+    let stats = sets.load_stats();
+    let active = stats.in_flight > 0 || stats.waiting.iter().any(|&n| n > 0);
+    let settled = *streaming && !active;
+    if !(settled || active && *since >= PROGRESS_EVERY_S) {
+        return;
+    }
+    *since = 0.0;
+    *streaming = active;
+    let list = |values: &[u32]| {
+        values
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let message = format!(
+        r#"{{"earthViewerProgress":{{"t":{:.2},"rendered":[{}],"inFlight":{},"waiting":[{}],"covered":{}}}}}"#,
+        time.elapsed_secs(),
+        list(&stats.rendered_by_depth),
+        stats.in_flight,
+        list(&stats.waiting),
+        stats.covered,
+    );
+    web_sys::console::log_1(&JsValue::from_str(&message));
 }
 
 /// `{"earthViewer":{"state":…}}` on the console, for a person and for probes.

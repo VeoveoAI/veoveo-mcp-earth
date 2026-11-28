@@ -25,7 +25,7 @@ veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "10
 veoveo-hub-ui = { git = "https://github.com/VeoveoAI/veoveo-hub-ui", rev = "3000d65eccdbcdf23feb94acff9264b6df7b20c2" }
 
 # The globe: OGC 3D Tiles in Bevy, from the VeoveoAI fork (VEOVEO_FORK.md there).
-bevy_3d_tiles = { git = "https://github.com/VeoveoAI/bevy_3d_tiles", rev = "6321c202706c4efa9b7292717be8c09496dcb5d7" }
+bevy_3d_tiles = { git = "https://github.com/VeoveoAI/bevy_3d_tiles", rev = "9802879c9bfa2da180f47464abe149ebcde14992" }
 bevy = { version = "=0.20.1", default-features = false }
 
 anyhow = "=1.0.104"

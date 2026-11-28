@@ -121,9 +121,16 @@ Google ends a Map Tiles session after some hours and answers `400 INVALID_ARGUME
 globe then opens a new session, once for all the requests that failed under the old one, and retries them, so a page left
 open keeps streaming. Each renewal is a session's opening request, which the forwarder records like the first.
 
+The globe asks for the detail CesiumJS asks for: a tile refines while its geometric error covers more than 16 CSS pixels
+on screen. The crate measures the error in physical pixels, so the globe passes 16 times the page's device-pixel ratio;
+on a high-density screen the crate's own 10 physical pixels would ask for about ten times the tiles for the same view.
+
 The globe reports to the console as `{"earthViewer":{"state":...}}` messages: `started`, `streaming` (the root tileset's
-session opened), `ready` (the first tiles are on screen) and `failed`, with the cause. A browser without WebGPU gets a page
-that says so.
+session opened), `ready` (the first tiles are on screen) and `failed`, with the cause. While tiles stream it also reports
+its progress once a second, and once when streaming settles, as
+`{"earthViewerProgress":{"t":...,"rendered":[...],"inFlight":...,"waiting":[...],"covered":...}}`: seconds since it
+started, the tiles on screen by tree depth, the requests in flight, the wanted requests not yet started (urgent, frontier,
+in the cut, ancestors) and whether the view has no hole. A browser without WebGPU gets a page that says so.
 
 ### Map Tiles Forwarding
 
