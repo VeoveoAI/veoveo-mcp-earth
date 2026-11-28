@@ -7,6 +7,8 @@ mod camera;
 mod geo;
 #[cfg(target_arch = "wasm32")]
 mod globe;
+#[cfg(target_arch = "wasm32")]
+mod sky;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {

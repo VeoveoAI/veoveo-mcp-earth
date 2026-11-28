@@ -121,6 +121,13 @@ Google ends a Map Tiles session after some hours and answers `400 INVALID_ARGUME
 globe then opens a new session, once for all the requests that failed under the old one, and retries them, so a page left
 open keeps streaming. Each renewal is a session's opening request, which the forwarder records like the first.
 
+Behind the tiles the globe draws a sky, a gradient and not a model of scattering. For each pixel, the length of its ray
+inside a 100 km shell of air over a sphere of the Earth's mean radius sets the colour: deep blue straight up, paler
+toward the horizon, darker as the camera climbs, black in space, and a bright rim around the Earth seen from orbit.
+Where the ray meets the ground and no tile has been drawn, the ground is a dark blue-grey under the same haze, so a
+missing tile reads as distance and not as a hole into black. The sky is drawn at the far plane and tested against
+depth, so any tile covers it; it has no sun, and it changes no tile's colour.
+
 The globe asks for the detail CesiumJS asks for: a tile refines while its geometric error covers more than 16 CSS pixels
 on screen. The crate measures the error in physical pixels, so the globe passes 16 times the page's device-pixel ratio;
 on a high-density screen the crate's own 10 physical pixels would ask for about ten times the tiles for the same view.

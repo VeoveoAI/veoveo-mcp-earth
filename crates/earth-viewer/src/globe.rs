@@ -1,6 +1,7 @@
 //! The globe in the browser: Google's tileset through the server's forwarder on this
-//! origin, a camera in `f64` ECEF over a floating origin, CesiumJS's mouse controls, the
-//! view kept in the address bar, and the page's state reported to the console.
+//! origin, a camera in `f64` ECEF over a floating origin, CesiumJS's mouse controls, a sky
+//! behind the tiles, the view kept in the address bar, and the page's state reported to the
+//! console.
 use bevy::{
     camera::primitives::Aabb,
     core_pipeline::tonemapping::Tonemapping,
@@ -18,6 +19,7 @@ use wasm_bindgen::JsValue;
 use crate::{
     camera::{Pose, View},
     geo,
+    sky::{SkyPlugin, SkyView},
 };
 
 /// The camera's vertical field of view.
@@ -54,7 +56,7 @@ pub fn run() {
             }),
             ..default()
         }))
-        .add_plugins(Tiles3dPlugin)
+        .add_plugins((Tiles3dPlugin, SkyPlugin))
         .insert_resource(Globe::new(Pose::from_view(view)))
         .add_systems(Startup, setup)
         .add_systems(
@@ -381,6 +383,7 @@ fn place_camera(
     mut globe: ResMut<Globe>,
     mut origin: ResMut<EcefOrigin>,
     mut camera: Single<&mut Transform, With<Tiles3dCamera>>,
+    mut sky: ResMut<SkyView>,
 ) {
     if globe.rebase() {
         origin.world_from_ecef = Some(globe.world_from_ecef);
@@ -389,6 +392,10 @@ fn place_camera(
     let rotation = globe.world_rotation() * globe.pose.rot;
     camera.translation = position.as_vec3();
     camera.rotation = rotation.as_quat().normalize();
+    sky.set_if_neq(SkyView {
+        up: (globe.world_rotation() * geo::up(globe.pose.pos)).as_vec3(),
+        height_m: globe.pose.height() as f32,
+    });
 }
 
 /// Report the page's state to the console once per change.
