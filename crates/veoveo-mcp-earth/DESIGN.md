@@ -11,9 +11,10 @@ reaches a browser or the server's own process.
 
 The globe draws the tiles with `bevy_3d_tiles` from [VeoveoAI/bevy_3d_tiles](https://github.com/VeoveoAI/bevy_3d_tiles), a
 fork of [Arvikasoft/bevy_3d_tiles](https://github.com/Arvikasoft/bevy_3d_tiles), by Git revision. Its
-[VEOVEO_FORK.md](https://github.com/VeoveoAI/bevy_3d_tiles/blob/main/VEOVEO_FORK.md) records the upstream base and the two
+[VEOVEO_FORK.md](https://github.com/VeoveoAI/bevy_3d_tiles/blob/main/VEOVEO_FORK.md) records the upstream base and the
 changes the globe needs: a live session that holds no key and resolves the tileset's absolute paths under a forwarder's
-mount, and a Draco decoder that the page serves itself.
+mount, a Draco decoder that the page serves itself, a live session renewed when Google ends it, and no Google logo drawn
+by the crate, since the host presents attribution.
 
 `crates/earth-viewer/web/` holds copies of the fork's browser shims, `shims.js`, `libktx_read.js` and
 `libktx_read.wasm` (KTX-Software, Apache-2.0), and of Google's glTF Draco decoder 1.5.7,
@@ -115,6 +116,10 @@ from the ellipsoid where no tile is loaded:
 | Shift + left drag | Looks around from where the camera is |
 
 A zoom stops 2 m short of the surface, and a tilt keeps the camera above the horizon of the point it turns around.
+
+Google ends a Map Tiles session after some hours and answers `400 INVALID_ARGUMENT` to every request under it. The
+globe then opens a new session, once for all the requests that failed under the old one, and retries them, so a page left
+open keeps streaming. Each renewal is a session's opening request, which the forwarder records like the first.
 
 The globe reports to the console as `{"earthViewer":{"state":...}}` messages: `started`, `streaming` (the root tileset's
 session opened), `ready` (the first tiles are on screen) and `failed`, with the cause. A browser without WebGPU gets a page
