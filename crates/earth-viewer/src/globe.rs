@@ -2,7 +2,13 @@
 //! origin, a camera in `f64` ECEF over a floating origin, CesiumJS's mouse controls with
 //! keys and gliding zooms, a sky behind the tiles, markers and controls on the page, the
 //! view kept in the address bar, and the page's state reported to the console.
+use std::collections::BTreeSet;
+
 use bevy::{
+    asset::{
+        AssetMetaCheck,
+        io::{AssetSourceBuilder, wasm::HttpWasmAssetReader},
+    },
     camera::primitives::{Aabb, Frustum},
     core_pipeline::tonemapping::Tonemapping,
     input::mouse::{MouseScrollUnit, MouseWheel},
@@ -18,7 +24,9 @@ use wasm_bindgen::JsValue;
 
 use crate::{
     camera::{Look, Pose, View, ease},
+    cameras::{CameraHost, Choice, Input},
     geo, page,
+    scene::{self, Scene, ScenePlugin, WorldFrame},
     sky::{SkyPlugin, SkyView},
 };
 
@@ -67,6 +75,10 @@ const PROGRESS_EVERY_S: f32 = 1.0;
 /// The most markers a page shows, and the longest label.
 const MAX_MARKERS: usize = 20;
 const MAX_LABEL_CHARS: usize = 80;
+/// A press that moves less than this before its release is a click, CSS pixels.
+const CLICK_PX: f32 = 4.0;
+/// A click this close to an entity's point selects it, CSS pixels.
+const SELECT_PX: f32 = 24.0;
 
 type PickTiles<'w, 's> = Query<
     'w,
@@ -79,28 +91,61 @@ type PickTiles<'w, 's> = Query<
     ),
 >;
 
+/// The commands the page queued this frame, for the systems that take them.
+#[derive(Resource, Default)]
+struct PageCommands(Vec<String>);
+
 pub fn run() {
     let (view, markers) = page_view();
+    let globe = Globe::new(view, markers);
+    let frame = WorldFrame {
+        world_from_ecef: globe.world_from_ecef,
+        origin: globe.origin,
+    };
     App::new()
         .insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "Earth".into(),
-                canvas: Some("#globe".into()),
-                fit_canvas_to_parent: true,
-                prevent_default_event_handling: true,
-                ..default()
-            }),
-            ..default()
-        }))
-        .add_plugins((Tiles3dPlugin, SkyPlugin))
-        .insert_resource(Globe::new(view, markers))
+        // `origin://…` is this page's own origin: models come from its `/lore/` route.
+        .register_asset_source(
+            "origin",
+            AssetSourceBuilder::new(|| Box::new(HttpWasmAssetReader::new(""))),
+        )
+        .add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "Earth".into(),
+                        canvas: Some("#globe".into()),
+                        fit_canvas_to_parent: true,
+                        prevent_default_event_handling: true,
+                        ..default()
+                    }),
+                    ..default()
+                })
+                // A model is one file; the origin serves no `.meta` beside it.
+                .set(AssetPlugin {
+                    meta_check: AssetMetaCheck::Never,
+                    ..default()
+                }),
+        )
+        .add_plugins((Tiles3dPlugin, SkyPlugin, ScenePlugin))
+        .insert_resource(globe)
+        .insert_resource(frame)
+        .init_resource::<PageCommands>()
+        .insert_resource(CameraHost::default())
         .add_systems(Startup, setup)
         // The camera is placed before the crate places and selects tiles in the same
-        // frame: see `place_camera`.
+        // frame: see `place_camera`. The scene's models are placed against the same origin.
         .add_systems(
             Update,
-            (control, settle_on_surface, place_camera, overlay)
+            (
+                read_page,
+                control,
+                drive_camera,
+                settle_on_surface,
+                place_camera,
+                scene::place,
+                overlay,
+            )
                 .chain()
                 .before(Tiles3dSet::Receive),
         )
@@ -140,6 +185,8 @@ struct Globe {
     state: State,
     shown: Option<String>,
     since_address: f32,
+    /// The camera's vertical field of view, degrees: the free camera's, or a script's.
+    fov_deg: f64,
 }
 
 struct Opening {
@@ -222,6 +269,7 @@ impl Globe {
             state: State::Started,
             shown: None,
             since_address: 0.0,
+            fov_deg: FOV_DEG,
         }
     }
 
@@ -231,7 +279,7 @@ impl Globe {
 
     /// The ray through a point of the window, in ECEF.
     fn ray(&self, pointer: Vec2, size: Vec2) -> (DVec3, DVec3) {
-        let half = (FOV_DEG.to_radians() / 2.0).tan();
+        let half = (self.fov_deg.to_radians() / 2.0).tan();
         let aspect = f64::from(size.x / size.y.max(1.0));
         let x = (2.0 * f64::from(pointer.x / size.x.max(1.0)) - 1.0) * half * aspect;
         let y = (1.0 - 2.0 * f64::from(pointer.y / size.y.max(1.0))) * half;
@@ -250,7 +298,7 @@ impl Globe {
         if local.z >= -1e-6 {
             return None;
         }
-        let half = (FOV_DEG.to_radians() / 2.0).tan();
+        let half = (self.fov_deg.to_radians() / 2.0).tan();
         let aspect = f64::from(size.x / size.y.max(1.0));
         let x = local.x / -local.z / (half * aspect);
         let y = local.y / -local.z / half;
@@ -478,6 +526,15 @@ fn centre_point(globe: &Globe, tiles: &PickTiles<'_, '_>, size: Vec2) -> (DVec3,
     }
 }
 
+fn read_page(mut commands: ResMut<PageCommands>) {
+    commands.0 = page::take_commands();
+}
+
+/// Whether a page command is the camera menu's, which `drive_camera` takes.
+fn camera_command(command: &str) -> bool {
+    command.starts_with("camera ")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn control(
     mut globe: ResMut<Globe>,
@@ -487,6 +544,8 @@ fn control(
     mut wheel: MessageReader<MouseWheel>,
     time: Res<Time>,
     tiles: PickTiles<'_, '_>,
+    page_commands: Res<PageCommands>,
+    mut host: ResMut<CameraHost>,
 ) {
     let size = Vec2::new(window.width(), window.height());
     let dt = f64::from(time.delta_secs());
@@ -496,6 +555,23 @@ fn control(
         _ => Vec2::ZERO,
     };
     globe.pointer = pointer;
+    // The compass, the top-down button and the search box are the free camera's: they
+    // hand a scripted camera back. While a script runs, the input is its own.
+    if host.active().is_some()
+        && page_commands
+            .0
+            .iter()
+            .any(|command| !camera_command(command))
+    {
+        host.stop();
+        globe.fov_deg = FOV_DEG;
+    }
+    if host.active().is_some() {
+        globe.drag = None;
+        globe.zoom = None;
+        wheel.clear();
+        return;
+    }
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
 
@@ -632,7 +708,11 @@ fn control(
 
     // The page's buttons turn north up or straight down around the centre; its search box
     // flies to the place chosen and marks it.
-    for command in page::take_commands() {
+    for command in page_commands
+        .0
+        .iter()
+        .filter(|command| !camera_command(command))
+    {
         let (centre, _) = centre_point(&globe, &tiles, size);
         let now = globe.pose.view_of(centre);
         let from = Look {
@@ -712,6 +792,238 @@ fn control(
     globe.pose.level();
 }
 
+/// The camera a script runs, the camera menu, and selecting an entity with a click. A
+/// menu entry queues `camera {"name":…,"option":…}` for the selected entity, or
+/// `camera {"name":"free"}`; Esc hands the camera back and C moves to the next camera.
+#[allow(clippy::too_many_arguments)]
+fn drive_camera(
+    mut globe: ResMut<Globe>,
+    mut host: ResMut<CameraHost>,
+    mut scene: ResMut<Scene>,
+    page_commands: Res<PageCommands>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut wheel: MessageReader<MouseWheel>,
+    time: Res<Time>,
+    mut state: Local<CameraState>,
+) {
+    let size = Vec2::new(window.width(), window.height());
+    let pointer = window.cursor_position();
+    let drag = match (pointer, state.pointer) {
+        (Some(now), Some(before)) if buttons.pressed(MouseButton::Left) => now - before,
+        _ => Vec2::ZERO,
+    };
+    state.pointer = pointer;
+    for (name, source) in std::mem::take(&mut scene.offered) {
+        if let Err(error) = host.offer(&name, &source) {
+            web_sys::console::warn_1(&error.into());
+        }
+        state.menu = None;
+    }
+    let seen = scene.seen();
+    let selected = scene.selected.as_ref().map(|id| id.as_str().to_owned());
+    let start = |host: &mut CameraHost, globe: &mut Globe, choice: Choice| match host.start(
+        choice,
+        &seen,
+        &globe.pose,
+        globe.fov_deg,
+    ) {
+        Ok(()) => globe.interrupt(),
+        Err(error) => web_sys::console::warn_1(&error.into()),
+    };
+
+    // The camera the address names starts once its entity is in the scene.
+    if !state.read_address {
+        state.read_address = true;
+        state.pending = page::query("camera").map(|name| Choice {
+            name,
+            target: page::query("target"),
+            option: page::query("option"),
+        });
+    }
+    if let Some(choice) = state.pending.clone()
+        && choice
+            .target
+            .as_ref()
+            .is_none_or(|target| seen.iter().any(|entity| &entity.id == target))
+        && globe.state == State::Ready
+    {
+        state.pending = None;
+        start(&mut host, &mut globe, choice);
+    }
+
+    for command in page_commands
+        .0
+        .iter()
+        .filter_map(|command| command.strip_prefix("camera "))
+    {
+        let Ok(value) = js_sys::JSON::parse(command) else {
+            continue;
+        };
+        let text = |key: &str| {
+            js_sys::Reflect::get(&value, &key.into())
+                .ok()
+                .and_then(|value| value.as_string())
+        };
+        match text("name").as_deref() {
+            None => {}
+            Some("free") => {
+                host.stop();
+                globe.fov_deg = FOV_DEG;
+            }
+            Some(name) => start(
+                &mut host,
+                &mut globe,
+                Choice {
+                    name: name.to_owned(),
+                    target: selected.clone(),
+                    option: text("option"),
+                },
+            ),
+        }
+    }
+
+    // A click selects the entity nearest it, or none.
+    if buttons.just_pressed(MouseButton::Left) {
+        state.press = pointer;
+    }
+    if buttons.just_released(MouseButton::Left)
+        && let (Some(from), Some(at)) = (state.press.take(), pointer)
+        && from.distance(at) < CLICK_PX
+    {
+        let nearest = seen
+            .iter()
+            .filter_map(|entity| {
+                let (x, y) = globe.project(entity.pos, size)?;
+                Some((Vec2::new(x, y).distance(at), &entity.id))
+            })
+            .filter(|(distance, _)| *distance <= SELECT_PX)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        scene.selected = nearest.and_then(|(_, id)| earth_scene::EntityId::parse(id.as_str()).ok());
+    }
+
+    let fov_deg = globe.fov_deg;
+    let target = scene.selected.as_ref().map(|id| id.as_str().to_owned());
+    if keys.just_pressed(KeyCode::Escape) && host.active().is_some() {
+        host.stop();
+        globe.fov_deg = FOV_DEG;
+    }
+    if keys.just_pressed(KeyCode::KeyC) {
+        let listed = host.choices(&seen, target.as_deref(), &globe.pose, fov_deg);
+        let next = match host.active() {
+            Some(active) => listed
+                .iter()
+                .position(|item| &item.choice == active)
+                .map_or(0, |index| index + 1),
+            None => 0,
+        };
+        match listed.get(next) {
+            Some(item) => start(&mut host, &mut globe, item.choice.clone()),
+            None => {
+                host.stop();
+                globe.fov_deg = FOV_DEG;
+            }
+        }
+    }
+
+    // The running script moves the camera; its end hands the camera back where it is.
+    let notches: f64 = wheel
+        .read()
+        .map(|event| match event.unit {
+            MouseScrollUnit::Line => f64::from(event.y),
+            MouseScrollUnit::Pixel => f64::from(event.y) / 100.0,
+        })
+        .sum();
+    let input = Input {
+        dt: f64::from(time.delta_secs()),
+        drag: (f64::from(drag.x), f64::from(drag.y)),
+        wheel: notches,
+        keys: keys.get_pressed().map(|key| format!("{key:?}")).collect(),
+    };
+    match host.frame(
+        &input,
+        &seen,
+        &globe.pose,
+        globe.fov_deg,
+        time.elapsed_secs_f64(),
+    ) {
+        Some(Ok(shot)) => {
+            globe.pose = shot.pose;
+            globe.fov_deg = shot.fov_deg;
+            globe.interrupt();
+        }
+        Some(Err(why)) => {
+            web_sys::console::warn_1(&why.into());
+            globe.fov_deg = FOV_DEG;
+        }
+        None => {}
+    }
+
+    // The menu lists the cameras for the selected entity, refreshed when what it would
+    // list changes.
+    let key = format!(
+        "{target:?}|{:?}|{}",
+        host.active(),
+        seen.iter()
+            .map(|entity| format!("{}:{}", entity.id, entity.mounts.len()))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    if state.menu.as_deref() != Some(key.as_str()) {
+        let listed = host.choices(&seen, target.as_deref(), &globe.pose, fov_deg);
+        let mut items = vec![page::MenuItem {
+            title: "Free".to_owned(),
+            command: r#"camera {"name":"free"}"#.to_owned(),
+            current: host.active().is_none(),
+        }];
+        items.extend(listed.into_iter().map(|item| {
+            let command = js_sys::JSON::stringify(&{
+                let object = js_sys::Object::new();
+                let _ = js_sys::Reflect::set(
+                    &object,
+                    &"name".into(),
+                    &item.choice.name.as_str().into(),
+                );
+                if let Some(option) = &item.choice.option {
+                    let _ =
+                        js_sys::Reflect::set(&object, &"option".into(), &option.as_str().into());
+                }
+                object.into()
+            })
+            .ok()
+            .and_then(|text| text.as_string())
+            .unwrap_or_default();
+            page::MenuItem {
+                current: host.active() == Some(&item.choice),
+                title: item.title,
+                command: format!("camera {command}"),
+            }
+        }));
+        let heading = match target.as_deref().and_then(|id| {
+            seen.iter()
+                .find(|entity| entity.id == id)
+                .map(|entity| entity.label.clone().unwrap_or_else(|| id.to_owned()))
+        }) {
+            Some(name) => format!("Cameras for {name}"),
+            None if seen.is_empty() => "Cameras".to_owned(),
+            None => "Cameras: click an entity to follow it".to_owned(),
+        };
+        page::set_cameras(&heading, &items);
+        state.menu = Some(key);
+    }
+}
+
+/// What `drive_camera` keeps between frames.
+#[derive(Default)]
+struct CameraState {
+    pointer: Option<Vec2>,
+    press: Option<Vec2>,
+    read_address: bool,
+    pending: Option<Choice>,
+    menu: Option<String>,
+}
+
 /// Mark a place the search found with what the person typed: the search's marker moves
 /// there, after the page's own markers.
 fn mark(globe: &mut Globe, lat: f64, lon: f64, label: String) {
@@ -774,12 +1086,13 @@ fn settle_on_surface(mut globe: ResMut<Globe>, time: Res<Time>, tiles: PickTiles
 fn place_camera(
     mut globe: ResMut<Globe>,
     mut origin: ResMut<EcefOrigin>,
+    mut frame: ResMut<WorldFrame>,
     camera: Single<
         (
             &mut Transform,
             &mut GlobalTransform,
             &mut Frustum,
-            &Projection,
+            &mut Projection,
         ),
         With<Tiles3dCamera>,
     >,
@@ -788,29 +1101,56 @@ fn place_camera(
     if globe.rebase() {
         origin.world_from_ecef = Some(globe.world_from_ecef);
     }
+    frame.world_from_ecef = globe.world_from_ecef;
+    frame.origin = globe.origin;
     let position = globe.world_from_ecef.transform_point3(globe.pose.pos);
     let rotation = globe.world_rotation() * globe.pose.rot;
-    let (mut transform, mut global, mut frustum, projection) = camera.into_inner();
+    let (mut transform, mut global, mut frustum, mut projection) = camera.into_inner();
+    if let Projection::Perspective(perspective) = projection.as_mut() {
+        let fov = (globe.fov_deg as f32).to_radians();
+        if (perspective.fov - fov).abs() > 1e-6 {
+            perspective.fov = fov;
+        }
+    }
     transform.translation = position.as_vec3();
     transform.rotation = rotation.as_quat().normalize();
     *global = GlobalTransform::from(*transform);
-    *frustum = projection.compute_frustum(&global);
+    *frustum = projection.as_ref().compute_frustum(&global);
     sky.set_if_neq(SkyView {
         up: (globe.world_rotation() * geo::up(globe.pose.pos)).as_vec3(),
         height_m: globe.pose.height() as f32,
     });
 }
 
-/// The page over the canvas: the markers where their points fall, the compass needle.
+/// The page over the canvas: the markers and the scene's entities where their points
+/// fall, the compass needle.
 fn overlay(
     globe: Res<Globe>,
+    scene: Res<Scene>,
     window: Single<&Window, With<PrimaryWindow>>,
     mut heading_shown: Local<Option<f64>>,
+    mut entities_shown: Local<BTreeSet<String>>,
 ) {
     let size = Vec2::new(window.width(), window.height());
     for (index, marker) in globe.markers.iter().enumerate() {
         page::place_marker(index, globe.project(marker.point(), size));
     }
+    let mut now_shown = BTreeSet::new();
+    for (id, tracked) in &scene.entities {
+        let at = tracked.world.and_then(|(pos, _)| globe.project(pos, size));
+        let selected = scene.selected.as_ref() == Some(id);
+        page::place_entity(
+            id.as_str(),
+            tracked.described.label.as_deref(),
+            at,
+            selected,
+        );
+        now_shown.insert(id.as_str().to_owned());
+    }
+    for gone in entities_shown.difference(&now_shown) {
+        page::remove_entity(gone);
+    }
+    *entities_shown = now_shown;
     let heading = globe.pose.heading();
     if heading_shown.is_none_or(|shown| (shown - heading).abs() > 0.1) {
         page::set_compass(heading);
@@ -864,6 +1204,8 @@ fn follow_address(
     time: Res<Time>,
     window: Single<&Window, With<PrimaryWindow>>,
     tiles: PickTiles<'_, '_>,
+    scene: Res<Scene>,
+    host: Res<CameraHost>,
 ) {
     globe.since_address += time.delta_secs();
     if globe.since_address < ADDRESS_EVERY_S {
@@ -878,7 +1220,24 @@ fn follow_address(
             globe.pose.view_of(point)
         }
     };
-    let query = format!("{}{}", view.query(), markers_query(&globe.markers));
+    let encode = |value: &str| -> String {
+        js_sys::encode_uri_component(value)
+            .as_string()
+            .unwrap_or_default()
+    };
+    let mut query = format!("{}{}", view.query(), markers_query(&globe.markers));
+    if let Some(name) = &scene.name {
+        query.push_str(&format!("&scene={}", encode(name)));
+    }
+    if let Some(choice) = host.active() {
+        query.push_str(&format!("&camera={}", encode(&choice.name)));
+        if let Some(target) = &choice.target {
+            query.push_str(&format!("&target={}", encode(target)));
+        }
+        if let Some(option) = &choice.option {
+            query.push_str(&format!("&option={}", encode(option)));
+        }
+    }
     if globe.shown.as_deref() == Some(query.as_str()) {
         return;
     }

@@ -2,13 +2,19 @@
 //! Its camera's math builds everywhere, so its tests run on any host.
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod attitude;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod camera;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod cameras;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod geo;
 #[cfg(target_arch = "wasm32")]
 mod globe;
 #[cfg(target_arch = "wasm32")]
 mod page;
+#[cfg(target_arch = "wasm32")]
+mod scene;
 #[cfg(target_arch = "wasm32")]
 mod sky;
 

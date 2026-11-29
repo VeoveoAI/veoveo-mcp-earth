@@ -49,6 +49,25 @@
       color: #e8ecf2; font: inherit; text-align: left; cursor: pointer; }
     #results button:hover, #results button:focus-visible { background: rgba(127, 178, 255, 0.16); outline: none; }
     #results .note { padding: 8px 10px; color: #9aa6b8; }
+
+    /* The scene's entities, and the camera menu. */
+    #entities { position: fixed; inset: 0; z-index: 1; pointer-events: none; overflow: hidden; }
+    .entity { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 6px; white-space: nowrap; will-change: transform; }
+    .entity .dot { width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: #ffd24f; border: 2px solid #fff;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45); box-sizing: border-box; }
+    .entity .label { padding: 2px 7px; border-radius: 5px; background: rgba(12, 16, 24, 0.72); font-size: 12px; }
+    .entity.selected .dot { background: #7fb2ff; width: 14px; height: 14px; margin-left: -7px; }
+    .entity.selected .label { background: rgba(40, 70, 120, 0.9); }
+    .entity[hidden] { display: none; }
+    #cameras { position: fixed; top: 12px; right: 64px; z-index: 2; min-width: 220px; max-width: min(320px, calc(100vw - 88px));
+      padding: 6px; border-radius: 12px; background: rgba(12, 16, 24, 0.92); border: 1px solid rgba(255, 255, 255, 0.12); }
+    #cameras[hidden] { display: none; }
+    #camera-title { margin: 4px 8px 6px; color: #9aa6b8; font-size: 12.5px; }
+    #camera-list { list-style: none; margin: 0; padding: 0; }
+    #camera-list button { display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: 8px; background: none;
+      color: #e8ecf2; font: inherit; text-align: left; cursor: pointer; }
+    #camera-list button:hover, #camera-list button:focus-visible { background: rgba(127, 178, 255, 0.16); outline: none; }
+    #camera-list button[aria-current="true"] { background: rgba(127, 178, 255, 0.28); }
   </style>
   <!-- The Draco decoder comes from this origin; the shims must know before they load. -->
   <script>window.__tt_draco_base = "/draco/";</script>
@@ -58,6 +77,7 @@
 <body data-state="loading">
 <canvas id="globe" tabindex="0" oncontextmenu="return false"></canvas>
 <div id="markers"></div>
+<div id="entities"></div>
 <form id="search" role="search" autocomplete="off">
   <input id="query" type="search" maxlength="200" placeholder="Search for a place" aria-label="Search for a place">
   <ul id="results" hidden></ul>
@@ -69,10 +89,14 @@
   <button id="down" type="button" title="Look straight down" aria-label="Look straight down">
     <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="M8 10l4 4 4-4"/><path d="M4 19h16"/></svg>
   </button>
+  <button id="camera" type="button" title="Cameras (C)" aria-label="Choose a camera" aria-expanded="false" aria-controls="cameras">
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h3l2-3h8l2 3h3v11H3z"/><circle cx="12" cy="13" r="3.5"/></svg>
+  </button>
   <button id="copy" type="button" title="Copy a link to this view" aria-label="Copy a link to this view">
     <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
   </button>
 </div>
+<div id="cameras" hidden><p id="camera-title">Cameras</p><ul id="camera-list"></ul></div>
 <div id="toast" role="status"></div>
 <div id="loading"><p><span class="loading">Loading the Earth…</span><span class="failed">The Earth could not be loaded.</span></p></div>
 <div id="no-webgpu" hidden><p><strong>The globe needs WebGPU.</strong><br>Use a current Chrome, Edge, Safari or Firefox.</p></div>
@@ -87,10 +111,46 @@
   // keep moving it; one pressed from the keyboard keeps the focus.
   const globe = document.getElementById("globe");
   const back = (event) => { if (event.detail > 0) globe.focus({ preventScroll: true }); };
-  for (const id of ["north", "down", "copy"]) document.getElementById(id).addEventListener("click", back);
+  for (const id of ["north", "down", "copy", "camera"]) document.getElementById(id).addEventListener("click", back);
   const command = (name) => () => window.earthCommands.push(name);
   document.getElementById("north").addEventListener("click", command("north"));
   document.getElementById("down").addEventListener("click", command("down"));
+  // The camera menu: the globe fills it with the cameras for the selected entity; an
+  // entry queues its command.
+  const cameraButton = document.getElementById("camera");
+  const cameras = document.getElementById("cameras");
+  cameraButton.addEventListener("click", () => {
+    cameras.hidden = !cameras.hidden;
+    cameraButton.setAttribute("aria-expanded", String(!cameras.hidden));
+  });
+  document.getElementById("camera-list").addEventListener("click", (event) => {
+    const entry = event.target.closest("button[data-command]");
+    if (!entry) return;
+    window.earthCommands.push(entry.dataset.command);
+    if (event.detail > 0) globe.focus({ preventScroll: true });
+  });
+
+  // The scene the address names: its entities arrive over the app origin's WebSocket,
+  // queued for the globe, which starts the scene over at each `reset`.
+  window.earthScene = [];
+  const sceneName = new URLSearchParams(location.search).get("scene");
+  if (sceneName && /^[a-z0-9-]{1,64}$/.test(sceneName)) {
+    const join = () => {
+      const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/scenes/${sceneName}`);
+      socket.addEventListener("open", () => {
+        window.earthScene.push("reset");
+        console.log(JSON.stringify({ earthScene: { state: "joined", scene: sceneName } }));
+      });
+      socket.addEventListener("message", (event) => {
+        if (typeof event.data === "string") window.earthScene.push(event.data);
+      });
+      socket.addEventListener("close", (event) => {
+        console.log(JSON.stringify({ earthScene: { state: "closed", code: event.code } }));
+        setTimeout(join, 2000);
+      });
+    };
+    join();
+  }
   const toast = document.getElementById("toast");
   let hide;
   const say = (text) => {

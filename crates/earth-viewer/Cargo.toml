@@ -15,9 +15,13 @@ workspace = true
 # camera's math, which needs only Bevy's math, builds and is tested on every target.
 [dependencies]
 bevy.workspace = true
+# The scene's messages and measures, and the camera scripts' Rhai.
+earth-scene = { path = "../earth-scene" }
+rhai.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-bevy = { workspace = true, features = ["default_app", "bevy_window", "bevy_winit", "webgpu"] }
+bevy = { workspace = true, features = ["default_app", "bevy_window", "bevy_winit", "webgpu", "bevy_gltf", "png"] }
 bevy_3d_tiles.workspace = true
 js-sys = "=0.3.106"
 wasm-bindgen = "=0.2.129"

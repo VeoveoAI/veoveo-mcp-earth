@@ -274,6 +274,10 @@ most 64 KiB. The server keeps at most 60 poses a second of one entity and drops 
 
 ### Entities On The Globe
 
+The page opens the scene's WebSocket with its session, and the Hub admits it only from the app origin's own `Origin`. It
+queues each message for the globe, `window.earthScene`, and joins again 2 seconds after the connection closes; each join
+starts the scene over from what the server sends first.
+
 The page shows each entity 100 ms behind the newest pose it holds for it, between the two poses around that moment.
 Positions blend linearly in ECEF and orientations along the shortest rotation. The page maps a driver's times onto its own
 clock by the smallest gap it has seen between a pose's `t` and its arrival. When a stream lags, the entity holds its newest
@@ -281,7 +285,8 @@ pose. An entity at the Earth's level is composed in `f64` against the floating o
 camera; a child sits in its parent's frame, metres from it, where `f32` is exact enough. Surface picks see tiles alone, so
 an entity never stops a zoom or a spin.
 
-A model is Bevy's glTF scene of the file. Its animations do not play. A model the globe cannot read shows nothing, and the
+A model is Bevy's glTF scene of the file, which the asset server reads from an `origin://` source, the page's own origin,
+without the `.meta` file Bevy otherwise asks for first. Its animations do not play. A model the globe cannot read shows nothing, and the
 console says why. Google's tiles carry their own light and are unlit, so the light the globe adds reaches only models: a sun
 50° above the horizon from the south-east of the floating origin, with ambient light and no shadows.
 
@@ -293,7 +298,10 @@ The route streams the file as `model/gltf-binary` with Lore's `ETag`, `Cache-Con
 other extension, so the origin that holds the person's session never serves a file a browser could run.
 
 A model's glTF cameras are its mounts, named by their nodes and with the cameras' own fields of view. A seat, a sensor or a
-mast is placed where it belongs in the model itself, in Blender or any glTF tool, and Earth needs no list of them.
+mast is placed where it belongs in the model itself, in Blender or any glTF tool, and Earth needs no list of them. The globe
+keeps each mount's place in its model and takes the glTF camera away, so only the globe's camera renders.
+
+Each entity is drawn as a dot with its label, or its `id`, where its point falls on the screen, as a marker is.
 
 ### Cameras
 
@@ -450,5 +458,7 @@ Its usage records live in core's usage ledger under core's retention. Nothing th
 | `tests/lore.rs` | Models against the SDK's in-process Hub: the person's forwarded token exchanged for a Hub token, the files route read with it under their profile, the file served as `model/gltf-binary` with Lore's `ETag`, `nosniff` and `sandbox`; Lore's refusal passed on; any other extension and no token reach nothing |
 | `crates/earth-drive` unit tests | The example flight circles its centre at its radius and speed, heading along the circle and banked into the turn, with the model it was given or none; a script that does not compile, names a bad id, runs over its operations or places an entity out of bounds is refused with its cause |
 | `crates/earth-scene` unit tests | Every message read back as it was sent, every bound refused, a model's encoded path on the app origin, and the measures along the Earth, all with `arbitrary_precision` on |
+| `crates/earth-viewer` attitude tests | Heading turns an entity's front from north to east with its top up; pitch raises the front and roll drops the right side; heading, pitch and roll read back from their rotation; a camera looks where its heading and pitch say, as the globe's own look-at does; a child turns within its parent |
+| `crates/earth-viewer` camera tests | The built-in scripts, run in Rhai: each is offered for an entity with a mount and none without a selection; `follow` keeps its entity at the centre from behind and level; `mount` rides its entity, roll included, with the mount's field of view; `tower` stays put and turns to its entity, and hands the camera back when the entity leaves; a script that runs over or puts the camera out of bounds ends, and one that does not compile is refused |
 | `crates/earth-viewer` unit tests | Geodetic and ECEF round trips from the ground to orbit, the ellipsoid and sphere intersections, a view through the pose and back, and each control's invariant: a spin keeps the grabbed point under the pointer, a zoom stops short of its target and below the ceiling, a tilt keeps its distance and stays above the horizon, a look turns in place with the horizon level |
 | `examples/local_globe.rs` | Not a test: the app origin on `http://localhost:8809` behind the SDK's authentication with the test Hub's tokens, for a developer's own key on their own machine |

@@ -124,3 +124,117 @@ pub fn place_marker(index: usize, at: Option<(f32, f32)>) {
         }
     }
 }
+
+/// Place an entity's dot and label at `at`, CSS pixels from the top left, or hide it; its
+/// element under `#entities` is made the first time. A selected entity is marked.
+pub fn place_entity(id: &str, label: Option<&str>, at: Option<(f32, f32)>, selected: bool) {
+    let Some(document) = document() else {
+        return;
+    };
+    let element_id = format!("entity-{id}");
+    let element = match document.get_element_by_id(&element_id) {
+        Some(element) => element,
+        None => {
+            let Some(layer) = document.get_element_by_id("entities") else {
+                return;
+            };
+            let (Ok(entity), Ok(dot), Ok(text)) = (
+                document.create_element("div"),
+                document.create_element("span"),
+                document.create_element("span"),
+            ) else {
+                return;
+            };
+            let _ = entity.set_attribute("class", "entity");
+            let _ = entity.set_attribute("id", &element_id);
+            let _ = entity.set_attribute("data-id", id);
+            let _ = dot.set_attribute("class", "dot");
+            let _ = text.set_attribute("class", "label");
+            let _ = entity.append_child(&dot);
+            let _ = entity.append_child(&text);
+            let _ = layer.append_child(&entity);
+            entity
+        }
+    };
+    if let Some(text) = element.last_element_child() {
+        let wanted = label.unwrap_or(id);
+        if text.text_content().as_deref() != Some(wanted) {
+            text.set_text_content(Some(wanted));
+        }
+    }
+    let _ = element.set_attribute(
+        "class",
+        if selected {
+            "entity selected"
+        } else {
+            "entity"
+        },
+    );
+    match at {
+        Some((x, y)) => {
+            let _ = element.remove_attribute("hidden");
+            let _ = element.set_attribute(
+                "style",
+                &format!("transform: translate({x:.1}px, calc({y:.1}px - 50%))"),
+            );
+        }
+        None => {
+            let _ = element.set_attribute("hidden", "");
+        }
+    }
+}
+
+/// Remove an entity's dot and label.
+pub fn remove_entity(id: &str) {
+    if let Some(element) =
+        document().and_then(|document| document.get_element_by_id(&format!("entity-{id}")))
+    {
+        element.remove();
+    }
+}
+
+/// One entry of the camera menu: its text, the command choosing it queues, and whether it
+/// is the camera now.
+pub struct MenuItem {
+    pub title: String,
+    pub command: String,
+    pub current: bool,
+}
+
+/// Fill the camera menu, `#camera-list`, under a heading that names the selected entity.
+pub fn set_cameras(heading: &str, items: &[MenuItem]) {
+    let Some(document) = document() else {
+        return;
+    };
+    if let Some(title) = document.get_element_by_id("camera-title") {
+        title.set_text_content(Some(heading));
+    }
+    let Some(list) = document.get_element_by_id("camera-list") else {
+        return;
+    };
+    list.set_inner_html("");
+    for item in items {
+        let (Ok(entry), Ok(button)) = (
+            document.create_element("li"),
+            document.create_element("button"),
+        ) else {
+            return;
+        };
+        let _ = button.set_attribute("type", "button");
+        let _ = button.set_attribute("data-command", &item.command);
+        if item.current {
+            let _ = button.set_attribute("aria-current", "true");
+        }
+        button.set_text_content(Some(&item.title));
+        let _ = entry.append_child(&button);
+        let _ = list.append_child(&entry);
+    }
+}
+
+/// The query parameter `name` of the page's address.
+pub fn query(name: &str) -> Option<String> {
+    let search = web_sys::window()?.location().search().ok()?;
+    web_sys::UrlSearchParams::new_with_str(&search)
+        .ok()?
+        .get(name)
+}
