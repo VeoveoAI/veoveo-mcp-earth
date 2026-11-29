@@ -21,6 +21,8 @@ veoveo-usage = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6f
 # The Rust SDK for Veoveo MCP servers: the contract feature for declarations, the server
 # feature for hosting, registration and the forwarded identity.
 veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "109da8467bfaf79fea9094bbb57e191fe43e9737", default-features = false }
+# The SDK's command line, for the person's own sign-in that drivers use.
+veoveo-hub-sdk-cli = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "109da8467bfaf79fea9094bbb57e191fe43e9737" }
 
 # The App's look and its bridge.
 veoveo-hub-ui = { git = "https://github.com/VeoveoAI/veoveo-hub-ui", rev = "3000d65eccdbcdf23feb94acff9264b6df7b20c2" }
@@ -51,6 +53,10 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
 thiserror = "=2.0.21"
 tokio = "1.53.1"
+# The release axum's WebSocket support brings, so the tree holds one.
+tokio-tungstenite = { version = "=0.29.0", default-features = false }
+# Scripts, in the release and the shape Axionomy's packages use.
+rhai = { version = "=1.27.0", default-features = false, features = ["std", "sync", "no_time", "serde"] }
 uuid = { version = "=1.25.0", default-features = false, features = ["serde", "std", "v7"] }
 
 [workspace.lints.rust]

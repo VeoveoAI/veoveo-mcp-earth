@@ -10,6 +10,7 @@ ignore = [
     { id = "RUSTSEC-2024-0436", reason = "unmaintained, compile-time only, through Bevy's image stack" },
     # Unmaintained with no vulnerability and no patched release; these go when the graph drops them.
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, with no patched release; core and the SDK use it, and rmcp, schemars and sqlx depend on it" },
+    { id = "RUSTSEC-2026-0249", reason = "smartstring is unmaintained, with no vulnerability and no patched release; it is Rhai's string type, as in Axionomy's Rhai" },
 ]
 
 [licenses]
@@ -33,6 +34,8 @@ confidence-threshold = 0.9
 # notify, through bevy_asset's file watcher: CC0-1.0 dedicates the code to the public domain.
 exceptions = [
     { crate = "notify", allow = ["CC0-1.0"] },
+    # tiny-keccak, through Rhai's const-random: CC0-1.0 dedicates the code to the public domain.
+    { crate = "tiny-keccak", allow = ["CC0-1.0"] },
 ]
 
 [licenses.private]

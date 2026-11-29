@@ -343,9 +343,14 @@ are the interface scripts are written against, and a change to them is a change 
 
 A driver is any program that opens a scene's channel with a Hub bearer. `crates/earth-drive` is the reference driver. It
 runs a Rhai script that says which entities exist and where each one is at a time, and sends their poses to a scene 30 times
-a second, as the person who signed in with the SDK's CLI `login`. The script defines `entities()`, a list of `entity`
-messages, and `pose(id, t)`, one pose. It has the cameras' helpers for measuring along the Earth. The server and the
-globe do not depend on it.
+a second, as the person who signed in with the SDK's CLI `login`, whose grant it renews as the CLI does. The script defines
+`entities()`, a list of `entity` messages, and `pose(id, t)`, one pose, with `t` the driver's seconds. It has the cameras'
+helpers for measuring along the Earth, and `model()`, the model the driver was given with
+`--model {repository id}/{branch}/{path}`, so one script flies in any installation; the Hub names a repository in its files
+route by its id. Each call may take a million operations. The driver checks every message as the server would before
+sending it. The Hub closes the connection when the sign-in's access token expires; the driver joins again with a renewed
+one, on the same clock, and its entities return. `crates/earth-drive/flights/circle.rhai` circles Stockholm City Hall at
+600 m. The server and the globe do not depend on the driver.
 
 `crates/earth-scene` holds the messages and their bounds, and the measures along the Earth, with no other dependency than
 Serde, so the server, the globe and drivers read and write one definition. It reads a message by its `type` and then as
@@ -443,6 +448,7 @@ Its usage records live in core's usage ledger under core's retention. Nothing th
 | `src/lore` unit tests | A model's read on the Hub's files route under the person's profile, each part encoded |
 | `tests/scenes.rs` | A scene's channel over real WebSockets behind the SDK's authentication: no token, no channel; a bad name refused; a driver's entity and newest pose reach a page that joins later and later poses follow; a page cannot move the driver's entity and hears why; a camera script reaches the others; another scene hears nothing; the driver's leaving removes its entity and the camera stays |
 | `tests/lore.rs` | Models against the SDK's in-process Hub: the person's forwarded token exchanged for a Hub token, the files route read with it under their profile, the file served as `model/gltf-binary` with Lore's `ETag`, `nosniff` and `sandbox`; Lore's refusal passed on; any other extension and no token reach nothing |
+| `crates/earth-drive` unit tests | The example flight circles its centre at its radius and speed, heading along the circle and banked into the turn, with the model it was given or none; a script that does not compile, names a bad id, runs over its operations or places an entity out of bounds is refused with its cause |
 | `crates/earth-scene` unit tests | Every message read back as it was sent, every bound refused, a model's encoded path on the app origin, and the measures along the Earth, all with `arbitrary_precision` on |
 | `crates/earth-viewer` unit tests | Geodetic and ECEF round trips from the ground to orbit, the ellipsoid and sphere intersections, a view through the pose and back, and each control's invariant: a spin keeps the grabbed point under the pointer, a zoom stops short of its target and below the ceiling, a tilt keeps its distance and stays above the horizon, a look turns in place with the horizon level |
 | `examples/local_globe.rs` | Not a test: the app origin on `http://localhost:8809` behind the SDK's authentication with the test Hub's tokens, for a developer's own key on their own machine |
