@@ -1,8 +1,9 @@
 //! The Earth server's library. The `contract` feature holds the server's public types;
 //! the default `server` feature adds the hosted server: MCP through the SDK, the App that
 //! opens the globe, the globe's files on the server's app origin, the forwarder that
-//! carries the globe's Map Tiles requests to Google with the installation's key, and the
-//! place search through Google's Geocoding API.
+//! carries the globe's Map Tiles requests to Google with the installation's key, the
+//! place search through Google's Geocoding API, the scenes' channels, and the models they
+//! name, read from Lore as the person.
 
 #[cfg(feature = "contract")]
 pub mod contract;
@@ -10,9 +11,13 @@ pub mod contract;
 #[cfg(feature = "server")]
 pub mod globe;
 #[cfg(feature = "server")]
+pub mod lore;
+#[cfg(feature = "server")]
 pub mod mcp;
 #[cfg(feature = "server")]
 pub mod places;
+#[cfg(feature = "server")]
+pub mod scenes;
 #[cfg(feature = "server")]
 pub mod server;
 #[cfg(feature = "server")]

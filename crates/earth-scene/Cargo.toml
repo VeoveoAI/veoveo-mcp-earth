@@ -1,0 +1,21 @@
+[package]
+name = "earth-scene"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "The messages of an Earth scene's channel, and the measures along the Earth its scripts use: the same for the server, the globe and drivers, on every target."
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# The server's tree enables `arbitrary_precision`; the messages are tested under it.
+serde_json = { workspace = true, features = ["arbitrary_precision"] }

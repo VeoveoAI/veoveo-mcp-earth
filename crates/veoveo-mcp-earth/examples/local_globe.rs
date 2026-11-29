@@ -60,10 +60,13 @@ fn server(
     if let Some((forwarder, geocoder)) = google {
         let directory =
             std::env::var("VEOVEO_GLOBE_DIRECTORY").unwrap_or_else(|_| "target/globe".to_owned());
+        // Locally there is no Hub to read models through; scenes work, models answer 503.
         builder = builder.authenticated_routes(globe::router(
             std::path::Path::new(&directory),
             forwarder,
             geocoder,
+            veoveo_mcp_earth::scenes::Scenes::default(),
+            veoveo_mcp_earth::lore::LoreFiles::new(url::Url::parse("http://localhost/")?, None)?,
         ));
     }
     Ok(builder.build())

@@ -62,7 +62,7 @@ The server answers two questions for a caller: where is this place, and how do I
 | Tool | `open_view` | `earth.globe.view` | `ViewLink`: the view, its markers, the app origin's URL that opens the globe there, and the App's URI |
 | Tool | `find_place` | `earth.globe.view` | `FoundPlaces`: up to five places Google's Geocoding API finds for a name or an address, each with its address, its point and a view that frames it |
 | App | `ui://earth/globe` | `earth.globe.view` | The place a view shows and the button that opens the globe there |
-| App origin | `earth.{apps domain}` | `earth.globe.view` | The globe's page, its files, the Map Tiles forwarder and the page's place search |
+| App origin | `earth.{apps domain}` | `earth.globe.view` | The globe's page, its files, the Map Tiles forwarder, the page's place search, the [scenes](#scenes) and the models they name in Lore |
 | Resource | `earth://docs`, `earth://docs/{doc_id}`, `earth://contract` | `earth.globe.view` | The embedded documents and the contract declaration |
 | Skill | `skill://earth/fly-earth/SKILL.md` | `earth.globe.view` | The skill's manifest from `skills/get` and its text from `resources/read` |
 
@@ -90,7 +90,8 @@ The globe's URL holds the view in the same fields as its query, `/?lat=…&lon=�
 flies: the point is where the centre of the screen meets the surface, with its `alt`, so a copied address opens the same
 view. Where the centre of the screen meets no surface, as when looking at the sky, the point is on the centre's ray as
 far away as the camera is high, and the copied view is the nearest one with the camera looking at or below the horizon.
-A page with no view shows the whole Earth.
+A page with no view shows the whole Earth. The query may also name a [scene](#scenes) and a [camera](#cameras), which are
+not part of the view.
 
 `open_view` needs the app origin, which the Hub names in the registration; a server registered without one answers the
 tool with an error that says so.
@@ -107,6 +108,8 @@ makes under `target/globe/`, at the root of its app origin, so the page and ever
 | `/shims.js`, `/libktx_read.js`, `/libktx_read.wasm`, `/draco/…` | The KTX2 and Draco decoders |
 | `/tiles/v1/3dtiles/…` | The [Map Tiles forwarder](#map-tiles-forwarding) |
 | `/places?q=…` | The [place search](#place-search), for the page's search box |
+| `/scenes/{name}` | A [scene](#scenes)'s channel, a WebSocket |
+| `/lore/{repository}/{branch}/{path}` | A [model](#entities-on-the-globe) from Lore, read as the person |
 
 The files say `Cache-Control: no-cache`, so the browser revalidates them. A CDN in front of the origin may still keep
 scripts for hours (Cloudflare turns a `.js` file's `no-cache` into `max-age=14400`, and leaves the page and the WASM
@@ -216,6 +219,139 @@ with its bridge. It shows the view it was given, from `open_view`'s result or fr
 whole Earth, and its one button opens the globe there with `ui/open-link` to the app origin. It frames nothing and loads
 nothing, since a frame nested in the App's would hold no session. `open_view` is linked to it for the model and the App.
 
+### Scenes
+
+A scene is a live set of entities that pages show over the globe, which drivers feed. A driver is any program that knows
+what its entities are and where they go. Earth knows only entities: it draws each one's model at its pose, and its cameras
+look from them or at them. What an entity is, such as an aircraft, a vehicle, a person or a sensor, is the driver's
+knowledge and the scripts'. Neither the server nor the globe holds a list of kinds, and no entity, model or camera target
+is named in their code.
+
+A page joins a scene with `scene={name}` in its query. A view and a scene are independent: `open_view` names no scene, and
+entities come and go while a page is open.
+
+`GET /scenes/{name}` on the app origin is a WebSocket ([RFC 6455](https://www.rfc-editor.org/rfc/rfc6455)) of JSON text
+messages, which the Hub forwards with the person's forwarded token
+([app origins](https://github.com/VeoveoAI/veoveo-hub/blob/main/crates/veoveo-hub/DESIGN.md#server-app-origins)). A page
+opens it with its session, and a driver with a Hub bearer. Each message is one object whose `type` says what it is:
+
+| `type` | Fields | Meaning |
+|---|---|---|
+| `entity` | `id`, and optionally `model`, `parent`, `label`, `props` | An entity is in the scene, or its description changes |
+| `pose` | `id`, `t`, and the pose | Where the entity is at the driver's time `t`, in seconds |
+| `remove` | `id` | The entity has left, with its children |
+| `camera` | `name`, `script` | A camera script the scene offers, Rhai source, which replaces a built-in camera of the same name |
+| `error` | `detail` | From the server: a message it refused, and why |
+
+- **`id`** is 1 to 64 letters, digits, `.`, `_` or `-`.
+- **`model`** is a glTF binary file in Lore, `{"repository", "branch", "path"}`, which every page reads as its own person.
+  An entity without one is an invisible frame, such as a point a camera looks at.
+- **`parent`** is the Earth when it is absent, or another entity's `id`.
+- **`label`** is shown beside the entity as a marker's label is.
+- **`props`** is any JSON object, which Earth passes to scripts and never reads.
+
+A pose relative to the Earth is `lat`, `lon` and `alt`, metres above the WGS84 ellipsoid as a view's `alt` is, with
+`heading`, `pitch` and `roll` in degrees. Heading turns the entity's front from north toward east about the local vertical;
+pitch then raises the front above the horizon; roll then turns the entity about its front, right side down. An entity's own
+axes are glTF's: +Z its front, +Y its top, +X its left. A pose relative to a parent is `x`, `y` and `z`, metres along the
+parent's axes, with `heading`, `pitch` and `roll` measured from the parent's front and top instead of from north and the
+vertical. A gimbal is a child of what carries it, with poses of its own.
+
+The server keeps each scene in memory. For every entity it keeps the newest description and the newest pose, along with the
+scene's camera scripts, which stay until the scene is forgotten. A connection that joins receives the cameras, then every
+entity with parents before children, then each one's newest pose, and after that every other connection's message as it
+arrives. A connection that cannot keep up misses poses, never a description or a removal, and receives each entity's
+newest pose when it can; one that falls 1,024 messages behind is closed. The server pings each connection every 30
+seconds, inside a proxy's idle timeout.
+
+An `id` belongs to the connection that first described it, until that connection removes it or closes. A message about
+another connection's entity is refused with an `error`. When a connection closes, its entities leave and the other
+connections are told. A scene with no connection is forgotten, and nothing is written to disk.
+
+A scene's name is 1 to 64 lowercase letters, digits or `-`, and belongs to the person's tenant: the same name in two tenants
+is two scenes. Joining or feeding a scene takes `earth.globe.view`. A scene holds at most 256 entities and its message is at
+most 64 KiB. The server keeps at most 60 poses a second of one entity and drops the ones between.
+
+### Entities On The Globe
+
+The page shows each entity 100 ms behind the newest pose it holds for it, between the two poses around that moment.
+Positions blend linearly in ECEF and orientations along the shortest rotation. The page maps a driver's times onto its own
+clock by the smallest gap it has seen between a pose's `t` and its arrival. When a stream lags, the entity holds its newest
+pose. An entity at the Earth's level is composed in `f64` against the floating origin, in the same system and frame as the
+camera; a child sits in its parent's frame, metres from it, where `f32` is exact enough. Surface picks see tiles alone, so
+an entity never stops a zoom or a spin.
+
+A model is Bevy's glTF scene of the file. Its animations do not play. A model the globe cannot read shows nothing, and the
+console says why. Google's tiles carry their own light and are unlit, so the light the globe adds reaches only models: a sun
+50° above the horizon from the south-east of the floating origin, with ambient light and no shadows.
+
+`GET /lore/{repository}/{branch}/{path}` on the app origin reads a `.glb` file from Lore through the Hub's
+[files route](https://github.com/VeoveoAI/veoveo-hub/blob/main/crates/veoveo-hub/DESIGN.md#files-from-lore), with the bearer
+the SDK exchanges for the person's forwarded token. Lore's rules therefore decide each read, as they decide the USD server's.
+The route streams the file as `model/gltf-binary` with Lore's `ETag`, `Cache-Control: private, no-cache`,
+`X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, and passes a refusal's status on. It serves no
+other extension, so the origin that holds the person's session never serves a file a browser could run.
+
+A model's glTF cameras are its mounts, named by their nodes and with the cameras' own fields of view. A seat, a sensor or a
+mast is placed where it belongs in the model itself, in Blender or any glTF tool, and Earth needs no list of them.
+
+### Cameras
+
+Each person chooses their own camera. The free camera is the globe's controls, [above](#the-globe), and the default. Every
+other camera is a Rhai script, in the same Rhai as Axionomy's packages (1.27.0, without a clock). The globe embeds four from
+`crates/earth-viewer/cameras/`, and a scene's `camera` messages add more or replace them by name:
+
+| Camera | Where it stands | What input does |
+|---|---|---|
+| `follow` | Behind and above its entity, turning with its heading over half a second, ignoring roll | Drag orbits and the wheel zooms around the entity |
+| `orbit` | Around its entity, keeping north where it is | The same |
+| `mount` | At one of its entity's mounts, turning with it, roll included | Drag looks around from the mount, and the wheel narrows or widens the view |
+| `tower` | Where the camera was when chosen, turning to keep its entity at the centre | The wheel narrows or widens the view |
+
+A script defines these functions:
+
+| Function | Called | Returns |
+|---|---|---|
+| `title()` | For the camera menu | Its name in the menu |
+| `options(scene, target)` | Optional, for the menu | Names to choose between, such as a model's mounts |
+| `start(scene, target, option)` | When chosen; `target` is the selected entity's `id` or `()`, `option` one of `options` or `()` | Its state, or `()` when it does not apply |
+| `frame(input, scene)` | Every frame, with its state as `this` | A camera `#{lat, lon, alt, heading, pitch, roll, fov}`, or `()` to hand the camera back |
+
+- **`scene`** holds `t`, the page's seconds, and `entities`: each entity by `id`, with its pose at the Earth's level
+  (children resolved), `parent`, `label`, `props` and `mounts`.
+- **`input`** holds `dt`, `drag` (`#{x, y}`, CSS pixels with the left button held since the last frame), `wheel` (notches)
+  and `keys` (the keys held).
+- **Helpers:**
+  - `look_at(lat, lon, alt, range, heading, pitch)` is a camera looking at a point, as a view does.
+  - `mount(entity, name)` is a camera at a mount.
+  - `offset(entity, x, y, z)` is a point in an entity's frame.
+  - `destination(lat, lon, bearing, metres)`, `bearing(a, b)` and `distance(a, b)` measure along great circles of a
+    sphere of the Earth's mean radius, within half a percent of the ellipsoid.
+  - `ease_angle(from, to, dt, seconds)` turns one angle toward another.
+- **Bounds:** a script reads nothing and writes nothing but what it returns, and printing goes nowhere. A call may take
+  100,000 operations, under Axionomy's depth bounds. A script that fails, runs over or returns a camera outside the bounds
+  of a view hands the camera back to the free camera where it stands, and the console says why.
+- **Handing back:** `Esc` hands any camera back to the free camera where it stands. A camera's entity leaving does the same.
+  The free camera takes over from the scripted one's pose without a jump.
+
+Clicking an entity selects it. The camera button lists the free camera and every camera whose `start` accepts the selected
+entity, and `C` moves to the next. The address bar adds `camera={name}`, with `target={id}` and `option={name}` when they
+apply, beside the view, so a copied link opens the same camera once its entity is in the scene. These functions and helpers
+are the interface scripts are written against, and a change to them is a change to this design.
+
+### Drivers
+
+A driver is any program that opens a scene's channel with a Hub bearer. `crates/earth-drive` is the reference driver. It
+runs a Rhai script that says which entities exist and where each one is at a time, and sends their poses to a scene 30 times
+a second, as the person who signed in with the SDK's CLI `login`. The script defines `entities()`, a list of `entity`
+messages, and `pose(id, t)`, one pose. It has the cameras' helpers for measuring along the Earth. The server and the
+globe do not depend on it.
+
+`crates/earth-scene` holds the messages and their bounds, and the measures along the Earth, with no other dependency than
+Serde, so the server, the globe and drivers read and write one definition. It reads a message by its `type` and then as
+its struct from a JSON value, never through Serde's internally tagged enums, whose buffering of numbers a dependency that
+turns on `serde_json`'s `arbitrary_precision` breaks; its tests run with that feature on.
+
 ## Skills
 
 How an agent uses a server is in the server's skills, which a host loads when a task needs one, as the
@@ -240,7 +376,7 @@ to send a person to a place and what the globe's controls do:
 | Feature | Holds | Depends on |
 |---|---|---|
 | `contract` | `View`, `ViewLink`, `OpenViewRequest`, `EarthResource`, `EarthPermission` | `veoveo-types`, the SDK's `contract` feature, Serde and Schemars |
-| `server` (default) | The hosted server, the App, the globe's files, the forwarder, the usage records, the embedded skills and the binary | The SDK's `server` feature, core's store, usage ledger and skills, axum, tower-http, reqwest and rmcp |
+| `server` (default) | The hosted server, the App, the globe's files, the forwarder, the place search, the scenes, the models from Lore, the usage records, the embedded skills and the binary | The SDK's `server` feature, core's store, usage ledger and skills, `earth-scene`, axum with WebSockets, tower-http, reqwest and rmcp |
 
 `crates/earth-viewer` is a binary for `wasm32-unknown-unknown` alone; on any other target it says so and exits.
 
@@ -252,6 +388,9 @@ to send a person to a place and what the globe's controls do:
 | `mcp` | The typed ready routes, the App, checked setup and registration declaration |
 | `globe` | The app origin's router: the globe's files and the forwarder |
 | `tiles` | The forwarder and its usage records |
+| `places` | The place search and its usage records |
+| `scenes` | The scenes' channels and what each scene keeps in memory |
+| `lore` | Models read from Lore as the person |
 | `server` | Configuration, registration with the Hub, the database connection, the process instance and serving |
 
 ### Startup
@@ -300,5 +439,10 @@ Its usage records live in core's usage ledger under core's retention. Nothing th
 | `src/globe` unit tests | The page, its files and their gzip copies at the origin's root, with `no-cache` |
 | `tests/mcp.rs` | Discovery, permission refusals, `open_view`'s link, the App's document and its tool link, the registration's app origin, and a skills manifest that names exactly the files under `skills/fly-earth/`, each with the size and SHA-256 of the text a read answers |
 | `tests/forwarder.rs` | The forwarder behind the SDK's authentication against a local stand-in for Google: the browser's `key` dropped and the placeholder added, `session` kept, the answer streamed back, one usage record, for the test user, for a session's opening request and none inside it, refusals that reach nothing, no forwarding without a token, and 503 without the provider. An in-memory ledger stands in for the database |
+| `src/scenes` unit tests | An entity belongs to the connection that described it; a pose's kind follows the entity's parent; a removal takes the children and their unsent poses; no entity becomes its own ancestor; poses closer than the scene keeps are dropped; a joining page hears cameras, then parents before children |
+| `src/lore` unit tests | A model's read on the Hub's files route under the person's profile, each part encoded |
+| `tests/scenes.rs` | A scene's channel over real WebSockets behind the SDK's authentication: no token, no channel; a bad name refused; a driver's entity and newest pose reach a page that joins later and later poses follow; a page cannot move the driver's entity and hears why; a camera script reaches the others; another scene hears nothing; the driver's leaving removes its entity and the camera stays |
+| `tests/lore.rs` | Models against the SDK's in-process Hub: the person's forwarded token exchanged for a Hub token, the files route read with it under their profile, the file served as `model/gltf-binary` with Lore's `ETag`, `nosniff` and `sandbox`; Lore's refusal passed on; any other extension and no token reach nothing |
+| `crates/earth-scene` unit tests | Every message read back as it was sent, every bound refused, a model's encoded path on the app origin, and the measures along the Earth, all with `arbitrary_precision` on |
 | `crates/earth-viewer` unit tests | Geodetic and ECEF round trips from the ground to orbit, the ellipsoid and sphere intersections, a view through the pose and back, and each control's invariant: a spin keeps the grabbed point under the pointer, a zoom stops short of its target and below the ceiling, a tilt keeps its distance and stays above the horizon, a look turns in place with the horizon level |
 | `examples/local_globe.rs` | Not a test: the app origin on `http://localhost:8809` behind the SDK's authentication with the test Hub's tokens, for a developer's own key on their own machine |

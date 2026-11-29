@@ -11,17 +11,18 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use veoveo_hub_sdk::{
     PublicDeployment, TelemetryGuard,
-    hosting::{Hosted, HostedServer},
+    hosting::{Hosted, HostedServer, ServerCalls},
     init_server_telemetry,
-    registration::client::Registration,
 };
 use veoveo_store::{Instance, PlatformStore, StoreConfig};
 use veoveo_usage::UsageStore;
 
 use crate::{
     globe,
+    lore::LoreFiles,
     mcp::{self, EarthMcp},
     places::Geocoder,
+    scenes::Scenes,
     tiles::Forwarder,
     usage::{EarthUsage, LedgerStore},
 };
@@ -47,14 +48,24 @@ pub async fn run() -> Result<()> {
     let _telemetry: TelemetryGuard =
         init_server_telemetry("veoveo-mcp-earth", "info,veoveo_mcp_earth=debug")?;
     let app = mcp::app_document().context("building the App's document")?;
-    let (client, registration, http) = registration::register(&args, declaration).await?;
+    let registered = registration::register(&args, declaration).await?;
+    let registration::Registered {
+        client,
+        registration,
+        metadata,
+        key,
+        http,
+    } = registered;
+    let calls = ServerCalls::discover(&registration, &metadata, &key, http.clone())
+        .await
+        .context("discovering the Hub's token endpoint")?;
     // Process stop preserves saved native registration; explicit retirement and the
     // Hub's existing orphan grace remain separate.
     let issued = registration.clone();
     let mut served = None;
     let maintained = client
         .maintain(registration, async {
-            served = Some(serve(&args, &deployment, &issued, http, app).await);
+            served = Some(serve(&args, &deployment, &issued, http, calls, app).await);
         })
         .await;
     if let Err(error) = maintained {
@@ -68,8 +79,9 @@ pub async fn run() -> Result<()> {
 async fn serve(
     args: &Args,
     deployment: &PublicDeployment,
-    registration: &Registration,
+    registration: &veoveo_hub_sdk::registration::client::Registration,
     http: reqwest::Client,
+    calls: ServerCalls,
     app: veoveo_hub_sdk::apps::AppHtml,
 ) -> Result<()> {
     let grant = registration
@@ -118,6 +130,12 @@ async fn serve(
         args.google_maps_api_key.clone(),
         ledger,
     )?;
+    let lore = LoreFiles::new(
+        args.hub_issuer
+            .clone()
+            .context("serving requires a Hub issuer")?,
+        Some(calls.clone()),
+    )?;
     let domain = EarthMcp::new(app, origin.clone()).with_geocoder(geocoder.clone());
     let ready_instance = instance.clone();
     let hosted = HostedServer::for_domain::<EarthMcp>()
@@ -125,7 +143,14 @@ async fn serve(
         .allowed_hosts(args.allowed_hosts.iter().cloned())
         .internal_trust(registration.access_tokens(), http)?
         .handler(move || Hosted::new(domain.clone()))
-        .authenticated_routes(globe::router(&args.globe_directory, forwarder, geocoder))
+        .calls(calls)
+        .authenticated_routes(globe::router(
+            &args.globe_directory,
+            forwarder,
+            geocoder,
+            Scenes::default(),
+            lore,
+        ))
         .app_origin(origin)
         // The SDK's anonymous /readyz is installed only after native registration,
         // the database connection and the usage declaration succeeded.

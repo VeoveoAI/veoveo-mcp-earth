@@ -112,6 +112,8 @@ fn app() -> AppUri {
 static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
     Routes::<EarthMcp>::builder(policy())
         .app_origin(policy())
+        // The app origin reads models from Lore as each request's person.
+        .calls_hub()
         .tool::<OpenViewRequest, _, _>(
             "Make the link that opens the Earth globe, Google's photorealistic 3D tiles, at a view: the camera looks at the point `lat`, `lon` (at `alt` metres above the ellipsoid, or on the surface when omitted) from `range` metres away, facing `heading` degrees from north and looking `pitch` degrees below the horizon, with optional labelled `markers`. A signed-in person opens `url`; the App opens it for them.",
             policy(),

@@ -1,0 +1,514 @@
+//! An Earth scene's channel: the JSON text messages drivers send and pages receive, each
+//! checked against its bounds, as the design's
+//! [Scenes](../../veoveo-mcp-earth/DESIGN.md#scenes) describes. Earth knows only entities:
+//! what one is belongs to the driver that feeds it and to the scripts that read its
+//! `props`. [`geo`] holds the measures along the Earth that drivers' and cameras' scripts use.
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+pub mod geo;
+
+/// The most entities one scene holds.
+pub const MAX_ENTITIES: usize = 256;
+/// The longest message, in bytes.
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+/// The most poses of one entity a second that a scene keeps; it drops the ones between.
+pub const MAX_POSES_PER_SECOND: u32 = 60;
+/// The longest label, in characters.
+pub const MAX_LABEL_CHARS: usize = 80;
+/// The farthest an entity stands from its parent, metres.
+pub const MAX_OFFSET_M: f64 = 100_000.0;
+/// The lowest an entity at the Earth's level stands, metres above the ellipsoid.
+pub const MIN_ALT_M: f64 = -11_000.0;
+/// The highest, metres above the ellipsoid: beyond geostationary orbit.
+pub const MAX_ALT_M: f64 = 100_000_000.0;
+
+/// Why a message is refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SceneError {
+    #[error("a message is at most 64 KiB")]
+    TooLong,
+    #[error("the message is not one this channel carries: {0}")]
+    Unreadable(String),
+    #[error("an id is 1 to 64 letters, digits, `.`, `_` or `-`")]
+    Id,
+    #[error("a scene's name is 1 to 64 lowercase letters, digits or `-`")]
+    Scene,
+    #[error("a camera's name is 1 to 64 lowercase letters, digits or `-`")]
+    Camera,
+    #[error("a model is a `.glb` file named by its repository, branch and path in Lore")]
+    Model,
+    #[error("a label is 1 to 80 characters of text")]
+    Label,
+    #[error("an entity is not its own parent")]
+    OwnParent,
+    #[error(
+        "a pose is `lat`, `lon` and `alt` for an entity at the Earth's level, or `x`, `y` and `z` for a child, not both"
+    )]
+    Place,
+    #[error("a pose's `{0}` is out of its bounds")]
+    Bounds(&'static str),
+}
+
+/// Text that is 1 to 64 characters of `allowed`.
+fn checked(value: &str, allowed: impl Fn(char) -> bool) -> bool {
+    (1..=64).contains(&value.len()) && value.chars().all(allowed)
+}
+
+macro_rules! name {
+    ($(#[$doc:meta])* $name:ident, $error:ident, $allowed:expr) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(try_from = "String", into = "String")]
+        pub struct $name(String);
+
+        impl $name {
+            pub fn parse(value: impl Into<String>) -> Result<Self, SceneError> {
+                let value = value.into();
+                if checked(&value, $allowed) {
+                    Ok(Self(value))
+                } else {
+                    Err(SceneError::$error)
+                }
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl TryFrom<String> for $name {
+            type Error = SceneError;
+            fn try_from(value: String) -> Result<Self, SceneError> {
+                Self::parse(value)
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(value: $name) -> String {
+                value.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+    };
+}
+
+name!(
+    /// An entity's id in its scene.
+    EntityId,
+    Id,
+    |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
+);
+name!(
+    /// A scene's name in its tenant.
+    SceneName,
+    Scene,
+    |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'
+);
+name!(
+    /// A camera script's name.
+    CameraName,
+    Camera,
+    |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'
+);
+
+/// A model: a glTF binary file in Lore, which every page reads as its own person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelRef {
+    pub repository: String,
+    pub branch: String,
+    pub path: String,
+}
+
+impl ModelRef {
+    /// A model of `repository`, as the Hub names it, on `branch`, at `path` from the
+    /// repository's top.
+    pub fn new(
+        repository: impl Into<String>,
+        branch: impl Into<String>,
+        path: impl Into<String>,
+    ) -> Result<Self, SceneError> {
+        let model = Self {
+            repository: repository.into(),
+            branch: branch.into(),
+            path: path.into(),
+        };
+        model.check()?;
+        Ok(model)
+    }
+
+    fn check(&self) -> Result<(), SceneError> {
+        let repository = (1..=128).contains(&self.repository.len())
+            && self
+                .repository
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+        let branch =
+            (1..=255).contains(&self.branch.len()) && !self.branch.chars().any(char::is_control);
+        let path = (1..=1024).contains(&self.path.len())
+            && !self.path.chars().any(char::is_control)
+            && self
+                .path
+                .split('/')
+                .all(|segment| !matches!(segment, "" | "." | "..") && !segment.contains('\\'))
+            && self
+                .path
+                .rsplit_once('.')
+                .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("glb"));
+        if repository && branch && path {
+            Ok(())
+        } else {
+            Err(SceneError::Model)
+        }
+    }
+
+    /// Where the app origin serves it: `/lore/{repository}/{branch}/{path}`, each part
+    /// percent-encoded, the branch as one segment.
+    pub fn origin_path(&self) -> String {
+        let path: Vec<String> = self.path.split('/').map(encode).collect();
+        format!(
+            "/lore/{}/{}/{}",
+            encode(&self.repository),
+            encode(&self.branch),
+            path.join("/")
+        )
+    }
+}
+
+/// A path segment with every byte outside RFC 3986's unreserved set percent-encoded.
+fn encode(segment: &str) -> String {
+    let mut encoded = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// One message of a scene's channel; its `type` says which.
+///
+/// A message is read by its `type` first and then as its struct from a JSON value, never
+/// through serde's internally tagged enums, which buffer numbers in a way that a
+/// dependency enabling `serde_json`'s `arbitrary_precision` breaks.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Message {
+    /// An entity is in the scene, or its description changes.
+    Entity(Entity),
+    /// Where an entity is at the driver's time `t`.
+    Pose(Pose),
+    /// The entity has left, with its children.
+    Remove(Remove),
+    /// A camera script the scene offers.
+    Camera(Camera),
+    /// From the server: a message it refused, and why.
+    Error(Refusal),
+}
+
+impl Message {
+    /// A message from its JSON text, checked against its bounds.
+    pub fn parse(text: &str) -> Result<Self, SceneError> {
+        if text.len() > MAX_MESSAGE_BYTES {
+            return Err(SceneError::TooLong);
+        }
+        let unreadable = |error: serde_json::Error| SceneError::Unreadable(error.to_string());
+        let value: Value = serde_json::from_str(text).map_err(unreadable)?;
+        let Value::Object(mut fields) = value else {
+            return Err(SceneError::Unreadable(
+                "a message is a JSON object".to_owned(),
+            ));
+        };
+        let kind = match fields.remove("type") {
+            Some(Value::String(kind)) => kind,
+            _ => {
+                return Err(SceneError::Unreadable(
+                    "a message names its `type`".to_owned(),
+                ));
+            }
+        };
+        let body = Value::Object(fields);
+        let message = match kind.as_str() {
+            "entity" => Self::Entity(serde_json::from_value(body).map_err(unreadable)?),
+            "pose" => Self::Pose(serde_json::from_value(body).map_err(unreadable)?),
+            "remove" => Self::Remove(serde_json::from_value(body).map_err(unreadable)?),
+            "camera" => Self::Camera(serde_json::from_value(body).map_err(unreadable)?),
+            "error" => Self::Error(serde_json::from_value(body).map_err(unreadable)?),
+            other => {
+                return Err(SceneError::Unreadable(format!(
+                    "no message has the type `{other}`"
+                )));
+            }
+        };
+        message.check()?;
+        Ok(message)
+    }
+
+    fn check(&self) -> Result<(), SceneError> {
+        match self {
+            Self::Entity(entity) => entity.check(),
+            Self::Pose(pose) => pose.place().map(|_| ()),
+            Self::Remove(_) | Self::Camera(_) | Self::Error(_) => Ok(()),
+        }
+    }
+
+    /// Its JSON text, `type` first.
+    pub fn text(&self) -> String {
+        let (kind, body) = match self {
+            Self::Entity(entity) => ("entity", serde_json::to_string(entity)),
+            Self::Pose(pose) => ("pose", serde_json::to_string(pose)),
+            Self::Remove(remove) => ("remove", serde_json::to_string(remove)),
+            Self::Camera(camera) => ("camera", serde_json::to_string(camera)),
+            Self::Error(refusal) => ("error", serde_json::to_string(refusal)),
+        };
+        let body = body.expect("a message serializes");
+        // Every message has a required field, so its object is never empty.
+        format!("{{\"type\":\"{kind}\",{}", &body[1..])
+    }
+}
+
+/// An entity's description.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entity {
+    pub id: EntityId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRef>,
+    /// Another entity, or the Earth when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<EntityId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Passed to scripts; Earth never reads it.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub props: Map<String, Value>,
+}
+
+impl Entity {
+    fn check(&self) -> Result<(), SceneError> {
+        if let Some(model) = &self.model {
+            model.check()?;
+        }
+        if self.parent.as_ref() == Some(&self.id) {
+            return Err(SceneError::OwnParent);
+        }
+        if let Some(label) = &self.label {
+            let chars = label.chars().count();
+            if !(1..=MAX_LABEL_CHARS).contains(&chars) || label.chars().any(char::is_control) {
+                return Err(SceneError::Label);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Where an entity is, at its driver's time `t`: `lat`, `lon` and `alt` at the Earth's
+/// level, or `x`, `y` and `z` along its parent's axes, with `heading`, `pitch` and
+/// `roll` in degrees.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pose {
+    pub id: EntityId,
+    pub t: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lat: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lon: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<f64>,
+    #[serde(default)]
+    pub heading: f64,
+    #[serde(default)]
+    pub pitch: f64,
+    #[serde(default)]
+    pub roll: f64,
+}
+
+/// Where a pose puts its entity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Place {
+    /// At the Earth's level: degrees, and metres above the WGS84 ellipsoid.
+    Earth { lat: f64, lon: f64, alt: f64 },
+    /// Metres along the parent's axes: +X its left, +Y its top, +Z its front.
+    Parent { x: f64, y: f64, z: f64 },
+}
+
+impl Pose {
+    /// Where it puts its entity, once its fields are within their bounds.
+    pub fn place(&self) -> Result<Place, SceneError> {
+        let within = |value: f64, name, low: f64, high: f64| {
+            if value.is_finite() && (low..=high).contains(&value) {
+                Ok(value)
+            } else {
+                Err(SceneError::Bounds(name))
+            }
+        };
+        within(self.t, "t", f64::MIN, f64::MAX)?;
+        within(self.heading, "heading", -360.0, 360.0)?;
+        within(self.pitch, "pitch", -90.0, 90.0)?;
+        within(self.roll, "roll", -180.0, 180.0)?;
+        let earth = self.lat.is_some() || self.lon.is_some() || self.alt.is_some();
+        let parent = self.x.is_some() || self.y.is_some() || self.z.is_some();
+        match (earth, parent) {
+            (true, false) => {
+                let (Some(lat), Some(lon)) = (self.lat, self.lon) else {
+                    return Err(SceneError::Place);
+                };
+                Ok(Place::Earth {
+                    lat: within(lat, "lat", -90.0, 90.0)?,
+                    lon: within(lon, "lon", -180.0, 180.0)?,
+                    alt: within(self.alt.unwrap_or(0.0), "alt", MIN_ALT_M, MAX_ALT_M)?,
+                })
+            }
+            (false, _) => {
+                let offset = |value: Option<f64>, name| {
+                    within(value.unwrap_or(0.0), name, -MAX_OFFSET_M, MAX_OFFSET_M)
+                };
+                Ok(Place::Parent {
+                    x: offset(self.x, "x")?,
+                    y: offset(self.y, "y")?,
+                    z: offset(self.z, "z")?,
+                })
+            }
+            (true, true) => Err(SceneError::Place),
+        }
+    }
+}
+
+/// An entity's leaving.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Remove {
+    pub id: EntityId,
+}
+
+/// A camera script the scene offers, by its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Camera {
+    pub name: CameraName,
+    /// Its Rhai source.
+    pub script: String,
+}
+
+/// The server's refusal of a message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Refusal {
+    pub detail: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_driver_s_messages_read_back_as_they_were_sent() {
+        let entity = Message::parse(
+            r#"{"type":"entity","id":"rq180","model":{"repository":"earth-content","branch":"main","path":"models/rq-180.glb"},"label":"RQ-180","props":{"speed":70}}"#,
+        )
+        .unwrap();
+        let Message::Entity(described) = &entity else {
+            panic!("{entity:?}")
+        };
+        assert_eq!(described.id.as_str(), "rq180");
+        assert_eq!(described.props["speed"], 70);
+        assert_eq!(Message::parse(&entity.text()).unwrap(), entity);
+
+        let pose = Message::parse(
+            r#"{"type":"pose","id":"rq180","t":12.35,"lat":59.3293,"lon":18.0686,"alt":850,"heading":92.5,"pitch":3.1,"roll":-25}"#,
+        )
+        .unwrap();
+        let Message::Pose(at) = pose else {
+            panic!("{pose:?}")
+        };
+        assert_eq!(at.id.as_str(), "rq180");
+        assert_eq!(
+            at.place().unwrap(),
+            Place::Earth {
+                lat: 59.3293,
+                lon: 18.0686,
+                alt: 850.0
+            }
+        );
+        let child =
+            Message::parse(r#"{"type":"pose","id":"gimbal","t":1,"y":-1.5,"pitch":-30}"#).unwrap();
+        let Message::Pose(child) = child else {
+            panic!()
+        };
+        assert_eq!(
+            child.place().unwrap(),
+            Place::Parent {
+                x: 0.0,
+                y: -1.5,
+                z: 0.0
+            }
+        );
+        assert_eq!(
+            Message::parse(r#"{"type":"remove","id":"rq180"}"#).unwrap(),
+            Message::Remove(Remove {
+                id: EntityId::parse("rq180").unwrap()
+            })
+        );
+        let camera = Message::parse(
+            r#"{"type":"camera","name":"ahead","script":"fn title() { \"Ahead\" }"}"#,
+        )
+        .unwrap();
+        assert_eq!(Message::parse(&camera.text()).unwrap(), camera);
+    }
+
+    #[test]
+    fn a_message_outside_its_bounds_is_refused() {
+        for text in [
+            r#"{"type":"entity","id":"has space"}"#,
+            r#"{"type":"entity","id":""}"#,
+            r#"{"type":"entity","id":"a","speed":3}"#,
+            r#"{"type":"entity","id":"a","parent":"a"}"#,
+            r#"{"type":"entity","id":"a","label":""}"#,
+            r#"{"type":"entity","id":"a","model":{"repository":"r","branch":"main","path":"m.usd"}}"#,
+            r#"{"type":"entity","id":"a","model":{"repository":"r","branch":"main","path":"../m.glb"}}"#,
+            r#"{"type":"entity","id":"a","model":{"repository":"r/s","branch":"main","path":"m.glb"}}"#,
+            r#"{"type":"pose","id":"a","t":1,"lat":1,"lon":2,"x":3}"#,
+            r#"{"type":"pose","id":"a","t":1,"lat":1}"#,
+            r#"{"type":"pose","id":"a","t":1,"lat":91,"lon":0}"#,
+            r#"{"type":"pose","id":"a","t":1,"lat":0,"lon":0,"pitch":95}"#,
+            r#"{"type":"pose","id":"a","t":1,"x":200000}"#,
+            r#"{"type":"camera","name":"Ahead","script":""}"#,
+            r#"{"type":"teleport","id":"a"}"#,
+            "not json",
+        ] {
+            assert!(Message::parse(text).is_err(), "{text}");
+        }
+        let long = format!(
+            r#"{{"type":"camera","name":"a","script":"{}"}}"#,
+            "x".repeat(MAX_MESSAGE_BYTES)
+        );
+        assert_eq!(Message::parse(&long), Err(SceneError::TooLong));
+        assert!(SceneName::parse("flight-1").is_ok());
+        assert!(SceneName::parse("Flight").is_err());
+    }
+
+    #[test]
+    fn a_model_is_served_at_its_encoded_lore_path() {
+        let model = ModelRef::new("earth-content", "feature/x", "models/rq 180.glb").unwrap();
+        assert_eq!(
+            model.origin_path(),
+            "/lore/earth-content/feature%2Fx/models/rq%20180.glb"
+        );
+    }
+}

@@ -4,18 +4,29 @@ use anyhow::{Context, Result};
 use veoveo_hub_sdk::registration::{
     ClientMetadata, RegistrationDeclaration,
     client::{KeyDirectory, Registration, RegistrationClient},
+    statement::ServerKeyPair,
 };
 
 use super::config::Args;
 use crate::mcp::AUTHORIZATION;
 
-/// Resume or initially register the server. Returns the lifecycle client, the
-/// registration, and the HTTP client that reached the Hub, which also fetches the
-/// Hub's token keys when a forwarded token names a key the registration lacks.
+/// What registering gives the process: the lifecycle client, the registration, the
+/// metadata and key it was made with, which the Hub's token exchange signs with, and the
+/// HTTP client that reached the Hub, which also fetches the Hub's token keys when a
+/// forwarded token names a key the registration lacks.
+pub(super) struct Registered {
+    pub client: RegistrationClient,
+    pub registration: Registration,
+    pub metadata: ClientMetadata,
+    pub key: ServerKeyPair,
+    pub http: reqwest::Client,
+}
+
+/// Resume or initially register the server.
 pub(super) async fn register(
     args: &Args,
     declaration: RegistrationDeclaration,
-) -> Result<(RegistrationClient, Registration, reqwest::Client)> {
+) -> Result<Registered> {
     let keys = KeyDirectory::new(&args.key_directory);
     let metadata = prepare(args, declaration)?;
     let key = keys
@@ -39,14 +50,24 @@ pub(super) async fn register(
             .clone()
             .context("serving requires initial registration admission")?,
         key,
-        metadata,
+        metadata.clone(),
     )?;
     let registration = client
         .resume_or_register(&keys)
         .await
         .context("registering the server with the Hub")?;
     tracing::info!(client_id = %registration.client_id(), "registered with the Hub");
-    Ok((client, registration, http))
+    // The key the registration was made with, read again for the token exchange.
+    let key = keys
+        .load_or_generate()
+        .context("loading the server's registration key")?;
+    Ok(Registered {
+        client,
+        registration,
+        metadata,
+        key,
+        http,
+    })
 }
 
 /// Identical metadata construction for offline admission and actual serving.
