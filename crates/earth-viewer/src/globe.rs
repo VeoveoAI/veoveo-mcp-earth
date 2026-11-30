@@ -25,7 +25,7 @@ use wasm_bindgen::JsValue;
 use crate::{
     camera::{Look, Pose, View, ease},
     cameras::{CameraHost, Choice, Input},
-    geo, page,
+    geo, labels, page,
     scene::{self, Scene, ScenePlugin, WorldFrame},
     sky::{SkyPlugin, SkyView},
 };
@@ -1132,25 +1132,56 @@ fn overlay(
     window: Single<&Window, With<PrimaryWindow>>,
     mut heading_shown: Local<Option<f64>>,
     mut entities_shown: Local<BTreeSet<String>>,
+    mut labels_shown: Local<BTreeSet<String>>,
 ) {
     let size = Vec2::new(window.width(), window.height());
     for (index, marker) in globe.markers.iter().enumerate() {
         page::place_marker(index, globe.project(marker.point(), size));
     }
+    // Each entity's point on the screen, then the labels that fit without covering another.
+    let placed: Vec<_> = scene
+        .entities
+        .iter()
+        .map(|(id, tracked)| {
+            let at = tracked.world.and_then(|(pos, _)| globe.project(pos, size));
+            (id, tracked, at, scene.selected.as_ref() == Some(id))
+        })
+        .collect();
+    let candidates: Vec<labels::Candidate> = placed
+        .iter()
+        .filter_map(|(id, tracked, at, selected)| {
+            Some(labels::Candidate {
+                id: id.as_str(),
+                at: (*at)?,
+                chars: tracked
+                    .described
+                    .label
+                    .as_deref()
+                    .unwrap_or(id.as_str())
+                    .chars()
+                    .count(),
+                selected: *selected,
+                distance: tracked
+                    .world
+                    .map_or(f64::MAX, |(pos, _)| (pos - globe.pose.pos).length()),
+            })
+        })
+        .collect();
+    let fitting = labels::fitting(&candidates, &labels_shown);
     let mut now_shown = BTreeSet::new();
-    for (id, tracked) in &scene.entities {
-        let at = tracked.world.and_then(|(pos, _)| globe.project(pos, size));
-        let selected = scene.selected.as_ref() == Some(id);
+    for (id, tracked, at, selected) in &placed {
         let tint = tracked.described.tint.map(|tint| tint.to_string());
         page::place_entity(
             id.as_str(),
             tracked.described.label.as_deref(),
             tint.as_deref(),
-            at,
-            selected,
+            fitting.contains(id.as_str()),
+            *at,
+            *selected,
         );
         now_shown.insert(id.as_str().to_owned());
     }
+    *labels_shown = fitting;
     for gone in entities_shown.difference(&now_shown) {
         page::remove_entity(gone);
     }

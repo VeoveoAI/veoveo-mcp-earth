@@ -126,12 +126,13 @@ pub fn place_marker(index: usize, at: Option<(f32, f32)>) {
 }
 
 /// Place an entity's dot and label at `at`, CSS pixels from the top left, or hide it; its
-/// element under `#entities` is made the first time. A selected entity is marked, and a
-/// tinted one's dot and label take its tint, `#rrggbb`.
+/// element under `#entities` is made the first time. A selected entity is marked, a tinted
+/// one's dot and label take its tint, `#rrggbb`, and one not `labelled` shows its dot alone.
 pub fn place_entity(
     id: &str,
     label: Option<&str>,
     tint: Option<&str>,
+    labelled: bool,
     at: Option<(f32, f32)>,
     selected: bool,
 ) {
@@ -169,14 +170,15 @@ pub fn place_entity(
             text.set_text_content(Some(wanted));
         }
     }
-    let _ = element.set_attribute(
-        "class",
-        if selected {
-            "entity selected"
-        } else {
-            "entity"
-        },
-    );
+    let class = match (selected, labelled) {
+        (true, true) => "entity selected",
+        (true, false) => "entity selected bare",
+        (false, true) => "entity",
+        (false, false) => "entity bare",
+    };
+    if element.get_attribute("class").as_deref() != Some(class) {
+        let _ = element.set_attribute("class", class);
+    }
     match at {
         Some((x, y)) => {
             let _ = element.remove_attribute("hidden");

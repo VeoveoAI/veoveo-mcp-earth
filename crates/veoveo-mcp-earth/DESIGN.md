@@ -310,7 +310,11 @@ A model's glTF cameras are its mounts, named by their nodes and with the cameras
 mast is placed where it belongs in the model itself, in Blender or any glTF tool, and Earth needs no list of them. The globe
 keeps each mount's place in its model and takes the glTF camera away, so only the globe's camera renders.
 
-Each entity is drawn as a dot with its label, or its `id`, where its point falls on the screen, as a marker is.
+Each entity is drawn as a dot with its label, or its `id`, where its point falls on the screen, as a marker is. Labels do
+not cover one another: each frame, they are placed in order and a label whose box would overlap one already placed is left
+out, and its entity shows its dot alone. The order is the selected entity first, then labels shown the frame before, then
+the entities nearest the camera, so a label stays put while others pass it. A label left out returns once its box clears
+the others by 4 pixels, so it does not blink at the edge. A label's box is measured from its text's length.
 
 ### Cameras
 
@@ -472,6 +476,7 @@ Its usage records live in core's usage ledger under core's retention. Nothing th
 | `crates/earth-scene` unit tests | Every message read back as it was sent, a tint in lowercase, every bound refused, a model's encoded path on the app origin, and the measures along the Earth, all with `arbitrary_precision` on |
 | `crates/earth-viewer` attitude tests | Heading turns an entity's front from north to east with its top up; pitch raises the front and roll drops the right side; heading, pitch and roll read back from their rotation; a camera looks where its heading and pitch say, as the globe's own look-at does; a child turns within its parent |
 | `crates/earth-viewer` camera tests | The built-in scripts, run in Rhai: each is offered for an entity with a mount and none without a selection; `follow` keeps its entity at the centre from behind and level; `mount` rides its entity, roll included, with the mount's field of view; `tower` stays put and turns to its entity, and hands the camera back when the entity leaves; a script that runs over or puts the camera out of bounds ends, and one that does not compile is refused |
+| `crates/earth-viewer` label tests | Labels apart all show; of two overlapping labels the nearer shows; the selected label always shows; a shown label stays while a nearer one passes it; a label left out returns at 6 pixels clear and not at 2, and once shown stays down to touching; eight labels a few pixels apart show the nearest's alone |
 | `crates/earth-viewer` timing tests | A steady stream is shown the least delay behind; a stream with every sixth pose 90 ms late and two in fifteen lost, as measured through the deployed path, raises the delay until no frame waits for a pose, and the shown time never steps back; the delay comes back down once the stream steadies |
 | `crates/earth-viewer` unit tests | Geodetic and ECEF round trips from the ground to orbit, the ellipsoid and sphere intersections, a view through the pose and back, and each control's invariant: a spin keeps the grabbed point under the pointer, a zoom stops short of its target and below the ceiling, a tilt keeps its distance and stays above the horizon, a look turns in place with the horizon level |
 | `examples/local_globe.rs` | Not a test: the app origin on `http://localhost:8809` behind the SDK's authentication with the test Hub's tokens, for a developer's own key on their own machine |
