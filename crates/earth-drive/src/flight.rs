@@ -199,6 +199,7 @@ mod tests {
         // Five minutes, twice a second: every pose valid, and no two aircraft within 60 m,
         // half again the RQ-180's 40 m span.
         let mut closest = f64::MAX;
+        let mut farthest = 0.0_f64;
         for step in 0..600 {
             let t = f64::from(step) * 0.5;
             let places: Vec<(f64, f64, f64)> = entities
@@ -213,6 +214,17 @@ mod tests {
                     (lat, lon, alt)
                 })
                 .collect();
+            // Each side circles its own centre, 1.4 km out, its wedge at most 0.5 km wider.
+            for (entity, place) in entities.iter().zip(&places) {
+                let centre = if entity.id.as_str().starts_with("red") {
+                    (59.3275, 18.0546)
+                } else {
+                    (59.3275, 18.0946)
+                };
+                let out = geo::distance(centre.0, centre.1, place.0, place.1);
+                farthest = farthest.max(out);
+                assert!(out < 1900.0, "{} at {t} s is {out:.0} m out", entity.id);
+            }
             for (i, a) in places.iter().enumerate() {
                 for b in &places[i + 1..] {
                     let across = geo::distance(a.0, a.1, b.0, b.1);
@@ -221,6 +233,7 @@ mod tests {
             }
         }
         assert!(closest > 60.0, "{closest}");
+        eprintln!("closest {closest:.1} m, farthest from a centre {farthest:.0} m");
     }
 
     #[test]
