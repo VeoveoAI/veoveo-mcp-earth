@@ -26,6 +26,7 @@
       background: rgba(12, 16, 24, 0.72); color: #e8ecf2; cursor: pointer; display: grid; place-items: center; }
     #controls button:hover { background: rgba(28, 36, 52, 0.9); }
     #controls button:focus-visible { outline: 2px solid #7fb2ff; outline-offset: 2px; }
+    #controls button[aria-pressed="true"] { background: rgba(60, 100, 170, 0.92); border-color: #7fb2ff; }
     #controls svg { width: 22px; height: 22px; }
     #needle { transform-origin: 50% 50%; }
     #toast { position: fixed; top: 16px; right: 64px; z-index: 2; padding: 6px 10px; border-radius: 6px; background: rgba(12, 16, 24, 0.85);
@@ -97,6 +98,9 @@
   <button id="camera" type="button" title="Cameras (C)" aria-label="Choose a camera" aria-expanded="false" aria-controls="cameras">
     <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h3l2-3h8l2 3h3v11H3z"/><circle cx="12" cy="13" r="3.5"/></svg>
   </button>
+  <button id="labels" type="button" title="Labels (L)" aria-label="Show every label" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h8l10 10-7 7L4 11z"/><circle cx="8" cy="8.5" r="1.6"/></svg>
+  </button>
   <button id="copy" type="button" title="Copy a link to this view" aria-label="Copy a link to this view">
     <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>
   </button>
@@ -110,16 +114,18 @@
     if (state === "failed") document.body.dataset.state = "failed";
     console.log(JSON.stringify({ earthViewer: error ? { state, error: String(error) } : { state } }));
   };
-  // The globe drains this queue every frame: "north" and "down" from the buttons.
+  // The globe drains this queue every frame: "north", "down" and "labels" from the buttons.
   window.earthCommands = [];
   // A control clicked with the mouse hands the keyboard back to the globe, so the keys
   // keep moving it; one pressed from the keyboard keeps the focus.
   const globe = document.getElementById("globe");
   const back = (event) => { if (event.detail > 0) globe.focus({ preventScroll: true }); };
-  for (const id of ["north", "down", "copy", "camera"]) document.getElementById(id).addEventListener("click", back);
+  for (const id of ["north", "down", "copy", "camera", "labels"]) document.getElementById(id).addEventListener("click", back);
   const command = (name) => () => window.earthCommands.push(name);
   document.getElementById("north").addEventListener("click", command("north"));
   document.getElementById("down").addEventListener("click", command("down"));
+  // Every label on or off; the globe sets the button's `aria-pressed`.
+  document.getElementById("labels").addEventListener("click", command("labels"));
   // The camera menu: the globe fills it with the cameras for the selected entity; an
   // entry queues its command.
   const cameraButton = document.getElementById("camera");

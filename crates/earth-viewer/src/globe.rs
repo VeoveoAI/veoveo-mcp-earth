@@ -904,6 +904,33 @@ fn drive_camera(
             .min_by(|a, b| a.0.total_cmp(&b.0));
         scene.selected = nearest.and_then(|(_, id)| earth_scene::EntityId::parse(id.as_str()).ok());
     }
+    // The entity under the pointer, which a click there would select, while no button is
+    // held: its label shows.
+    let hovered = pointer
+        .filter(|_| !buttons.pressed(MouseButton::Left) && !buttons.pressed(MouseButton::Right))
+        .and_then(|at| {
+            seen.iter()
+                .filter_map(|entity| {
+                    let (x, y) = globe.project(entity.pos, size)?;
+                    Some((Vec2::new(x, y).distance(at), &entity.id))
+                })
+                .filter(|(distance, _)| *distance <= SELECT_PX)
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+        })
+        .and_then(|(_, id)| earth_scene::EntityId::parse(id.as_str()).ok());
+    if scene.hovered != hovered {
+        scene.hovered = hovered;
+    }
+    // The labels button, or `L`, turns every label on or off.
+    let toggles = page_commands
+        .0
+        .iter()
+        .filter(|command| command.as_str() == "labels")
+        .count()
+        + usize::from(keys.just_pressed(KeyCode::KeyL));
+    if toggles % 2 == 1 {
+        scene.labels = !scene.labels;
+    }
 
     let fov_deg = globe.fov_deg;
     let target = scene.selected.as_ref().map(|id| id.as_str().to_owned());
@@ -1133,6 +1160,7 @@ fn overlay(
     mut heading_shown: Local<Option<f64>>,
     mut entities_shown: Local<BTreeSet<String>>,
     mut labels_shown: Local<BTreeSet<String>>,
+    mut labels_button: Local<Option<bool>>,
 ) {
     let size = Vec2::new(window.width(), window.height());
     for (index, marker) in globe.markers.iter().enumerate() {
@@ -1150,24 +1178,24 @@ fn overlay(
     let candidates: Vec<labels::Candidate> = placed
         .iter()
         .filter_map(|(id, tracked, at, selected)| {
+            let text = tracked.described.label.as_deref().unwrap_or(id.as_str());
             Some(labels::Candidate {
                 id: id.as_str(),
                 at: (*at)?,
-                chars: tracked
-                    .described
-                    .label
-                    .as_deref()
-                    .unwrap_or(id.as_str())
-                    .chars()
-                    .count(),
+                size: page::label_size(id.as_str(), text)?,
                 selected: *selected,
+                hovered: scene.hovered.as_ref() == Some(*id),
                 distance: tracked
                     .world
                     .map_or(f64::MAX, |(pos, _)| (pos - globe.pose.pos).length()),
             })
         })
         .collect();
-    let fitting = labels::fitting(&candidates, &labels_shown);
+    let fitting = labels::fitting(&candidates, &labels_shown, scene.labels);
+    if *labels_button != Some(scene.labels) {
+        page::set_labels_button(scene.labels);
+        *labels_button = Some(scene.labels);
+    }
     let mut now_shown = BTreeSet::new();
     for (id, tracked, at, selected) in &placed {
         let tint = tracked.described.tint.map(|tint| tint.to_string());
@@ -1272,6 +1300,9 @@ fn follow_address(
         if let Some(option) = &choice.option {
             query.push_str(&format!("&option={}", encode(option)));
         }
+    }
+    if scene.labels {
+        query.push_str("&labels=1");
     }
     if globe.shown.as_deref() == Some(query.as_str()) {
         return;

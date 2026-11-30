@@ -75,6 +75,10 @@ pub struct Scene {
     pub name: Option<String>,
     pub entities: BTreeMap<EntityId, Tracked>,
     pub selected: Option<EntityId>,
+    /// The entity under the pointer, which a click there would select.
+    pub hovered: Option<EntityId>,
+    /// Whether every label that fits shows, not only the selected and hovered entities'.
+    pub labels: bool,
     pub offered: Vec<(String, String)>,
 }
 
@@ -117,6 +121,7 @@ impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Scene {
             name: scene_name(),
+            labels: crate::page::query("labels").as_deref() == Some("1"),
             ..default()
         })
         .insert_resource(GlobalAmbientLight {

@@ -125,6 +125,66 @@ pub fn place_marker(index: usize, at: Option<(f32, f32)>) {
     }
 }
 
+thread_local! {
+    /// Each entity's label as last measured: its text, and its drawn width and height.
+    static LABEL_SIZES: std::cell::RefCell<std::collections::BTreeMap<String, (String, f32, f32)>> =
+        std::cell::RefCell::default();
+}
+
+/// An entity's element under `#entities`, a dot and a label, made the first time.
+fn entity_element(document: &web_sys::Document, id: &str) -> Option<web_sys::Element> {
+    let element_id = format!("entity-{id}");
+    if let Some(element) = document.get_element_by_id(&element_id) {
+        return Some(element);
+    }
+    let layer = document.get_element_by_id("entities")?;
+    let entity = document.create_element("div").ok()?;
+    let dot = document.create_element("span").ok()?;
+    let text = document.create_element("span").ok()?;
+    let _ = entity.set_attribute("class", "entity");
+    let _ = entity.set_attribute("id", &element_id);
+    let _ = entity.set_attribute("data-id", id);
+    let _ = dot.set_attribute("class", "dot");
+    let _ = text.set_attribute("class", "label");
+    let _ = entity.append_child(&dot);
+    let _ = entity.append_child(&text);
+    let _ = layer.append_child(&entity);
+    Some(entity)
+}
+
+/// The drawn width and height of entity `id`'s label reading `text`, CSS pixels: measured
+/// with the label shown the first time and whenever its text changes, then remembered.
+/// `place_entity` sets the element's state after, in the same frame, before anything draws.
+pub fn label_size(id: &str, text: &str) -> Option<(f32, f32)> {
+    let known = LABEL_SIZES.with(|sizes| {
+        sizes
+            .borrow()
+            .get(id)
+            .filter(|(measured, ..)| measured == text)
+            .map(|(_, width, height)| (*width, *height))
+    });
+    if known.is_some() {
+        return known;
+    }
+    let document = document()?;
+    let element = entity_element(&document, id)?;
+    let label: web_sys::HtmlElement = element.last_element_child()?.dyn_into().ok()?;
+    label.set_text_content(Some(text));
+    let _ = element.remove_attribute("hidden");
+    let _ = element.set_attribute("class", "entity");
+    // Whole pixels, rounded; one more keeps the box from falling short.
+    let size = (
+        label.offset_width() as f32 + 1.0,
+        label.offset_height() as f32 + 1.0,
+    );
+    LABEL_SIZES.with(|sizes| {
+        sizes
+            .borrow_mut()
+            .insert(id.to_owned(), (text.to_owned(), size.0, size.1))
+    });
+    Some(size)
+}
+
 /// Place an entity's dot and label at `at`, CSS pixels from the top left, or hide it; its
 /// element under `#entities` is made the first time. A selected entity is marked, a tinted
 /// one's dot and label take its tint, `#rrggbb`, and one not `labelled` shows its dot alone.
@@ -139,30 +199,8 @@ pub fn place_entity(
     let Some(document) = document() else {
         return;
     };
-    let element_id = format!("entity-{id}");
-    let element = match document.get_element_by_id(&element_id) {
-        Some(element) => element,
-        None => {
-            let Some(layer) = document.get_element_by_id("entities") else {
-                return;
-            };
-            let (Ok(entity), Ok(dot), Ok(text)) = (
-                document.create_element("div"),
-                document.create_element("span"),
-                document.create_element("span"),
-            ) else {
-                return;
-            };
-            let _ = entity.set_attribute("class", "entity");
-            let _ = entity.set_attribute("id", &element_id);
-            let _ = entity.set_attribute("data-id", id);
-            let _ = dot.set_attribute("class", "dot");
-            let _ = text.set_attribute("class", "label");
-            let _ = entity.append_child(&dot);
-            let _ = entity.append_child(&text);
-            let _ = layer.append_child(&entity);
-            entity
-        }
+    let Some(element) = entity_element(&document, id) else {
+        return;
     };
     if let Some(text) = element.last_element_child() {
         let wanted = label.unwrap_or(id);
@@ -199,10 +237,18 @@ pub fn place_entity(
 
 /// Remove an entity's dot and label.
 pub fn remove_entity(id: &str) {
+    LABEL_SIZES.with(|sizes| sizes.borrow_mut().remove(id));
     if let Some(element) =
         document().and_then(|document| document.get_element_by_id(&format!("entity-{id}")))
     {
         element.remove();
+    }
+}
+
+/// The labels button shows whether every label is on.
+pub fn set_labels_button(on: bool) {
+    if let Some(button) = document().and_then(|document| document.get_element_by_id("labels")) {
+        let _ = button.set_attribute("aria-pressed", if on { "true" } else { "false" });
     }
 }
 
