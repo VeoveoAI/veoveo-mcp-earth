@@ -2975,6 +2975,7 @@ name = "earth-drive"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "clap",
  "earth-scene",
  "futures",
@@ -7840,7 +7841,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=2ae51d84ae066f0de12f285aa662da9c15b79e4f#2ae51d84ae066f0de12f285aa662da9c15b79e4f"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=81fa9ca791cdd2e5017c7f2e89afcaeba0a3fe21#81fa9ca791cdd2e5017c7f2e89afcaeba0a3fe21"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -7892,7 +7893,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk-cli"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=2ae51d84ae066f0de12f285aa662da9c15b79e4f#2ae51d84ae066f0de12f285aa662da9c15b79e4f"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=81fa9ca791cdd2e5017c7f2e89afcaeba0a3fe21#81fa9ca791cdd2e5017c7f2e89afcaeba0a3fe21"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -7913,7 +7914,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk-macros"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=2ae51d84ae066f0de12f285aa662da9c15b79e4f#2ae51d84ae066f0de12f285aa662da9c15b79e4f"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=81fa9ca791cdd2e5017c7f2e89afcaeba0a3fe21#81fa9ca791cdd2e5017c7f2e89afcaeba0a3fe21"
 dependencies = [
  "proc-macro2",
  "quote",

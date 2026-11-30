@@ -1,8 +1,10 @@
 //! Earth's reference driver: a Rhai flight script says which entities exist and where each
 //! one is at a time, and the driver sends them to a scene on Earth's app origin, as the
-//! person whose sign-in the SDK's command line keeps (`veoveo-hub-sdk-cli login`). The
-//! Hub closes the connection when that sign-in's access token expires; the driver then
-//! takes a renewed one and joins again, with the same clock, until Ctrl-C.
+//! person whose sign-in the SDK's command line keeps (`veoveo-hub-sdk-cli login`). Only
+//! Ctrl-C stops it. When its connection ends it joins again at once, with the same clock;
+//! when a join fails, or the sign-in gives no token, it tries again after a pause that
+//! starts at a second and doubles up to 30 seconds, so it rides out a Hub restart, a lost
+//! network and an ended sign-in, which a new `login` resumes.
 //!
 //! ```text
 //! earth-drive flights/circle.rhai --scene flight-1 \
@@ -11,15 +13,20 @@
 //! ```
 mod flight;
 
-use std::{path::PathBuf, time::Duration};
+use std::{fmt, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 use earth_scene::{EntityId, Message, ModelRef, SceneName};
 use futures::{SinkExt as _, StreamExt as _};
-use tokio::time::Instant;
-use tokio_tungstenite::tungstenite::{
-    Message as Frame, client::IntoClientRequest as _, http::HeaderValue,
+use tokio::{net::TcpStream, time::Instant};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream,
+    tungstenite::{
+        Error as SocketError, Message as Frame,
+        client::IntoClientRequest as _,
+        http::{HeaderValue, StatusCode},
+    },
 };
 use url::Url;
 use veoveo_hub_sdk::{HubProfileId, client::BearerSource as _};
@@ -27,8 +34,12 @@ use veoveo_hub_sdk_cli::grant::{GrantBearer, GrantStore};
 
 use flight::Flight;
 
-/// How long the driver waits before joining again after a connection ends.
-const REJOIN: Duration = Duration::from_secs(2);
+/// The pause after a first failed join; it doubles after each further one.
+const FIRST_PAUSE: Duration = Duration::from_secs(1);
+/// The longest pause between joins.
+const LONGEST_PAUSE: Duration = Duration::from_secs(30);
+
+type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -117,48 +128,134 @@ async fn main() -> Result<()> {
     url.set_path(&format!("/scenes/{scene}"));
     let started = Instant::now();
     let period = Duration::from_secs(1) / args.rate.clamp(1, 60);
+    let mut pause = Pause::default();
+    // The last failure told, so a failure that repeats is told once.
+    let mut told: Option<String> = None;
+    // When the driver last left the scene.
+    let mut left: Option<Instant> = None;
     loop {
-        let token = bearer
-            .caller_bearer()
-            .await
-            .map_err(|error| anyhow!("the sign-in gave no token: {error}"))?;
-        let flown = tokio::select! {
-            flown = fly(&url, token.expose(), &mut flight, &entities, &ids, started, period) => flown,
+        let joined = tokio::select! {
+            joined = join(&bearer, &url) => joined,
             _ = tokio::signal::ctrl_c() => return Ok(()),
         };
-        match flown {
-            Ok(()) => eprintln!("the scene's connection ended; joining again"),
-            Err(error) => eprintln!("{error:#}; joining again"),
+        match joined {
+            Ok(socket) => {
+                match left.take() {
+                    Some(left) => say(format_args!(
+                        "joined {url} again, {:.1} s after leaving it",
+                        left.elapsed().as_secs_f64()
+                    )),
+                    None => say(format_args!("joined {url}")),
+                }
+                pause = Pause::default();
+                told = None;
+                let flown = tokio::select! {
+                    flown = fly(socket, &mut flight, &entities, &ids, started, period) => flown,
+                    _ = tokio::signal::ctrl_c() => return Ok(()),
+                };
+                left = Some(Instant::now());
+                match flown {
+                    Ok(()) => say(format_args!("the scene's connection ended; joining again")),
+                    Err(error) => say(format_args!("{error:#}; joining again")),
+                }
+            }
+            Err(failed) => {
+                if failed.unauthorized {
+                    // The Hub no longer admits the token: the next join asks for a renewed one.
+                    bearer.forget_caller();
+                }
+                left.get_or_insert_with(Instant::now);
+                if told.as_deref() != Some(failed.reason.as_str()) {
+                    say(format_args!(
+                        "{}; trying again, at least every {} s",
+                        failed.reason,
+                        LONGEST_PAUSE.as_secs()
+                    ));
+                    told = Some(failed.reason);
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(pause.next()) => {}
+                    _ = tokio::signal::ctrl_c() => return Ok(()),
+                }
+            }
         }
-        tokio::select! {
-            () = tokio::time::sleep(REJOIN) => {}
-            _ = tokio::signal::ctrl_c() => return Ok(()),
+    }
+}
+
+/// One line on standard error, after the UTC time.
+fn say(line: fmt::Arguments<'_>) {
+    eprintln!(
+        "{} {line}",
+        chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ")
+    );
+}
+
+/// The pauses between failed joins: `FIRST_PAUSE`, doubling up to `LONGEST_PAUSE`.
+#[derive(Default)]
+struct Pause {
+    failures: u32,
+}
+
+impl Pause {
+    fn next(&mut self) -> Duration {
+        let wait = FIRST_PAUSE
+            .saturating_mul(2_u32.saturating_pow(self.failures))
+            .min(LONGEST_PAUSE);
+        self.failures = self.failures.saturating_add(1);
+        wait
+    }
+}
+
+/// A join that failed: why, and whether the Hub refused the token.
+struct Failed {
+    reason: String,
+    unauthorized: bool,
+}
+
+impl Failed {
+    fn because(reason: String) -> Self {
+        Self {
+            reason,
+            unauthorized: false,
         }
+    }
+}
+
+/// The scene's connection, opened with the sign-in's token.
+async fn join(bearer: &GrantBearer, url: &Url) -> Result<Socket, Failed> {
+    let token = bearer
+        .caller_bearer()
+        .await
+        .map_err(|error| Failed::because(format!("the sign-in gave no token: {error}")))?;
+    let mut request = url
+        .as_str()
+        .into_client_request()
+        .map_err(|error| Failed::because(format!("joining {url}: {error}")))?;
+    let authorization = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
+        .map_err(|_| Failed::because("the sign-in's token is no header value".to_owned()))?;
+    request.headers_mut().insert("authorization", authorization);
+    // Each pose is a small frame sent on its own: without Nagle's algorithm, which would hold
+    // one back until the last is acknowledged and send them together.
+    match tokio_tungstenite::connect_async_with_config(request, None, true).await {
+        Ok((socket, _)) => Ok(socket),
+        Err(SocketError::Http(response)) => Err(Failed {
+            reason: format!("joining {url}: the Hub answered {}", response.status()),
+            unauthorized: response.status() == StatusCode::UNAUTHORIZED,
+        }),
+        Err(error) => Err(Failed::because(format!("joining {url}: {error}"))),
     }
 }
 
 /// One connection: describe every entity, then send each one's pose every `period` on the
 /// driver's clock, until the connection ends.
 async fn fly(
-    url: &Url,
-    token: &str,
+    socket: Socket,
     flight: &mut Flight,
     entities: &[Message],
     ids: &[EntityId],
     started: Instant,
     period: Duration,
 ) -> Result<()> {
-    let mut request = url.as_str().into_client_request()?;
-    request.headers_mut().insert(
-        "authorization",
-        HeaderValue::from_str(&format!("Bearer {token}"))?,
-    );
-    // Each pose is a small frame sent on its own: without Nagle's algorithm, which would hold
-    // one back until the last is acknowledged and send them together.
-    let (socket, _) = tokio_tungstenite::connect_async_with_config(request, None, true)
-        .await
-        .with_context(|| format!("joining {url}"))?;
-    eprintln!("joined {url}");
     let (mut sink, mut stream) = socket.split();
     for entity in entities {
         sink.send(Frame::Text(entity.text().into())).await?;
@@ -177,7 +274,7 @@ async fn fly(
             frame = stream.next() => match frame {
                 Some(Ok(Frame::Text(text))) => {
                     if let Ok(Message::Error(refusal)) = Message::parse(text.as_str()) {
-                        eprintln!("the scene refused a message: {}", refusal.detail);
+                        say(format_args!("the scene refused a message: {}", refusal.detail));
                     }
                 }
                 Some(Ok(Frame::Close(_))) | None => return Ok(()),
@@ -185,5 +282,17 @@ async fn fly(
                 Some(Err(error)) => return Err(error.into()),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pauses_double_from_a_second_up_to_thirty() {
+        let mut pause = Pause::default();
+        let waits: Vec<u64> = (0..8).map(|_| pause.next().as_secs()).collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30, 30]);
     }
 }
