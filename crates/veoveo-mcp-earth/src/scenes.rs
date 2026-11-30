@@ -68,8 +68,10 @@ struct Kept {
     order: u64,
     entity: Entity,
     pose: Option<Pose>,
-    /// When the pose kept last arrived, which spaces the poses kept.
-    kept_at: Option<Instant>,
+    /// How many more poses may be kept now, as of `allowance_at`: it refills at
+    /// `MAX_POSES_PER_SECOND` up to one second's worth, so poses that arrive together count.
+    allowance: f64,
+    allowance_at: Option<Instant>,
 }
 
 /// What waits to be sent to one connection: messages in order, and each entity's newest
@@ -335,7 +337,8 @@ impl SceneState {
                         order: self.order,
                         entity,
                         pose: None,
-                        kept_at: None,
+                        allowance: 0.0,
+                        allowance_at: None,
                     },
                 );
             }
@@ -367,14 +370,16 @@ impl SceneState {
             ));
         }
         let now = Instant::now();
-        let spacing = Duration::from_secs(1) / MAX_POSES_PER_SECOND;
-        if kept
-            .kept_at
-            .is_some_and(|kept_at| now.duration_since(kept_at) < spacing)
-        {
+        let rate = f64::from(MAX_POSES_PER_SECOND);
+        let allowance = kept.allowance_at.map_or(rate, |at| {
+            (kept.allowance + now.duration_since(at).as_secs_f64() * rate).min(rate)
+        });
+        kept.allowance_at = Some(now);
+        if allowance < 1.0 {
+            kept.allowance = allowance;
             return None;
         }
-        kept.kept_at = Some(now);
+        kept.allowance = allowance - 1.0;
         kept.pose = Some(pose.clone());
         let id = pose.id.clone();
         let text = Message::Pose(pose).text();
@@ -526,21 +531,39 @@ mod tests {
     }
 
     #[test]
-    fn poses_closer_than_the_scene_keeps_are_dropped() {
+    fn poses_that_arrive_together_are_kept_up_to_a_seconds_allowance() {
         let mut state = SceneState::default();
         let (page, _) = outbox();
         state.connections.insert(2, page.clone());
         state.receive(1, r#"{"type":"entity","id":"a"}"#);
-        for t in 0..10 {
+        let id = EntityId::parse("a").unwrap();
+        let send = |state: &mut SceneState, t: u32| {
             let text = format!(r#"{{"type":"pose","id":"a","t":{t},"lat":0,"lon":0}}"#);
             assert_eq!(state.receive(1, &text), None);
+        };
+        for t in 0..3 {
+            send(&mut state, t);
         }
-        let kept = state.entities[&EntityId::parse("a").unwrap()]
-            .pose
-            .as_ref()
-            .unwrap()
-            .t;
-        assert_eq!(kept, 0.0, "ten poses at once keep the first");
+        let newest = |state: &SceneState| state.entities[&id].pose.as_ref().unwrap().t;
+        assert_eq!(
+            newest(&state),
+            2.0,
+            "three poses delivered together are all kept"
+        );
+        for t in 3..100 {
+            send(&mut state, t);
+        }
+        let limit = MAX_POSES_PER_SECOND - 1;
+        assert_eq!(
+            newest(&state),
+            f64::from(limit),
+            "a second's worth is kept and the rest dropped"
+        );
+        // Half a second later, half a second's worth more.
+        let kept = state.entities.get_mut(&id).unwrap();
+        kept.allowance_at = kept.allowance_at.map(|at| at - Duration::from_millis(500));
+        send(&mut state, 100);
+        assert_eq!(newest(&state), 100.0);
     }
 
     #[test]

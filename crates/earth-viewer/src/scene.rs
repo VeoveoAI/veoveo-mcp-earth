@@ -3,10 +3,11 @@
 //! drawn where their poses put them. Earth knows only entities: a model, a pose relative
 //! to the Earth or to another entity, a label and props it passes to scripts unread.
 //!
-//! Each entity is shown 100 ms behind the newest pose it holds, between the two around
-//! that moment, on a clock mapped from the driver's by the smallest gap seen between a
-//! pose's `t` and its arrival. Every entity's pose is resolved to ECEF in `f64` each frame
-//! and its model placed against the floating origin, as the camera is. A model's glTF
+//! Each entity is shown behind the newest pose it holds, between the two around that
+//! moment, on the page's real clock, by as much as its poses lately arrive late (see
+//! `timing`). Every entity's pose is resolved to ECEF in `f64` each frame before the
+//! camera's script runs, and its model placed against the floating origin after the
+//! camera is, so a camera that rides an entity and the entity's model agree. A model's glTF
 //! cameras are its mounts; the globe keeps their place and field of view and removes the
 //! cameras. The light the scene adds reaches only models: Google's tiles are unlit.
 use std::collections::{BTreeMap, VecDeque};
@@ -26,10 +27,9 @@ use crate::{
     attitude,
     cameras::{Mount, Seen},
     geo,
+    timing::Timing,
 };
 
-/// How far behind the newest pose an entity is shown, seconds.
-const BEHIND_S: f64 = 0.1;
 /// The most poses an entity keeps, and the oldest, seconds behind its newest.
 const KEPT_POSES: usize = 64;
 const KEPT_S: f64 = 5.0;
@@ -59,8 +59,8 @@ struct Sample {
 pub struct Tracked {
     pub described: Described,
     samples: VecDeque<Sample>,
-    /// The smallest page time minus driver time seen.
-    offset: Option<f64>,
+    /// When the page shows it, on the driver's clock.
+    timing: Timing,
     /// This frame's pose: ECEF, and the rotation from its axes to ECEF.
     pub world: Option<(DVec3, DQuat)>,
     pub mounts: BTreeMap<String, Mount>,
@@ -124,7 +124,7 @@ impl Plugin for ScenePlugin {
             ..default()
         })
         .add_systems(Startup, spawn_sun)
-        .add_systems(Update, receive.before(place))
+        .add_systems(Update, receive.before(resolve_poses))
         // A model's scene is spawned after `Update`: its cameras go before anything renders.
         .add_systems(PostUpdate, mounts);
     }
@@ -172,7 +172,7 @@ fn receive(
     mut scene: ResMut<Scene>,
     mut commands: Commands,
     assets: Res<AssetServer>,
-    time: Res<Time>,
+    time: Res<Time<Real>>,
 ) {
     let now = time.elapsed_secs_f64();
     for text in take_messages() {
@@ -216,10 +216,9 @@ fn receive(
                 // A driver that joined again starts its clock over: start the entity over.
                 if tracked.samples.back().is_some_and(|last| sample.t < last.t) {
                     tracked.samples.clear();
-                    tracked.offset = None;
+                    tracked.timing = Timing::default();
                 }
-                let gap = now - sample.t;
-                tracked.offset = Some(tracked.offset.map_or(gap, |offset: f64| offset.min(gap)));
+                tracked.timing.arrived(sample.t, now);
                 tracked.samples.push_back(sample);
                 while tracked.samples.len() > KEPT_POSES
                     || tracked
@@ -278,7 +277,7 @@ fn describe(
     let tracked = scene.entities.entry(id.clone()).or_insert_with(|| Tracked {
         described: described.clone(),
         samples: VecDeque::new(),
-        offset: None,
+        timing: Timing::default(),
         world: None,
         mounts: BTreeMap::new(),
         model: None,
@@ -286,7 +285,7 @@ fn describe(
     let changed = tracked.model.is_none() || tracked.described.model != described.model;
     if tracked.described.parent != described.parent {
         tracked.samples.clear();
-        tracked.offset = None;
+        tracked.timing = Timing::default();
     }
     tracked.described = described;
     if !changed {
@@ -364,22 +363,18 @@ fn mounts(
     }
 }
 
-/// Every entity's pose this frame, resolved to ECEF, and its model placed against the
-/// floating origin; the sun turned for the origin's sky. Runs after the camera is placed.
-pub fn place(
-    mut scene: ResMut<Scene>,
-    frame: Res<WorldFrame>,
-    time: Res<Time>,
-    mut models: Query<(&mut Transform, &mut Visibility), With<ModelOf>>,
-    mut sun: Single<&mut Transform, (With<Sun>, Without<ModelOf>)>,
-) {
+/// Every entity's pose this frame, resolved to ECEF: before the camera's script runs, which
+/// reads it.
+pub fn resolve_poses(mut scene: ResMut<Scene>, time: Res<Time<Real>>) {
     let now = time.elapsed_secs_f64();
-    let world_rotation = DQuat::from_mat4(&frame.world_from_ecef);
     // Each entity's own pose at its display time, in its parent's frame.
     let own: BTreeMap<EntityId, Option<(DVec3, DQuat)>> = scene
         .entities
-        .iter()
-        .map(|(id, tracked)| (id.clone(), shown(tracked, now)))
+        .iter_mut()
+        .map(|(id, tracked)| {
+            let at = tracked.timing.shown(now);
+            (id.clone(), at.and_then(|at| shown(tracked, at)))
+        })
         .collect();
     let mut world: BTreeMap<EntityId, Option<(DVec3, DQuat)>> = BTreeMap::new();
     let ids: Vec<EntityId> = scene.entities.keys().cloned().collect();
@@ -388,6 +383,19 @@ pub fn place(
     }
     for (id, tracked) in scene.entities.iter_mut() {
         tracked.world = world.get(id).copied().flatten();
+    }
+}
+
+/// Every model placed at its entity's pose this frame against the floating origin, and the
+/// sun turned for the origin's sky. Runs after the camera is placed.
+pub fn place(
+    scene: Res<Scene>,
+    frame: Res<WorldFrame>,
+    mut models: Query<(&mut Transform, &mut Visibility), With<ModelOf>>,
+    mut sun: Single<&mut Transform, (With<Sun>, Without<ModelOf>)>,
+) {
+    let world_rotation = DQuat::from_mat4(&frame.world_from_ecef);
+    for tracked in scene.entities.values() {
         let (Some(model), Some((pos, rot))) = (tracked.model, tracked.world) else {
             continue;
         };
@@ -408,9 +416,7 @@ pub fn place(
 
 /// An entity's pose at its display time, in its parent's frame: between the two poses
 /// around it, or the nearest when none brackets it.
-fn shown(tracked: &Tracked, now: f64) -> Option<(DVec3, DQuat)> {
-    let offset = tracked.offset?;
-    let at = now - offset - BEHIND_S;
+fn shown(tracked: &Tracked, at: f64) -> Option<(DVec3, DQuat)> {
     let samples = &tracked.samples;
     let after = samples.iter().position(|sample| sample.t >= at);
     let sample = match after {

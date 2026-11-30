@@ -17,6 +17,8 @@ mod page;
 mod scene;
 #[cfg(target_arch = "wasm32")]
 mod sky;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod timing;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {

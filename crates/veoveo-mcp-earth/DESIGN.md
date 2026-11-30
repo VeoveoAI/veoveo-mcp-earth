@@ -270,7 +270,8 @@ connections are told. A scene with no connection is forgotten, and nothing is wr
 
 A scene's name is 1 to 64 lowercase letters, digits or `-`, and belongs to the person's tenant: the same name in two tenants
 is two scenes. Joining or feeding a scene takes `earth.globe.view`. A scene holds at most 256 entities and its message is at
-most 64 KiB. The server keeps at most 60 poses a second of one entity and drops the ones between.
+most 64 KiB. The server keeps at most 60 poses a second of one entity. Its allowance refills at that rate up to one
+second's worth, so poses that a network delivers together are all kept, and a pose beyond the allowance is dropped.
 
 ### Entities On The Globe
 
@@ -278,10 +279,14 @@ The page opens the scene's WebSocket with its session, and the Hub admits it onl
 queues each message for the globe, `window.earthScene`, and joins again 2 seconds after the connection closes; each join
 starts the scene over from what the server sends first.
 
-The page shows each entity 100 ms behind the newest pose it holds for it, between the two poses around that moment.
+The page shows each entity some time behind the newest pose it holds for it, between the two poses around that moment.
 Positions blend linearly in ECEF and orientations along the shortest rotation. The page maps a driver's times onto its own
-clock by the smallest gap it has seen between a pose's `t` and its arrival. When a stream lags, the entity holds its newest
-pose. An entity at the Earth's level is composed in `f64` against the floating origin, in the same system and frame as the
+clock, its real time and not a frame's, by the smallest gap it has seen between a pose's `t` and its arrival. A pose is
+late by its gap less that smallest one. The delay covers the latest a pose has lately been plus the time since the pose
+before it, at least 100 ms. That need holds for 10 seconds after a pose raised it and then halves every 10 seconds, and the
+shown time moves toward a new delay at a tenth of real time, so a moving entity never steps back or jumps. When a stream lags longer, the entity holds its newest pose.
+Every frame resolves the entities' poses before the camera's script runs, so a camera that rides an entity and the
+entity's model are drawn at the same moment. An entity at the Earth's level is composed in `f64` against the floating origin, in the same system and frame as the
 camera; a child sits in its parent's frame, metres from it, where `f32` is exact enough. Surface picks see tiles alone, so
 an entity never stops a zoom or a spin.
 
@@ -351,7 +356,8 @@ are the interface scripts are written against, and a change to them is a change 
 
 A driver is any program that opens a scene's channel with a Hub bearer. `crates/earth-drive` is the reference driver. It
 runs a Rhai script that says which entities exist and where each one is at a time, and sends their poses to a scene 30 times
-a second, as the person who signed in with the SDK's CLI `login`, whose grant it renews as the CLI does. The script defines
+a second, each in its own frame without Nagle's algorithm, as the person who signed in with the SDK's CLI `login`, whose
+grant it renews as the CLI does. The script defines
 `entities()`, a list of `entity` messages, and `pose(id, t)`, one pose, with `t` the driver's seconds. It has the cameras'
 helpers for measuring along the Earth, and `model()`, the model the driver was given with
 `--model {repository id}/{branch}/{path}`, so one script flies in any installation; the Hub names a repository in its files
@@ -452,7 +458,7 @@ Its usage records live in core's usage ledger under core's retention. Nothing th
 | `src/globe` unit tests | The page, its files and their gzip copies at the origin's root, with `no-cache` |
 | `tests/mcp.rs` | Discovery, permission refusals, `open_view`'s link, the App's document and its tool link, the registration's app origin, and a skills manifest that names exactly the files under `skills/fly-earth/`, each with the size and SHA-256 of the text a read answers |
 | `tests/forwarder.rs` | The forwarder behind the SDK's authentication against a local stand-in for Google: the browser's `key` dropped and the placeholder added, `session` kept, the answer streamed back, one usage record, for the test user, for a session's opening request and none inside it, refusals that reach nothing, no forwarding without a token, and 503 without the provider. An in-memory ledger stands in for the database |
-| `src/scenes` unit tests | An entity belongs to the connection that described it; a pose's kind follows the entity's parent; a removal takes the children and their unsent poses; no entity becomes its own ancestor; poses closer than the scene keeps are dropped; a joining page hears cameras, then parents before children |
+| `src/scenes` unit tests | An entity belongs to the connection that described it; a pose's kind follows the entity's parent; a removal takes the children and their unsent poses; no entity becomes its own ancestor; poses that arrive together are kept up to a second's allowance, and the allowance refills; a joining page hears cameras, then parents before children |
 | `src/lore` unit tests | A model's read on the Hub's files route under the person's profile, each part encoded |
 | `tests/scenes.rs` | A scene's channel over real WebSockets behind the SDK's authentication: no token, no channel; a bad name refused; a driver's entity and newest pose reach a page that joins later and later poses follow; a page cannot move the driver's entity and hears why; a camera script reaches the others; another scene hears nothing; the driver's leaving removes its entity and the camera stays |
 | `tests/lore.rs` | Models against the SDK's in-process Hub: the person's forwarded token exchanged for a Hub token, the files route read with it under their profile, the file served as `model/gltf-binary` with Lore's `ETag`, `nosniff` and `sandbox`; Lore's refusal passed on; any other extension and no token reach nothing |
@@ -460,5 +466,6 @@ Its usage records live in core's usage ledger under core's retention. Nothing th
 | `crates/earth-scene` unit tests | Every message read back as it was sent, every bound refused, a model's encoded path on the app origin, and the measures along the Earth, all with `arbitrary_precision` on |
 | `crates/earth-viewer` attitude tests | Heading turns an entity's front from north to east with its top up; pitch raises the front and roll drops the right side; heading, pitch and roll read back from their rotation; a camera looks where its heading and pitch say, as the globe's own look-at does; a child turns within its parent |
 | `crates/earth-viewer` camera tests | The built-in scripts, run in Rhai: each is offered for an entity with a mount and none without a selection; `follow` keeps its entity at the centre from behind and level; `mount` rides its entity, roll included, with the mount's field of view; `tower` stays put and turns to its entity, and hands the camera back when the entity leaves; a script that runs over or puts the camera out of bounds ends, and one that does not compile is refused |
+| `crates/earth-viewer` timing tests | A steady stream is shown the least delay behind; a stream with every sixth pose 90 ms late and two in fifteen lost, as measured through the deployed path, raises the delay until no frame waits for a pose, and the shown time never steps back; the delay comes back down once the stream steadies |
 | `crates/earth-viewer` unit tests | Geodetic and ECEF round trips from the ground to orbit, the ellipsoid and sphere intersections, a view through the pose and back, and each control's invariant: a spin keeps the grabbed point under the pointer, a zoom stops short of its target and below the ceiling, a tilt keeps its distance and stays above the horizon, a look turns in place with the horizon level |
 | `examples/local_globe.rs` | Not a test: the app origin on `http://localhost:8809` behind the SDK's authentication with the test Hub's tokens, for a developer's own key on their own machine |

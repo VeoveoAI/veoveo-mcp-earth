@@ -153,7 +153,9 @@ async fn fly(
         "authorization",
         HeaderValue::from_str(&format!("Bearer {token}"))?,
     );
-    let (socket, _) = tokio_tungstenite::connect_async(request)
+    // Each pose is a small frame sent on its own: without Nagle's algorithm, which would hold
+    // one back until the last is acknowledged and send them together.
+    let (socket, _) = tokio_tungstenite::connect_async_with_config(request, None, true)
         .await
         .with_context(|| format!("joining {url}"))?;
     eprintln!("joined {url}");

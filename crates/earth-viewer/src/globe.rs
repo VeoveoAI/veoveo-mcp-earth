@@ -134,12 +134,14 @@ pub fn run() {
         .insert_resource(CameraHost::default())
         .add_systems(Startup, setup)
         // The camera is placed before the crate places and selects tiles in the same
-        // frame: see `place_camera`. The scene's models are placed against the same origin.
+        // frame: see `place_camera`. The scene's entities are resolved for this frame before
+        // the camera's script reads them, and their models placed against the same origin.
         .add_systems(
             Update,
             (
                 read_page,
                 control,
+                scene::resolve_poses,
                 drive_camera,
                 settle_on_surface,
                 place_camera,
