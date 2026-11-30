@@ -126,8 +126,15 @@ pub fn place_marker(index: usize, at: Option<(f32, f32)>) {
 }
 
 /// Place an entity's dot and label at `at`, CSS pixels from the top left, or hide it; its
-/// element under `#entities` is made the first time. A selected entity is marked.
-pub fn place_entity(id: &str, label: Option<&str>, at: Option<(f32, f32)>, selected: bool) {
+/// element under `#entities` is made the first time. A selected entity is marked, and a
+/// tinted one's dot and label take its tint, `#rrggbb`.
+pub fn place_entity(
+    id: &str,
+    label: Option<&str>,
+    tint: Option<&str>,
+    at: Option<(f32, f32)>,
+    selected: bool,
+) {
     let Some(document) = document() else {
         return;
     };
@@ -175,7 +182,11 @@ pub fn place_entity(id: &str, label: Option<&str>, at: Option<(f32, f32)>, selec
             let _ = element.remove_attribute("hidden");
             let _ = element.set_attribute(
                 "style",
-                &format!("transform: translate({x:.1}px, calc({y:.1}px - 50%))"),
+                &format!(
+                    "{}transform: translate({x:.1}px, calc({y:.1}px - 50%))",
+                    tint.map(|tint| format!("--tint: {tint}; "))
+                        .unwrap_or_default()
+                ),
             );
         }
         None => {

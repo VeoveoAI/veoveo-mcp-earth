@@ -9,7 +9,8 @@
 //! camera's script runs, and its model placed against the floating origin after the
 //! camera is, so a camera that rides an entity and the entity's model agree. A model's glTF
 //! cameras are its mounts; the globe keeps their place and field of view and removes the
-//! cameras. The light the scene adds reaches only models: Google's tiles are unlit.
+//! cameras. A tinted entity's meshes take their own copies of their materials, the base
+//! colour multiplied by the tint. The light the scene adds reaches only models: Google's tiles are unlit.
 use std::collections::{BTreeMap, VecDeque};
 
 use bevy::{
@@ -125,8 +126,9 @@ impl Plugin for ScenePlugin {
         })
         .add_systems(Startup, spawn_sun)
         .add_systems(Update, receive.before(resolve_poses))
-        // A model's scene is spawned after `Update`: its cameras go before anything renders.
-        .add_systems(PostUpdate, mounts);
+        // A model's scene is spawned after `Update`: its cameras go and its materials are
+        // tinted before anything renders.
+        .add_systems(PostUpdate, (mounts, tints));
     }
 }
 
@@ -282,7 +284,10 @@ fn describe(
         mounts: BTreeMap::new(),
         model: None,
     });
-    let changed = tracked.model.is_none() || tracked.described.model != described.model;
+    // A new tint takes a new instance, whose materials are tinted as they arrive.
+    let changed = tracked.model.is_none()
+        || tracked.described.model != described.model
+        || tracked.described.tint != described.tint;
     if tracked.described.parent != described.parent {
         tracked.samples.clear();
         tracked.timing = Timing::default();
@@ -306,6 +311,63 @@ fn describe(
             ))
             .id();
         tracked.model = Some(root);
+    }
+}
+
+/// The entity whose model `node` is part of.
+fn owner(
+    mut node: Entity,
+    parents: &Query<&ChildOf>,
+    models: &Query<&ModelOf>,
+) -> Option<EntityId> {
+    loop {
+        if let Ok(model) = models.get(node) {
+            return Some(model.0.clone());
+        }
+        node = parents.get(node).ok()?.parent();
+    }
+}
+
+/// A mesh whose material is its entity's tinted copy.
+#[derive(Component)]
+struct Tinted;
+
+/// Each mesh of a tinted entity's model takes its own copy of its material, the base colour
+/// multiplied by the tint in linear light: instances of one file share their materials.
+#[allow(clippy::type_complexity)]
+fn tints(
+    added: Query<
+        (Entity, &MeshMaterial3d<StandardMaterial>),
+        (Added<MeshMaterial3d<StandardMaterial>>, Without<Tinted>),
+    >,
+    parents: Query<&ChildOf>,
+    models: Query<&ModelOf>,
+    scene: Res<Scene>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut commands: Commands,
+) {
+    for (mesh, material) in &added {
+        let Some(tint) = owner(mesh, &parents, &models)
+            .and_then(|id| scene.entities.get(&id))
+            .and_then(|tracked| tracked.described.tint)
+        else {
+            continue;
+        };
+        let Some(mut tinted) = materials.get(&material.0).cloned() else {
+            continue;
+        };
+        let [r, g, b] = tint.rgb();
+        let by = Color::srgb_u8(r, g, b).to_linear();
+        let base = tinted.base_color.to_linear();
+        tinted.base_color = Color::LinearRgba(LinearRgba::new(
+            base.red * by.red,
+            base.green * by.green,
+            base.blue * by.blue,
+            base.alpha,
+        ));
+        commands
+            .entity(mesh)
+            .insert((MeshMaterial3d(materials.add(tinted)), Tinted));
     }
 }
 

@@ -1141,9 +1141,11 @@ fn overlay(
     for (id, tracked) in &scene.entities {
         let at = tracked.world.and_then(|(pos, _)| globe.project(pos, size));
         let selected = scene.selected.as_ref() == Some(id);
+        let tint = tracked.described.tint.map(|tint| tint.to_string());
         page::place_entity(
             id.as_str(),
             tracked.described.label.as_deref(),
+            tint.as_deref(),
             at,
             selected,
         );

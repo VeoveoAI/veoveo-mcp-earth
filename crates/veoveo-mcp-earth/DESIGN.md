@@ -237,7 +237,7 @@ opens it with its session, and a driver with a Hub bearer. Each message is one o
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `entity` | `id`, and optionally `model`, `parent`, `label`, `props` | An entity is in the scene, or its description changes |
+| `entity` | `id`, and optionally `model`, `parent`, `label`, `tint`, `props` | An entity is in the scene, or its description changes |
 | `pose` | `id`, `t`, and the pose | Where the entity is at the driver's time `t`, in seconds |
 | `remove` | `id` | The entity has left, with its children |
 | `camera` | `name`, `script` | A camera script the scene offers, Rhai source, which replaces a built-in camera of the same name |
@@ -248,6 +248,8 @@ opens it with its session, and a driver with a Hub bearer. Each message is one o
   An entity without one is an invisible frame, such as a point a camera looks at.
 - **`parent`** is the Earth when it is absent, or another entity's `id`.
 - **`label`** is shown beside the entity as a marker's label is.
+- **`tint`** is a colour, `#rrggbb`, that multiplies every colour of the entity's model and colours its marker. It is how a
+  driver tells entities apart, such as two sides; what a tint means is the driver's.
 - **`props`** is any JSON object, which Earth passes to scripts and never reads.
 
 A pose relative to the Earth is `lat`, `lon` and `alt`, metres above the WGS84 ellipsoid as a view's `alt` is, with
@@ -291,7 +293,9 @@ camera; a child sits in its parent's frame, metres from it, where `f32` is exact
 an entity never stops a zoom or a spin.
 
 A model is Bevy's glTF scene of the file, which the asset server reads from an `origin://` source, the page's own origin,
-without the `.meta` file Bevy otherwise asks for first. Its animations do not play. A model the globe cannot read shows nothing, and the
+without the `.meta` file Bevy otherwise asks for first. The file is read once however many entities show it; each entity
+is its own instance of the scene. A tinted entity's instance takes its own copy of each material, with the base colour
+multiplied by the tint in linear light, so textures and shading keep their detail. Its animations do not play. A model the globe cannot read shows nothing, and the
 console says why. Google's tiles carry their own light and are unlit, so the light the globe adds reaches only models: a sun
 50° above the horizon from the south-east of the floating origin, with ambient light and no shadows.
 
@@ -364,7 +368,9 @@ helpers for measuring along the Earth, and `model()`, the model the driver was g
 route by its id. Each call may take a million operations. The driver checks every message as the server would before
 sending it. The Hub closes the connection when the sign-in's access token expires; the driver joins again with a renewed
 one, on the same clock, and its entities return. `crates/earth-drive/flights/circle.rhai` circles Stockholm City Hall at
-600 m. The server and the globe do not depend on the driver.
+600 m. `crates/earth-drive/flights/swarm.rhai` flies two swarms of eight over the city, tinted red and blue: each circles
+its own centre in opposite directions, so they cross, and each aircraft keeps a slot in a wedge and wanders around it. The
+server and the globe do not depend on the driver.
 
 `crates/earth-scene` holds the messages and their bounds, and the measures along the Earth, with no other dependency than
 Serde, so the server, the globe and drivers read and write one definition. It reads a message by its `type` and then as
@@ -462,8 +468,8 @@ Its usage records live in core's usage ledger under core's retention. Nothing th
 | `src/lore` unit tests | A model's read on the Hub's files route under the person's profile, each part encoded |
 | `tests/scenes.rs` | A scene's channel over real WebSockets behind the SDK's authentication: no token, no channel; a bad name refused; a driver's entity and newest pose reach a page that joins later and later poses follow; a page cannot move the driver's entity and hears why; a camera script reaches the others; another scene hears nothing; the driver's leaving removes its entity and the camera stays |
 | `tests/lore.rs` | Models against the SDK's in-process Hub: the person's forwarded token exchanged for a Hub token, the files route read with it under their profile, the file served as `model/gltf-binary` with Lore's `ETag`, `nosniff` and `sandbox`; Lore's refusal passed on; any other extension and no token reach nothing |
-| `crates/earth-drive` unit tests | The example flight circles its centre at its radius and speed, heading along the circle and banked into the turn, with the model it was given or none; a script that does not compile, names a bad id, runs over its operations or places an entity out of bounds is refused with its cause |
-| `crates/earth-scene` unit tests | Every message read back as it was sent, every bound refused, a model's encoded path on the app origin, and the measures along the Earth, all with `arbitrary_precision` on |
+| `crates/earth-drive` unit tests | The example flight circles its centre at its radius and speed, heading along the circle and banked into the turn, with the model it was given or none; the swarm flies sixteen aircraft on two tinted sides, every pose valid and none within 60 m of another over five minutes; a script that does not compile, names a bad id, runs over its operations or places an entity out of bounds is refused with its cause |
+| `crates/earth-scene` unit tests | Every message read back as it was sent, a tint in lowercase, every bound refused, a model's encoded path on the app origin, and the measures along the Earth, all with `arbitrary_precision` on |
 | `crates/earth-viewer` attitude tests | Heading turns an entity's front from north to east with its top up; pitch raises the front and roll drops the right side; heading, pitch and roll read back from their rotation; a camera looks where its heading and pitch say, as the globe's own look-at does; a child turns within its parent |
 | `crates/earth-viewer` camera tests | The built-in scripts, run in Rhai: each is offered for an entity with a mount and none without a selection; `follow` keeps its entity at the centre from behind and level; `mount` rides its entity, roll included, with the mount's field of view; `tower` stays put and turns to its entity, and hands the camera back when the entity leaves; a script that runs over or puts the camera out of bounds ends, and one that does not compile is refused |
 | `crates/earth-viewer` timing tests | A steady stream is shown the least delay behind; a stream with every sixth pose 90 ms late and two in fifteen lost, as measured through the deployed path, raises the delay until no frame waits for a pose, and the shown time never steps back; the delay comes back down once the stream steadies |

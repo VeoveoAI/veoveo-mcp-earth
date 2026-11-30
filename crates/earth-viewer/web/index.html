@@ -53,10 +53,13 @@
     /* The scene's entities, and the camera menu. */
     #entities { position: fixed; inset: 0; z-index: 1; pointer-events: none; overflow: hidden; }
     .entity { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 6px; white-space: nowrap; will-change: transform; }
-    .entity .dot { width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: #ffd24f; border: 2px solid #fff;
+    .entity .dot { width: 10px; height: 10px; margin-left: -5px; border-radius: 50%; background: var(--tint, #ffd24f); border: 2px solid #fff;
       box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45); box-sizing: border-box; }
-    .entity .label { padding: 2px 7px; border-radius: 5px; background: rgba(12, 16, 24, 0.72); font-size: 12px; }
-    .entity.selected .dot { background: #7fb2ff; width: 14px; height: 14px; margin-left: -7px; }
+    .entity .label { padding: 2px 7px; border-radius: 5px; background: rgba(12, 16, 24, 0.72); font-size: 12px;
+      border-left: 3px solid var(--tint, transparent); }
+    /* A tinted entity keeps its tint when selected; the ring says it is selected. */
+    .entity.selected .dot { background: var(--tint, #7fb2ff); width: 14px; height: 14px; margin-left: -7px;
+      box-shadow: 0 0 0 2px #7fb2ff, 0 0 0 3px rgba(0, 0, 0, 0.45); }
     .entity.selected .label { background: rgba(40, 70, 120, 0.9); }
     .entity[hidden] { display: none; }
     #cameras { position: fixed; top: 12px; right: 64px; z-index: 2; min-width: 220px; max-width: min(320px, calc(100vw - 88px));

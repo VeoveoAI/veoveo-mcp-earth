@@ -163,6 +163,65 @@ mod tests {
     use earth_scene::Place;
 
     const CIRCLE: &str = include_str!("../flights/circle.rhai");
+    const SWARM: &str = include_str!("../flights/swarm.rhai");
+
+    #[test]
+    fn the_swarm_flies_two_tinted_sides_that_never_touch() {
+        let model = ModelRef::new(
+            "0123456789abcdef0123456789abcdef",
+            "main",
+            "models/rq-180.glb",
+        )
+        .unwrap();
+        let mut flight = Flight::new(SWARM, Some(model)).unwrap();
+        let entities: Vec<_> = flight
+            .entities()
+            .unwrap()
+            .into_iter()
+            .map(|message| match message {
+                Message::Entity(entity) => entity,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(entities.len(), 16);
+        for (side, tint) in [("red", [0xe8, 0x42, 0x3a]), ("blue", [0x3a, 0x74, 0xe8])] {
+            let of_side: Vec<_> = entities
+                .iter()
+                .filter(|entity| entity.id.as_str().starts_with(side))
+                .collect();
+            assert_eq!(of_side.len(), 8, "{side}");
+            assert!(
+                of_side
+                    .iter()
+                    .all(|entity| entity.tint.map(|t| t.rgb()) == Some(tint))
+            );
+        }
+        // Five minutes, twice a second: every pose valid, and no two aircraft within 60 m,
+        // half again the RQ-180's 40 m span.
+        let mut closest = f64::MAX;
+        for step in 0..600 {
+            let t = f64::from(step) * 0.5;
+            let places: Vec<(f64, f64, f64)> = entities
+                .iter()
+                .map(|entity| {
+                    let Message::Pose(pose) = flight.pose(&entity.id, t).unwrap() else {
+                        panic!()
+                    };
+                    let Ok(Place::Earth { lat, lon, alt }) = pose.place() else {
+                        panic!()
+                    };
+                    (lat, lon, alt)
+                })
+                .collect();
+            for (i, a) in places.iter().enumerate() {
+                for b in &places[i + 1..] {
+                    let across = geo::distance(a.0, a.1, b.0, b.1);
+                    closest = closest.min(across.hypot(a.2 - b.2));
+                }
+            }
+        }
+        assert!(closest > 60.0, "{closest}");
+    }
 
     #[test]
     fn the_example_flight_circles_its_centre_banked_into_the_turn() {

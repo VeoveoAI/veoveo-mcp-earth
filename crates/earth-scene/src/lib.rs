@@ -44,6 +44,8 @@ pub enum SceneError {
     Label,
     #[error("an entity is not its own parent")]
     OwnParent,
+    #[error("a tint is a colour, `#rrggbb`")]
+    Tint,
     #[error(
         "a pose is `lat`, `lon` and `alt` for an entity at the Earth's level, or `x`, `y` and `z` for a child, not both"
     )]
@@ -276,6 +278,48 @@ impl Message {
     }
 }
 
+/// A colour that multiplies an entity's model and colours its marker: `#rrggbb`, sRGB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Tint([u8; 3]);
+
+impl Tint {
+    pub fn parse(value: &str) -> Result<Self, SceneError> {
+        let hex = value.strip_prefix('#').ok_or(SceneError::Tint)?;
+        if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(SceneError::Tint);
+        }
+        let byte =
+            |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).map_err(|_| SceneError::Tint);
+        Ok(Self([byte(0)?, byte(2)?, byte(4)?]))
+    }
+
+    /// Red, green and blue, 0 to 255, sRGB.
+    pub fn rgb(self) -> [u8; 3] {
+        self.0
+    }
+}
+
+impl TryFrom<String> for Tint {
+    type Error = SceneError;
+    fn try_from(value: String) -> Result<Self, SceneError> {
+        Self::parse(&value)
+    }
+}
+
+impl From<Tint> for String {
+    fn from(tint: Tint) -> String {
+        tint.to_string()
+    }
+}
+
+impl fmt::Display for Tint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let [r, g, b] = self.0;
+        write!(f, "#{r:02x}{g:02x}{b:02x}")
+    }
+}
+
 /// An entity's description.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -288,6 +332,8 @@ pub struct Entity {
     pub parent: Option<EntityId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<Tint>,
     /// Passed to scripts; Earth never reads it.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub props: Map<String, Value>,
@@ -480,6 +526,10 @@ mod tests {
             r#"{"type":"entity","id":"a","speed":3}"#,
             r#"{"type":"entity","id":"a","parent":"a"}"#,
             r#"{"type":"entity","id":"a","label":""}"#,
+            r##"{"type":"entity","id":"a","tint":"red"}"##,
+            r##"{"type":"entity","id":"a","tint":"#12345"}"##,
+            r##"{"type":"entity","id":"a","tint":"#12345g"}"##,
+            r##"{"type":"entity","id":"a","tint":"#ff00001"}"##,
             r#"{"type":"entity","id":"a","model":{"repository":"r","branch":"main","path":"m.usd"}}"#,
             r#"{"type":"entity","id":"a","model":{"repository":"r","branch":"main","path":"../m.glb"}}"#,
             r#"{"type":"entity","id":"a","model":{"repository":"r/s","branch":"main","path":"m.glb"}}"#,
@@ -501,6 +551,19 @@ mod tests {
         assert_eq!(Message::parse(&long), Err(SceneError::TooLong));
         assert!(SceneName::parse("flight-1").is_ok());
         assert!(SceneName::parse("Flight").is_err());
+    }
+
+    #[test]
+    fn a_tint_reads_back_as_written_in_lowercase() {
+        let text = r##"{"type":"entity","id":"red-1","tint":"#E03A3A"}"##;
+        let Message::Entity(entity) = Message::parse(text).unwrap() else {
+            panic!("an entity");
+        };
+        assert_eq!(entity.tint.map(Tint::rgb), Some([0xe0, 0x3a, 0x3a]));
+        assert_eq!(
+            Message::Entity(entity).text(),
+            r##"{"type":"entity","id":"red-1","tint":"#e03a3a"}"##
+        );
     }
 
     #[test]
