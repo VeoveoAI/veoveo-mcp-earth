@@ -319,7 +319,8 @@ each frame they are placed in order, and a label whose box would overlap one alr
 showing its dot alone. The order is the selected entity and the one under the pointer, whose labels always show, then
 labels shown the frame before, then the entities nearest the camera, so a label stays put while others pass it. A label
 left out returns once its box clears the others by 4 pixels, so it does not blink at the edge. A label's box is its drawn
-size, which the page measures when the label's text is first set or changes.
+size, which the page measures when the label's text is first set or changes. An entity with its label draws above the
+dots shown alone, and the selected entity above all, so no dot covers a label.
 
 ### Cameras
 
