@@ -1,5 +1,6 @@
-//! A view of the Earth: the point the camera looks at and from where, the markers it
-//! shows, the request that asks for one, and the link that opens the globe there.
+//! A view of the Earth: the point the camera looks at and from where, the request that asks
+//! for one, and the link that opens the globe there, showing a scene when the view names
+//! one.
 use std::fmt;
 
 use schemars::JsonSchema;
@@ -17,13 +18,9 @@ pub const DEFAULT_PITCH_DEG: f64 = -45.0;
 /// The lowest and highest point a view looks at, in metres above the ellipsoid.
 pub const MIN_ALT_M: f64 = -1_000.0;
 pub const MAX_ALT_M: f64 = 100_000.0;
-/// The most markers a view carries.
-pub const MAX_MARKERS: usize = 20;
-/// The longest marker label, in characters.
-pub const MAX_LABEL_CHARS: usize = 80;
 
 /// The arguments of `open_view`: the point the camera looks at and, optionally, the
-/// point's altitude, the camera's distance, heading and pitch, and markers to show.
+/// point's altitude, the camera's distance, heading and pitch, and the scene to show.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[veoveo_hub_sdk::tool(provider = super::EarthProvider, output = ViewLink, name = "open_view")]
@@ -53,10 +50,11 @@ pub struct OpenViewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = -90.0, max = 0.0))]
     pub pitch: Option<f64>,
-    /// Up to 20 places to mark, each with a label.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(length(max = 20))]
-    pub markers: Vec<Marker>,
+    /// A scene for the globe to show, by its name: 1 to 64 lowercase letters, digits or
+    /// `-`. `open_view` changes nothing in it; `edit_scene` and drivers fill it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 64), regex(pattern = r"^[a-z0-9-]{1,64}$"))]
+    pub scene: Option<String>,
 }
 
 impl OpenViewRequest {
@@ -72,13 +70,22 @@ impl OpenViewRequest {
         )
     }
 
-    /// The markers, each checked.
-    pub fn markers(&self) -> Result<Vec<Marker>, ViewError> {
-        if self.markers.len() > MAX_MARKERS {
-            return Err(ViewError::Markers);
+    /// The scene the view shows, checked.
+    pub fn scene(&self) -> Result<Option<String>, ViewError> {
+        match &self.scene {
+            None => Ok(None),
+            Some(scene) if scene_name(scene) => Ok(Some(scene.clone())),
+            Some(_) => Err(ViewError::Scene),
         }
-        self.markers.iter().map(Marker::checked).collect()
     }
+}
+
+/// Whether `name` is a scene's name: 1 to 64 lowercase letters, digits or `-`.
+pub fn scene_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 /// A camera looking at a point of the Earth. Construct it with [`View::new`], which
@@ -101,39 +108,6 @@ pub struct View {
     pub pitch: f64,
 }
 
-/// A place a view marks: a point on the surface and its label.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Marker {
-    /// Latitude in degrees, from -90 to 90.
-    #[schemars(range(min = -90.0, max = 90.0))]
-    pub lat: f64,
-    /// Longitude in degrees, from -180 to 180.
-    #[schemars(range(min = -180.0, max = 180.0))]
-    pub lon: f64,
-    /// 1 to 80 characters of text, shown beside the point.
-    #[schemars(length(min = 1, max = 80))]
-    pub label: String,
-}
-
-impl Marker {
-    fn checked(&self) -> Result<Self, ViewError> {
-        if !within(self.lat, -90.0, 90.0) || !within(self.lon, -180.0, 180.0) {
-            return Err(ViewError::MarkerPlace);
-        }
-        let label = self.label.trim();
-        let chars = label.chars().count();
-        if chars == 0 || chars > MAX_LABEL_CHARS || label.chars().any(char::is_control) {
-            return Err(ViewError::MarkerLabel);
-        }
-        Ok(Self {
-            lat: self.lat,
-            lon: self.lon,
-            label: label.to_owned(),
-        })
-    }
-}
-
 /// A view field outside its range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ViewError {
@@ -149,12 +123,8 @@ pub enum ViewError {
     Heading,
     #[error("pitch must be a number of degrees from -90 to 0")]
     Pitch,
-    #[error("a view carries at most 20 markers")]
-    Markers,
-    #[error("a marker's lat must be from -90 to 90 and its lon from -180 to 180")]
-    MarkerPlace,
-    #[error("a marker's label must be 1 to 80 characters of text")]
-    MarkerLabel,
+    #[error("a scene's name is 1 to 64 lowercase letters, digits or `-`")]
+    Scene,
 }
 
 fn within(value: f64, low: f64, high: f64) -> bool {
@@ -198,17 +168,16 @@ impl View {
         })
     }
 
-    /// The globe's query for the view and its markers,
-    /// `lat=…&lon=…[&alt=…]&range=…&heading=…&pitch=…[&marker=lat,lon,label…]`: degrees to
-    /// a micro-degree (about 0.1 m), metres to a decimetre, labels form-encoded.
-    pub fn query(&self, markers: &[Marker]) -> String {
+    /// The globe's query for the view and the scene it shows,
+    /// `lat=…&lon=…[&alt=…]&range=…&heading=…&pitch=…[&scene=…]`: degrees to a
+    /// micro-degree (about 0.1 m), metres to a decimetre.
+    pub fn query(&self, scene: Option<&str>) -> String {
         let mut query = self.to_string();
-        for marker in markers {
-            let value = format!("{:.6},{:.6},{}", marker.lat, marker.lon, marker.label);
+        if let Some(scene) = scene {
             query.push('&');
             query.push_str(
                 &form_urlencoded::Serializer::new(String::new())
-                    .append_pair("marker", &value)
+                    .append_pair("scene", scene)
                     .finish(),
             );
         }
@@ -230,15 +199,15 @@ impl fmt::Display for View {
     }
 }
 
-/// What `open_view` returns: the view, its markers, the URL that opens the globe there on
-/// the server's app origin, and the App that opens it for a person.
+/// What `open_view` returns: the view, the scene it shows, the URL that opens the globe
+/// there on the server's app origin, and the App that opens it for a person.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[derive(veoveo_hub_sdk::SingleOutput)]
 pub struct ViewLink {
     pub view: View,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub markers: Vec<Marker>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
     /// `https://earth.{apps domain}/?lat=…`, which a signed-in person opens.
     pub url: String,
     /// `ui://earth/globe`, the App that opens `url` from a host.
@@ -305,12 +274,12 @@ mod tests {
         assert_eq!(view.pitch, DEFAULT_PITCH_DEG);
         assert_eq!(view.alt, None);
         assert_eq!(
-            view.query(&[]),
+            view.query(None),
             "lat=59.329300&lon=18.068600&range=1500.0&heading=0.0&pitch=-45.0"
         );
         let with_alt = View::new(48.8584, 2.2945, Some(35.0), 600.0, 300.0, -25.0).unwrap();
         assert_eq!(
-            with_alt.query(&[]),
+            with_alt.query(None),
             "lat=48.858400&lon=2.294500&alt=35.0&range=600.0&heading=300.0&pitch=-25.0"
         );
         for refused in [
@@ -322,63 +291,29 @@ mod tests {
     }
 
     #[test]
-    fn markers_are_checked_and_written_one_per_parameter() {
+    fn a_view_names_its_scene_in_the_globe_query() {
         let request: OpenViewRequest = serde_json::from_value(serde_json::json!({
-            "lat": 48.8584, "lon": 2.2945,
-            "markers": [
-                {"lat": 48.8584, "lon": 2.2945, "label": " Eiffel Tower "},
-                {"lat": 48.8606, "lon": 2.3376, "label": "Louvre, Paris & co"}
-            ]
+            "lat": 59.3293, "lon": 18.0686, "scene": "swarm-1"
         }))
         .unwrap();
-        let markers = request.markers().unwrap();
-        assert_eq!(markers[0].label, "Eiffel Tower", "trimmed");
+        let scene = request.scene().unwrap();
         assert_eq!(
-            request.view().unwrap().query(&markers),
-            "lat=48.858400&lon=2.294500&range=1500.0&heading=0.0&pitch=-45.0\
-             &marker=48.858400%2C2.294500%2CEiffel+Tower\
-             &marker=48.860600%2C2.337600%2CLouvre%2C+Paris+%26+co"
+            request.view().unwrap().query(scene.as_deref()),
+            "lat=59.329300&lon=18.068600&range=1500.0&heading=0.0&pitch=-45.0&scene=swarm-1"
         );
-        let marker = |lat: f64, lon: f64, label: &str| Marker {
-            lat,
-            lon,
-            label: label.to_owned(),
-        };
-        let with = |markers: Vec<Marker>| OpenViewRequest {
-            lat: 0.0,
-            lon: 0.0,
-            alt: None,
-            range: None,
-            heading: None,
-            pitch: None,
-            markers,
-        };
-        assert_eq!(
-            with(vec![marker(91.0, 0.0, "x")]).markers(),
-            Err(ViewError::MarkerPlace)
-        );
-        assert_eq!(
-            with(vec![marker(0.0, 0.0, "  ")]).markers(),
-            Err(ViewError::MarkerLabel)
-        );
-        assert_eq!(
-            with(vec![marker(0.0, 0.0, &"x".repeat(81))]).markers(),
-            Err(ViewError::MarkerLabel)
-        );
-        assert_eq!(
-            with(vec![marker(0.0, 0.0, "a\nb")]).markers(),
-            Err(ViewError::MarkerLabel)
-        );
-        assert_eq!(
-            with(vec![marker(0.0, 0.0, "x"); 21]).markers(),
-            Err(ViewError::Markers)
-        );
-        assert_eq!(
-            with(vec![marker(0.0, 0.0, "x"); 20])
-                .markers()
-                .unwrap()
-                .len(),
-            20
+        for refused in ["Swarm", "", "a b", "a/b", &"x".repeat(65)] {
+            let request: OpenViewRequest = serde_json::from_value(serde_json::json!({
+                "lat": 0, "lon": 0, "scene": refused
+            }))
+            .unwrap();
+            assert_eq!(request.scene(), Err(ViewError::Scene), "{refused}");
+        }
+        assert!(
+            serde_json::from_value::<OpenViewRequest>(serde_json::json!({
+                "lat": 0, "lon": 0, "markers": []
+            }))
+            .is_err(),
+            "a view carries no markers"
         );
     }
 }

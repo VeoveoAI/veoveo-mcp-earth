@@ -2,18 +2,29 @@
 //! checked against its bounds, as the design's
 //! [Scenes](../../veoveo-mcp-earth/DESIGN.md#scenes) describes. Earth knows only entities:
 //! what one is belongs to the driver that feeds it and to the scripts that read its
-//! `props`. [`geo`] holds the measures along the Earth that drivers' and cameras' scripts use.
+//! `props`. [`shape`] holds the lines, areas and volumes an entity may be, [`geo`] the measures
+//! along the Earth, and [`script`], behind the `script` feature, Earth's Rhai: the one library
+//! flights, cameras and scene edits share.
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub mod geo;
+#[cfg(feature = "script")]
+pub mod script;
+pub mod shape;
+
+pub use shape::{AltitudeMode, Geometry, Position, Shape};
 
 /// The most entities one scene holds.
 pub const MAX_ENTITIES: usize = 256;
-/// The longest message, in bytes.
+/// The longest message, in bytes, but for an `entity` with a shape.
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+/// The longest `entity` message with a shape, in bytes.
+pub const MAX_SHAPE_MESSAGE_BYTES: usize = 1024 * 1024;
+/// The most bytes of entity descriptions one scene holds.
+pub const MAX_SCENE_BYTES: usize = 16 * 1024 * 1024;
 /// The most poses of one entity a second that a scene keeps; it drops the ones between.
 pub const MAX_POSES_PER_SECOND: u32 = 60;
 /// The longest label, in characters.
@@ -28,7 +39,7 @@ pub const MAX_ALT_M: f64 = 100_000_000.0;
 /// Why a message is refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SceneError {
-    #[error("a message is at most 64 KiB")]
+    #[error("a message is at most 64 KiB, and an `entity` with a shape at most 1 MiB")]
     TooLong,
     #[error("the message is not one this channel carries: {0}")]
     Unreadable(String),
@@ -52,6 +63,10 @@ pub enum SceneError {
     Place,
     #[error("a pose's `{0}` is out of its bounds")]
     Bounds(&'static str),
+    #[error("{0}")]
+    Shape(String),
+    #[error("an entity with a shape has no model and no parent, and its positions place it")]
+    ShapeAlone,
 }
 
 /// Text that is 1 to 64 characters of `allowed`.
@@ -220,7 +235,7 @@ pub enum Message {
 impl Message {
     /// A message from its JSON text, checked against its bounds.
     pub fn parse(text: &str) -> Result<Self, SceneError> {
-        if text.len() > MAX_MESSAGE_BYTES {
+        if text.len() > MAX_SHAPE_MESSAGE_BYTES {
             return Err(SceneError::TooLong);
         }
         let unreadable = |error: serde_json::Error| SceneError::Unreadable(error.to_string());
@@ -251,6 +266,10 @@ impl Message {
                 )));
             }
         };
+        let shaped = matches!(&message, Self::Entity(entity) if entity.shape.is_some());
+        if text.len() > MAX_MESSAGE_BYTES && !shaped {
+            return Err(SceneError::TooLong);
+        }
         message.check()?;
         Ok(message)
     }
@@ -278,7 +297,8 @@ impl Message {
     }
 }
 
-/// A colour that multiplies an entity's model and colours its marker: `#rrggbb`, sRGB.
+/// A colour that multiplies an entity's model, colours its dot and is its shape's colour:
+/// `#rrggbb`, sRGB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Tint([u8; 3]);
@@ -327,6 +347,9 @@ pub struct Entity {
     pub id: EntityId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelRef>,
+    /// A line, an area or a volume, which its positions place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<Shape>,
     /// Another entity, or the Earth when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<EntityId>,
@@ -340,9 +363,31 @@ pub struct Entity {
 }
 
 impl Entity {
+    /// An entity of `id` with nothing else.
+    pub fn new(id: EntityId) -> Self {
+        Self {
+            id,
+            model: None,
+            shape: None,
+            parent: None,
+            label: None,
+            tint: None,
+            props: Map::new(),
+        }
+    }
+
+    /// Its description, checked against its bounds.
+    pub fn checked(self) -> Result<Self, SceneError> {
+        self.check()?;
+        Ok(self)
+    }
+
     fn check(&self) -> Result<(), SceneError> {
         if let Some(model) = &self.model {
             model.check()?;
+        }
+        if self.shape.is_some() && (self.model.is_some() || self.parent.is_some()) {
+            return Err(SceneError::ShapeAlone);
         }
         if self.parent.as_ref() == Some(&self.id) {
             return Err(SceneError::OwnParent);
@@ -551,6 +596,97 @@ mod tests {
         assert_eq!(Message::parse(&long), Err(SceneError::TooLong));
         assert!(SceneName::parse("flight-1").is_ok());
         assert!(SceneName::parse("Flight").is_err());
+    }
+
+    #[test]
+    fn every_shape_reads_back_as_it_was_sent() {
+        for shape in [
+            r#"{"type":"LineString","coordinates":[[18.05,59.32,600.0],[18.09,59.33,650.0]]}"#,
+            r#"{"type":"MultiLineString","coordinates":[[[18.0,59.3],[18.1,59.3]],[[18.0,59.4],[18.1,59.4]]],"altitudeMode":"clampToGround"}"#,
+            r#"{"type":"Polygon","coordinates":[[[18.0,59.3,500.0],[18.1,59.3,500.0],[18.1,59.35,500.0],[18.0,59.3,500.0]]]}"#,
+            r#"{"type":"MultiPolygon","coordinates":[[[[18.0,59.3],[18.1,59.3],[18.1,59.35],[18.0,59.3]]]],"floor":-100.0,"ceiling":1200.0}"#,
+            r#"{"type":"Circle","center":[17.9186,59.6519],"radius":9000.0,"altitudeMode":"clampToGround"}"#,
+        ] {
+            let text = format!(r#"{{"type":"entity","id":"s","shape":{shape}}}"#);
+            let message = Message::parse(&text).expect(&text);
+            assert_eq!(Message::parse(&message.text()).unwrap(), message, "{shape}");
+        }
+    }
+
+    #[test]
+    fn natural_earth_s_stockholm_county_draws_on_the_ground_as_it_is() {
+        let county: Value =
+            serde_json::from_str(include_str!("../tests/data/stockholm-county.geojson")).unwrap();
+        let mut geometry = county["features"][0]["geometry"].clone();
+        geometry["altitudeMode"] = Value::from("clampToGround");
+        let text = serde_json::json!({"type": "entity", "id": "SE-AB", "label": "Stockholm County", "shape": geometry})
+            .to_string();
+        assert!(text.len() > MAX_MESSAGE_BYTES / 4);
+        let Message::Entity(entity) = Message::parse(&text).unwrap() else {
+            panic!("an entity");
+        };
+        let shape = entity.shape.unwrap();
+        assert_eq!(shape.geometry.positions().len(), 902);
+        // Without a height, it is not an absolute shape, and is a volume.
+        geometry.as_object_mut().unwrap().remove("altitudeMode");
+        assert!(Shape::read(&geometry).is_err());
+        geometry["floor"] = Value::from(-100.0);
+        geometry["ceiling"] = Value::from(500.0);
+        assert!(Shape::read(&geometry).is_ok());
+    }
+
+    #[test]
+    fn a_shape_outside_its_bounds_is_refused() {
+        let ring = r#"[[18.0,59.3,1.0],[18.1,59.3,1.0],[18.1,59.35,1.0],[18.0,59.3,1.0]]"#;
+        for shape in [
+            r#"{"type":"LineString","coordinates":[[18.0,59.3,1.0]]}"#.to_owned(),
+            r#"{"type":"Polygon","coordinates":[[[18.0,59.3,1.0],[18.1,59.3,1.0],[18.1,59.35,1.0]]]}"#.to_owned(),
+            r#"{"type":"Polygon","coordinates":[[[18.0,59.3,1.0],[18.1,59.3,1.0],[18.0,59.3,1.0]]]}"#.to_owned(),
+            r#"{"type":"Polygon","coordinates":[]}"#.to_owned(),
+            r#"{"type":"LineString","coordinates":[[18.0,59.3],[18.1,59.3]]}"#.to_owned(),
+            r#"{"type":"LineString","coordinates":[[181.0,59.3,1.0],[18.1,59.3,1.0]]}"#.to_owned(),
+            r#"{"type":"LineString","coordinates":[[18.0,59.3,1.0,2.0],[18.1,59.3,1.0]]}"#.to_owned(),
+            format!(r#"{{"type":"Polygon","coordinates":[{ring}],"floor":10.0}}"#),
+            format!(r#"{{"type":"Polygon","coordinates":[{ring}],"floor":10.0,"ceiling":5.0}}"#),
+            format!(r#"{{"type":"Polygon","coordinates":[{ring}],"floor":0.0,"ceiling":5.0,"altitudeMode":"clampToGround"}}"#),
+            r#"{"type":"LineString","coordinates":[[18.0,59.3,1.0],[18.1,59.3,1.0]],"floor":0.0,"ceiling":5.0}"#.to_owned(),
+            format!(r#"{{"type":"Polygon","coordinates":[{ring}],"altitudeMode":"relativeToGround"}}"#),
+            format!(r#"{{"type":"Polygon","coordinates":[{ring}],"fill":"red"}}"#),
+            r#"{"type":"Circle","center":[18.0,59.3,1.0],"radius":0.5}"#.to_owned(),
+            r#"{"type":"Point","coordinates":[18.0,59.3,1.0]}"#.to_owned(),
+            r#"{"type":"LineString","coordinates":[[0.0,0.0,1.0],[120.0,0.0,1.0],[-120.0,0.0,1.0]]}"#.to_owned(),
+        ] {
+            let text = format!(r#"{{"type":"entity","id":"s","shape":{shape}}}"#);
+            assert!(Message::parse(&text).is_err(), "{shape}");
+        }
+        let line = r#"{"type":"LineString","coordinates":[[18.0,59.3,1.0],[18.1,59.3,1.0]]}"#;
+        for text in [
+            format!(r#"{{"type":"entity","id":"s","shape":{line},"parent":"p"}}"#),
+            format!(
+                r#"{{"type":"entity","id":"s","shape":{line},"model":{{"repository":"r","branch":"main","path":"m.glb"}}}}"#
+            ),
+        ] {
+            assert_eq!(Message::parse(&text), Err(SceneError::ShapeAlone), "{text}");
+        }
+    }
+
+    #[test]
+    fn only_an_entity_with_a_shape_may_be_longer_than_64_kib() {
+        let points: Vec<String> = (0..4_000)
+            .map(|k| format!("[{:.6},{:.6},100.0]", 18.0 + k as f64 * 1e-4, 59.3))
+            .collect();
+        let shape = format!(
+            r#"{{"type":"LineString","coordinates":[{}]}}"#,
+            points.join(",")
+        );
+        let text = format!(r#"{{"type":"entity","id":"long","shape":{shape}}}"#);
+        assert!(text.len() > MAX_MESSAGE_BYTES);
+        assert!(Message::parse(&text).is_ok());
+        let props = format!(
+            r#"{{"type":"entity","id":"long","props":{{"x":"{}"}}}}"#,
+            "x".repeat(MAX_MESSAGE_BYTES)
+        );
+        assert_eq!(Message::parse(&props), Err(SceneError::TooLong));
     }
 
     #[test]

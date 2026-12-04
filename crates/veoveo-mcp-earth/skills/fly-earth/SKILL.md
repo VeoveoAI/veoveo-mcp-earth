@@ -27,10 +27,11 @@ to see:
 | `heading` | Degrees clockwise from north the camera faces | 0 | Face the side of a building you want to show: 180 looks at it from the north |
 | `pitch` | Degrees below the horizon the camera looks | -45 | -90 looks straight down; -20 to -35 shows skylines |
 | `alt` | The point's metres above the WGS84 ellipsoid | the ground | Only to look at something above the ground, such as the top of a tower |
-| `markers` | Up to 20 places to mark, each `{"lat", "lon", "label"}` with a label of 1–80 characters | none | The places you are talking about, so the person sees which is which |
+| `scene` | A scene for the globe to show, by name: 1–64 lowercase letters, digits or `-` | none | The scene you drew the places, routes or areas in |
 
-To show several places, look at a point between them with a `range` that takes them all in, roughly twice the distance
-across them, and mark each one.
+`open_view` only opens a view; it draws nothing. To show several places, routes or areas, put them in a scene with
+`earth__edit_scene` (the `draw-earth` skill says how), then open a view that names that scene: look at a point between
+them with a `range` that takes them all in, roughly twice the distance across them.
 
 The result's `url` opens the globe there for a signed-in person, and its `app`, `ui://earth/globe`, shows the place with
 a button that opens it. Give the person the link, or show the App where the host shows Apps. The person's address bar

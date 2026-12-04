@@ -48,9 +48,15 @@ fn server(
     let app = app_document()?;
     let mcp_origin = Some(origin.clone());
     let geocoder = google.as_ref().map(|(_, geocoder)| geocoder.clone());
+    // Locally there is no Hub to read models and files through: scenes work, models answer
+    // 503 and an edit's `lore()` fails.
+    let scenes = veoveo_mcp_earth::scenes::Scenes::default();
+    let lore = veoveo_mcp_earth::lore::LoreFiles::new(url::Url::parse("http://localhost/")?, None)?;
+    let (edits, edits_lore) = (scenes.clone(), lore.clone());
     let mut builder = testing::for_domain::<EarthMcp>()
         .handler(move || {
-            let domain = EarthMcp::new(app.clone(), mcp_origin.clone());
+            let domain = EarthMcp::new(app.clone(), mcp_origin.clone())
+                .with_scenes(edits.clone(), edits_lore.clone());
             Hosted::new(match &geocoder {
                 Some(geocoder) => domain.with_geocoder(geocoder.clone()),
                 None => domain,
@@ -60,13 +66,12 @@ fn server(
     if let Some((forwarder, geocoder)) = google {
         let directory =
             std::env::var("VEOVEO_GLOBE_DIRECTORY").unwrap_or_else(|_| "target/globe".to_owned());
-        // Locally there is no Hub to read models through; scenes work, models answer 503.
         builder = builder.authenticated_routes(globe::router(
             std::path::Path::new(&directory),
             forwarder,
             geocoder,
-            veoveo_mcp_earth::scenes::Scenes::default(),
-            veoveo_mcp_earth::lore::LoreFiles::new(url::Url::parse("http://localhost/")?, None)?,
+            scenes,
+            lore,
         ));
     }
     Ok(builder.build())

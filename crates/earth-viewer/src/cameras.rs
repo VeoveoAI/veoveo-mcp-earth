@@ -254,55 +254,8 @@ fn engine(table: &Table) -> Engine {
             Ok(map.into())
         },
     );
-    engine.register_fn(
-        "destination",
-        |lat: Dynamic,
-         lon: Dynamic,
-         bearing: Dynamic,
-         metres: Dynamic|
-         -> Result<Map, Box<EvalAltResult>> {
-            let (lat, lon) = earth_scene::geo::destination(
-                number(&lat)?,
-                number(&lon)?,
-                number(&bearing)?,
-                number(&metres)?,
-            );
-            let mut map = Map::new();
-            map.insert("lat".into(), lat.into());
-            map.insert("lon".into(), lon.into());
-            Ok(map)
-        },
-    );
-    engine.register_fn(
-        "bearing",
-        |lat: Dynamic,
-         lon: Dynamic,
-         to_lat: Dynamic,
-         to_lon: Dynamic|
-         -> Result<f64, Box<EvalAltResult>> {
-            Ok(earth_scene::geo::bearing(
-                number(&lat)?,
-                number(&lon)?,
-                number(&to_lat)?,
-                number(&to_lon)?,
-            ))
-        },
-    );
-    engine.register_fn(
-        "distance",
-        |lat: Dynamic,
-         lon: Dynamic,
-         to_lat: Dynamic,
-         to_lon: Dynamic|
-         -> Result<f64, Box<EvalAltResult>> {
-            Ok(earth_scene::geo::distance(
-                number(&lat)?,
-                number(&lon)?,
-                number(&to_lat)?,
-                number(&to_lon)?,
-            ))
-        },
-    );
+    // Earth's measures and shapes, as flights and edits have them.
+    earth_scene::script::register(&mut engine);
     engine.register_fn(
         "ease_angle",
         |from: Dynamic,

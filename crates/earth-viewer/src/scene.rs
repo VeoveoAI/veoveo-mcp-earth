@@ -1,7 +1,9 @@
 //! The scene the page's query names: entities a driver feeds through the app origin's
 //! WebSocket (`/scenes/{name}`, which the page opens and queues in `window.earthScene`),
-//! drawn where their poses put them. Earth knows only entities: a model, a pose relative
-//! to the Earth or to another entity, a label and props it passes to scripts unread.
+//! drawn where their poses put them. Earth knows only entities: a model or a shape, a pose
+//! relative to the Earth or to another entity, a label and props it passes to scripts
+//! unread. A shape is drawn by `shapes` and has no pose: its point is its first position, on
+//! the surface the globe finds beneath it when it is on the ground.
 //!
 //! Each entity is shown behind the newest pose it holds, between the two around that
 //! moment, on the page's real clock, by as much as its poses lately arrive late (see
@@ -9,15 +11,18 @@
 //! camera's script runs, and its model placed against the floating origin after the
 //! camera is, so a camera that rides an entity and the entity's model agree. A model's glTF
 //! cameras are its mounts; the globe keeps their place and field of view and removes the
-//! cameras. A tinted entity's meshes take their own copies of their materials, the base
-//! colour multiplied by the tint. The light the scene adds reaches only models: Google's tiles are unlit.
-use std::collections::{BTreeMap, VecDeque};
+//! cameras. A model's meshes take copies of their materials that stay out of the depth
+//! prepass, the base colour multiplied by the tint when the entity has one. The light the
+//! scene adds reaches only models: Google's tiles are unlit.
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use bevy::{
     gltf::GltfAssetLabel,
     light::{DirectionalLight, GlobalAmbientLight},
     math::{DMat4, DQuat, DVec3},
+    pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
+    render::render_resource::AsBindGroup,
     world_serialization::WorldAssetRoot,
 };
 use bevy_3d_tiles::Tiles3dCamera;
@@ -28,6 +33,8 @@ use crate::{
     attitude,
     cameras::{Mount, Seen},
     geo,
+    shape_mesh::ShapePoint,
+    shapes::ShapeAssets,
     timing::Timing,
 };
 
@@ -56,6 +63,26 @@ struct Sample {
     rot: DQuat,
 }
 
+/// A shape's drawing: its root, and its point, whose height on the ground the globe finds.
+pub struct Drawn {
+    pub root: Entity,
+    pub point: ShapePoint,
+    /// The surface's height found under a ground shape's point, metres above the ellipsoid.
+    pub surface: Option<f64>,
+}
+
+impl Drawn {
+    /// Its point's pose: ECEF, facing north and level.
+    fn pose(&self) -> (DVec3, DQuat) {
+        let ShapePoint { lat, lon, alt } = self.point;
+        let alt = alt.or(self.surface).unwrap_or(0.0);
+        (
+            geo::ecef(lat, lon, alt),
+            attitude::body_to_ecef(lat, lon, 0.0, 0.0, 0.0),
+        )
+    }
+}
+
 /// An entity as the page holds it.
 pub struct Tracked {
     pub described: Described,
@@ -66,6 +93,20 @@ pub struct Tracked {
     pub world: Option<(DVec3, DQuat)>,
     pub mounts: BTreeMap<String, Mount>,
     model: Option<Entity>,
+    /// A shape's drawing, for an entity with a shape.
+    pub drawn: Option<Drawn>,
+}
+
+impl Tracked {
+    /// Despawn what draws it.
+    fn despawn(&self, commands: &mut Commands) {
+        if let Some(model) = self.model {
+            commands.entity(model).despawn();
+        }
+        if let Some(drawn) = &self.drawn {
+            commands.entity(drawn.root).despawn();
+        }
+    }
 }
 
 /// The scene: its entities, the selected one, and camera scripts it offered since the
@@ -133,7 +174,9 @@ impl Plugin for ScenePlugin {
         .add_systems(Update, receive.before(resolve_poses))
         // A model's scene is spawned after `Update`: its cameras go and its materials are
         // tinted before anything renders.
-        .add_systems(PostUpdate, (mounts, tints));
+        .init_resource::<ModelMaterials>()
+        .add_plugins(MaterialPlugin::<ModelMaterial>::default())
+        .add_systems(PostUpdate, (mounts, model_materials));
     }
 }
 
@@ -179,15 +222,14 @@ fn receive(
     mut scene: ResMut<Scene>,
     mut commands: Commands,
     assets: Res<AssetServer>,
+    mut shapes: ShapeAssets,
     time: Res<Time<Real>>,
 ) {
     let now = time.elapsed_secs_f64();
     for text in take_messages() {
         if text == "reset" {
             for tracked in std::mem::take(&mut scene.entities).into_values() {
-                if let Some(model) = tracked.model {
-                    commands.entity(model).despawn();
-                }
+                tracked.despawn(&mut commands);
             }
             scene.selected = None;
             continue;
@@ -200,7 +242,9 @@ fn receive(
             }
         };
         match message {
-            Message::Entity(described) => describe(&mut scene, &mut commands, &assets, described),
+            Message::Entity(described) => {
+                describe(&mut scene, &mut commands, &assets, &mut shapes, described);
+            }
             Message::Pose(pose) => {
                 let Some(tracked) = scene.entities.get_mut(&pose.id) else {
                     continue;
@@ -253,10 +297,8 @@ fn receive(
                     index += 1;
                 }
                 for id in gone {
-                    if let Some(tracked) = scene.entities.remove(&id)
-                        && let Some(model) = tracked.model
-                    {
-                        commands.entity(model).despawn();
+                    if let Some(tracked) = scene.entities.remove(&id) {
+                        tracked.despawn(&mut commands);
                     }
                     if scene.selected.as_ref() == Some(&id) {
                         scene.selected = None;
@@ -273,11 +315,13 @@ fn receive(
     }
 }
 
-/// An entity's description: a new model is loaded from the app origin's Lore route.
+/// An entity's description: a new model is loaded from the app origin's Lore route, and a
+/// new shape or tint draws its shape again.
 fn describe(
     scene: &mut Scene,
     commands: &mut Commands,
     assets: &AssetServer,
+    shapes: &mut ShapeAssets,
     described: Described,
 ) {
     let id = described.id.clone();
@@ -288,7 +332,30 @@ fn describe(
         world: None,
         mounts: BTreeMap::new(),
         model: None,
+        drawn: None,
     });
+    let redraw = tracked.drawn.is_none()
+        || tracked.described.shape != described.shape
+        || tracked.described.tint != described.tint;
+    if redraw {
+        if let Some(drawn) = tracked.drawn.take() {
+            commands.entity(drawn.root).despawn();
+        }
+        if let Some(shape) = &described.shape {
+            match crate::shapes::spawn(commands, shapes, shape, described.tint) {
+                Ok((root, point)) => {
+                    tracked.drawn = Some(Drawn {
+                        root,
+                        point,
+                        surface: None,
+                    });
+                }
+                Err(error) => web_sys::console::warn_1(
+                    &format!("the shape of `{id}` is not drawn: {error:?}").into(),
+                ),
+            }
+        }
+    }
     // A new tint takes a new instance, whose materials are tinted as they arrive.
     let changed = tracked.model.is_none()
         || tracked.described.model != described.model
@@ -333,46 +400,81 @@ fn owner(
     }
 }
 
-/// A mesh whose material is its entity's tinted copy.
-#[derive(Component)]
-struct Tinted;
+/// A model's material: its own, kept out of the depth prepass, so the shapes painted on the
+/// ground read the tiles' surface alone and never paint a model.
+pub type ModelMaterial = ExtendedMaterial<StandardMaterial, OutOfPrepass>;
 
-/// Each mesh of a tinted entity's model takes its own copy of its material, the base colour
-/// multiplied by the tint in linear light: instances of one file share their materials.
+/// The extension that keeps a material out of the depth prepass, and changes nothing else.
+#[derive(Asset, AsBindGroup, TypePath, Clone, Default)]
+pub struct OutOfPrepass {}
+
+impl MaterialExtension for OutOfPrepass {
+    fn enable_prepass() -> bool {
+        false
+    }
+}
+
+/// The model materials made so far: one per material of a file and tint, so instances of
+/// one file and tint share theirs.
+#[derive(Resource, Default)]
+struct ModelMaterials(HashMap<MadeFrom, Handle<ModelMaterial>>);
+
+/// What a model material is made from: a file's material and an entity's tint.
+type MadeFrom = (AssetId<StandardMaterial>, Option<[u8; 3]>);
+
+/// Each mesh of a model takes its model material: a copy of its own, the base colour
+/// multiplied by its entity's tint in linear light when it has one.
 #[allow(clippy::type_complexity)]
-fn tints(
+fn model_materials(
     added: Query<
         (Entity, &MeshMaterial3d<StandardMaterial>),
-        (Added<MeshMaterial3d<StandardMaterial>>, Without<Tinted>),
+        Added<MeshMaterial3d<StandardMaterial>>,
     >,
-    parents: Query<&ChildOf>,
-    models: Query<&ModelOf>,
+    (parents, models): (Query<&ChildOf>, Query<&ModelOf>),
     scene: Res<Scene>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    standard: Res<Assets<StandardMaterial>>,
+    mut made: ResMut<ModelMaterials>,
+    mut materials: ResMut<Assets<ModelMaterial>>,
     mut commands: Commands,
 ) {
     for (mesh, material) in &added {
-        let Some(tint) = owner(mesh, &parents, &models)
-            .and_then(|id| scene.entities.get(&id))
-            .and_then(|tracked| tracked.described.tint)
-        else {
+        let Some(id) = owner(mesh, &parents, &models) else {
             continue;
         };
-        let Some(mut tinted) = materials.get(&material.0).cloned() else {
-            continue;
+        let tint = scene
+            .entities
+            .get(&id)
+            .and_then(|tracked| tracked.described.tint);
+        let key = (material.0.id(), tint.map(earth_scene::Tint::rgb));
+        let handle = match made.0.get(&key) {
+            Some(handle) => handle.clone(),
+            None => {
+                let Some(mut base) = standard.get(&material.0).cloned() else {
+                    continue;
+                };
+                if let Some(tint) = tint {
+                    let [r, g, b] = tint.rgb();
+                    let by = Color::srgb_u8(r, g, b).to_linear();
+                    let colour = base.base_color.to_linear();
+                    base.base_color = Color::LinearRgba(LinearRgba::new(
+                        colour.red * by.red,
+                        colour.green * by.green,
+                        colour.blue * by.blue,
+                        colour.alpha,
+                    ));
+                }
+                let handle = materials.add(ModelMaterial {
+                    base,
+                    extension: OutOfPrepass {},
+                });
+                made.0.insert(key, handle.clone());
+                handle
+            }
         };
-        let [r, g, b] = tint.rgb();
-        let by = Color::srgb_u8(r, g, b).to_linear();
-        let base = tinted.base_color.to_linear();
-        tinted.base_color = Color::LinearRgba(LinearRgba::new(
-            base.red * by.red,
-            base.green * by.green,
-            base.blue * by.blue,
-            base.alpha,
-        ));
         commands
             .entity(mesh)
-            .insert((MeshMaterial3d(materials.add(tinted)), Tinted));
+            .remove::<MeshMaterial3d<StandardMaterial>>()
+            .insert(MeshMaterial3d(handle));
     }
 }
 
@@ -439,6 +541,9 @@ pub fn resolve_poses(mut scene: ResMut<Scene>, time: Res<Time<Real>>) {
         .entities
         .iter_mut()
         .map(|(id, tracked)| {
+            if let Some(drawn) = &tracked.drawn {
+                return (id.clone(), Some(drawn.pose()));
+            }
             let at = tracked.timing.shown(now);
             (id.clone(), at.and_then(|at| shown(tracked, at)))
         })

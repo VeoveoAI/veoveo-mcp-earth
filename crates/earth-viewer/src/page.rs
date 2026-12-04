@@ -1,6 +1,6 @@
 //! The page around the canvas (`web/index.html`): the state its loading screen follows,
-//! the commands its buttons and search box queue, the compass needle, and the markers
-//! drawn over the globe. Elements are found by id each time; the page owns them.
+//! the commands its buttons and search box queue, the compass needle, the search's mark and
+//! the scene's entities drawn over the globe. Elements are found by id each time; the page owns them.
 use wasm_bindgen::JsCast as _;
 
 fn document() -> Option<web_sys::Document> {

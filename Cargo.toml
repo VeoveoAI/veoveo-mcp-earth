@@ -30,6 +30,8 @@ veoveo-hub-ui = { git = "https://github.com/VeoveoAI/veoveo-hub-ui", rev = "04e6
 # The globe: OGC 3D Tiles in Bevy, from the VeoveoAI fork (VEOVEO_FORK.md there).
 bevy_3d_tiles = { git = "https://github.com/VeoveoAI/bevy_3d_tiles", rev = "e2c5b84767aa5093ca880713ccd94991dfb8b228" }
 bevy = { version = "=0.20.1", default-features = false }
+# Triangles of a shape's area, holes included: the georust port of Mapbox's earcut.
+earcut = "=0.4.12"
 
 anyhow = "=1.0.104"
 axum = { version = "0.8.9", default-features = false }

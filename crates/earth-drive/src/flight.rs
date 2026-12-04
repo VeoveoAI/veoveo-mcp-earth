@@ -1,10 +1,11 @@
-//! A flight script: Rhai that says which entities exist, `entities()`, and where each one
-//! is at a time, `pose(id, t)`. Beside Earth's measures it has `model()`, the model the
-//! driver was given, so one script flies in any installation. The script reads nothing and
-//! writes nothing but what it returns; each call may take a million operations.
+//! A flight script: Rhai that says which entities exist, `entities()`, shapes among them,
+//! and where each one is at a time, `pose(id, t)`. Beside Earth's Rhai, the measures and
+//! shapes every Earth script has, it has `model()`, the model the driver was given, so one
+//! script flies in any installation. The script reads nothing and writes nothing but what
+//! it returns; each call may take a million operations.
 use anyhow::{Context, Result, anyhow};
-use earth_scene::{EntityId, Message, ModelRef, geo};
-use rhai::{AST, Dynamic, Engine, EvalAltResult, Map, Scope};
+use earth_scene::{EntityId, Message, ModelRef};
+use rhai::{AST, Dynamic, Engine, Map, Scope};
 use serde_json::Value;
 
 /// The most operations one call of a script may take.
@@ -17,16 +18,8 @@ pub struct Flight {
     scope: Scope<'static>,
 }
 
-/// A number from a script, which may have written it as an integer.
-fn number(value: &Dynamic) -> Result<f64, Box<EvalAltResult>> {
-    value
-        .as_float()
-        .or_else(|_| value.as_int().map(|value| value as f64))
-        .map_err(|kind| format!("a number, not {kind}").into())
-}
-
-/// The engine with Earth's measures, `destination`, `bearing` and `distance`, and
-/// `model()`, which is `model` as a map, or `()` without one.
+/// The engine with Earth's Rhai and `model()`, which is `model` as a map, or `()` without
+/// one.
 pub fn engine(model: Option<ModelRef>) -> Engine {
     let mut engine = Engine::new();
     engine.set_max_operations(MAX_OPERATIONS);
@@ -45,55 +38,7 @@ pub fn engine(model: Option<ModelRef>) -> Engine {
         None => Dynamic::UNIT,
     };
     engine.register_fn("model", move || model.clone());
-    engine.register_fn(
-        "destination",
-        |lat: Dynamic,
-         lon: Dynamic,
-         bearing: Dynamic,
-         metres: Dynamic|
-         -> Result<Map, Box<EvalAltResult>> {
-            let (lat, lon) = geo::destination(
-                number(&lat)?,
-                number(&lon)?,
-                number(&bearing)?,
-                number(&metres)?,
-            );
-            let mut point = Map::new();
-            point.insert("lat".into(), lat.into());
-            point.insert("lon".into(), lon.into());
-            Ok(point)
-        },
-    );
-    engine.register_fn(
-        "bearing",
-        |lat: Dynamic,
-         lon: Dynamic,
-         to_lat: Dynamic,
-         to_lon: Dynamic|
-         -> Result<f64, Box<EvalAltResult>> {
-            Ok(geo::bearing(
-                number(&lat)?,
-                number(&lon)?,
-                number(&to_lat)?,
-                number(&to_lon)?,
-            ))
-        },
-    );
-    engine.register_fn(
-        "distance",
-        |lat: Dynamic,
-         lon: Dynamic,
-         to_lat: Dynamic,
-         to_lon: Dynamic|
-         -> Result<f64, Box<EvalAltResult>> {
-            Ok(geo::distance(
-                number(&lat)?,
-                number(&lon)?,
-                number(&to_lat)?,
-                number(&to_lon)?,
-            ))
-        },
-    );
+    earth_scene::script::register(&mut engine);
     engine
 }
 
@@ -160,7 +105,7 @@ fn message(kind: &str, value: Dynamic, pose: Option<(&EntityId, f64)>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use earth_scene::Place;
+    use earth_scene::{Place, geo};
 
     const CIRCLE: &str = include_str!("../flights/circle.rhai");
     const SWARM: &str = include_str!("../flights/swarm.rhai");

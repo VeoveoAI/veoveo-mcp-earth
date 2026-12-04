@@ -1,5 +1,5 @@
 //! The MCP surface through the SDK's in-process Hub: discovery, permission refusals,
-//! `open_view`'s link, the App and the skill's manifest. The test user is `user-1` of
+//! `open_view`'s link, the App and the skills' manifest. The test user is `user-1` of
 //! `tenant-a`. The globe and the forwarder on the app origin are the deployed probes'.
 use std::time::Duration;
 
@@ -45,7 +45,7 @@ async fn the_tool_is_listed_with_its_permission() {
         let viewer = hub(&[GlobeView], Some(ORIGIN));
         assert_eq!(
             tool_names(&viewer.rpc("tools/list", json!({})).await),
-            ["find_place", "open_view"]
+            ["edit_scene", "find_place", "open_view"]
         );
 
         let nothing = hub(&[], Some(ORIGIN));
@@ -70,20 +70,29 @@ async fn open_view_links_the_app_origin_at_the_view() {
                 "tools/call",
                 json!({"name": "open_view", "arguments": {
                     "lat": 48.8584, "lon": 2.2945, "range": 600, "heading": 300, "pitch": -25,
-                    "markers": [{"lat": 48.8606, "lon": 2.3376, "label": "Louvre"}],
+                    "scene": "paris-1",
                 }}),
             )
             .await;
         let link = &opened["result"]["structuredContent"];
         assert_eq!(
             link["url"],
-            "https://earth.apps.veoveo.example/?lat=48.858400&lon=2.294500&range=600.0&heading=300.0&pitch=-25.0&marker=48.860600%2C2.337600%2CLouvre",
+            "https://earth.apps.veoveo.example/?lat=48.858400&lon=2.294500&range=600.0&heading=300.0&pitch=-25.0&scene=paris-1",
             "{opened}"
         );
         assert_eq!(link["app"], "ui://earth/globe");
         assert_eq!(link["view"]["range"], 600.0);
         assert!(link["view"].get("alt").is_none(), "{link}");
-        assert_eq!(link["markers"][0]["label"], "Louvre");
+        assert_eq!(link["scene"], "paris-1");
+        let plain = viewer
+            .rpc(
+                "tools/call",
+                json!({"name": "open_view", "arguments": {"lat": 1, "lon": 2}}),
+            )
+            .await;
+        let plain = &plain["result"]["structuredContent"];
+        assert!(plain.get("scene").is_none(), "{plain}");
+        assert!(!plain["url"].as_str().unwrap().contains("scene="), "{plain}");
 
         for arguments in [
             json!({"lat": 91, "lon": 0}),
@@ -91,7 +100,8 @@ async fn open_view_links_the_app_origin_at_the_view() {
             json!({"lat": 0, "lon": 0, "height": 600}),
             json!({"lat": 0, "lon": 0, "pitch": 10}),
             json!({"lat": 0, "lon": 0, "alt": 200000}),
-            json!({"lat": 0, "lon": 0, "markers": [{"lat": 0, "lon": 0, "label": ""}]}),
+            json!({"lat": 0, "lon": 0, "markers": [{"lat": 0, "lon": 0, "label": "x"}]}),
+            json!({"lat": 0, "lon": 0, "scene": "Paris"}),
         ] {
             let refused = viewer
                 .rpc("tools/call", json!({"name": "open_view", "arguments": arguments}))
@@ -172,39 +182,50 @@ async fn the_skills_manifest_names_every_file_with_its_digest() {
         let skills = listed["skills"]
             .as_array()
             .unwrap_or_else(|| panic!("{listed}"));
-        assert_eq!(skills.len(), 1);
-        let skill = &skills[0];
-        assert_eq!(skill["uri"], "skill://earth/fly-earth/SKILL.md");
-        assert_eq!(skill["frontmatter"]["name"], "fly-earth");
-
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/fly-earth");
-        let mut on_disk = Vec::new();
-        files(&root, &root, &mut on_disk);
-        on_disk.sort();
-        let manifest = skill["resources"].as_array().expect("a full manifest");
-        let mut listed: Vec<String> = manifest
-            .iter()
-            .map(|file| {
-                file["uri"]
+        let mut uris: Vec<&str> = skills.iter().filter_map(|s| s["uri"].as_str()).collect();
+        uris.sort_unstable();
+        assert_eq!(
+            uris,
+            [
+                "skill://earth/draw-earth/SKILL.md",
+                "skill://earth/fly-earth/SKILL.md"
+            ]
+        );
+        for skill in skills {
+            let name = skill["frontmatter"]["name"].as_str().unwrap();
+            assert_eq!(skill["uri"], format!("skill://earth/{name}/SKILL.md"));
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("skills")
+                .join(name);
+            let mut on_disk = Vec::new();
+            files(&root, &root, &mut on_disk);
+            on_disk.sort();
+            let manifest = skill["resources"].as_array().expect("a full manifest");
+            let prefix = format!("skill://earth/{name}/");
+            let mut listed: Vec<String> = manifest
+                .iter()
+                .map(|file| {
+                    file["uri"]
+                        .as_str()
+                        .unwrap()
+                        .strip_prefix(&prefix)
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect();
+            listed.sort();
+            assert_eq!(listed, on_disk);
+            for file in manifest {
+                let read = hub.rpc("resources/read", json!({"uri": file["uri"]})).await;
+                let text = read["result"]["contents"][0]["text"]
                     .as_str()
-                    .unwrap()
-                    .strip_prefix("skill://earth/fly-earth/")
-                    .unwrap()
-                    .to_owned()
-            })
-            .collect();
-        listed.sort();
-        assert_eq!(listed, on_disk);
-        for file in manifest {
-            let read = hub.rpc("resources/read", json!({"uri": file["uri"]})).await;
-            let text = read["result"]["contents"][0]["text"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{read}"));
-            assert_eq!(text.len() as u64, file["size"].as_u64().unwrap());
-            assert_eq!(
-                rmcp::model::sha256_digest(text.as_bytes()),
-                file["digest"].as_str().unwrap()
-            );
+                    .unwrap_or_else(|| panic!("{read}"));
+                assert_eq!(text.len() as u64, file["size"].as_u64().unwrap());
+                assert_eq!(
+                    rmcp::model::sha256_digest(text.as_bytes()),
+                    file["digest"].as_str().unwrap()
+                );
+            }
         }
     })
     .await

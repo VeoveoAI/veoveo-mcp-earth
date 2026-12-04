@@ -1,16 +1,18 @@
-//! The scenes: live sets of entities that drivers feed and pages show, each kept in memory
-//! under its tenant and name while a connection holds it open. `GET /scenes/{name}` on the
-//! app origin is its WebSocket of JSON text messages, as `earth-scene` defines them. The
-//! server checks each message, keeps each entity's newest description and pose and the
-//! scene's camera scripts, and passes every message on to the scene's other connections.
-//! A connection that cannot keep up misses poses, never a description or a removal.
+//! The scenes: live sets of entities that drivers feed, edits place and pages show, each
+//! kept in memory under its tenant and name while a connection holds it open or an edit's
+//! entities are in it. `GET /scenes/{name}` on the app origin is its WebSocket of JSON text
+//! messages, as `earth-scene` defines them. The server checks each message and each edit,
+//! keeps each entity's newest description and pose and the scene's camera scripts, and
+//! passes every change on to the scene's connections. A connection that cannot keep up
+//! misses poses, never a description or a removal. An entity belongs to whoever placed it:
+//! a connection, or the person whose edit placed it.
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -24,8 +26,8 @@ use axum::{
     routing::get,
 };
 use earth_scene::{
-    Camera, CameraName, Entity, EntityId, MAX_ENTITIES, MAX_MESSAGE_BYTES, MAX_POSES_PER_SECOND,
-    Message, Place, Pose, Refusal, Remove, SceneName,
+    Camera, CameraName, Entity, EntityId, MAX_ENTITIES, MAX_POSES_PER_SECOND, MAX_SCENE_BYTES,
+    MAX_SHAPE_MESSAGE_BYTES, Message, Place, Pose, Refusal, Remove, SceneName,
 };
 use futures::{SinkExt as _, StreamExt as _};
 use tokio::sync::{Notify, mpsc};
@@ -33,13 +35,49 @@ use veoveo_hub_sdk::HubInternalIdentity;
 use veoveo_types::TenantId;
 
 /// The messages waiting for one connection beyond its newest poses: descriptions,
-/// removals, cameras and refusals. A connection with this many unsent is dropped.
+/// removals, cameras and refusals. A connection with this many unsent, or this many bytes,
+/// is dropped.
 const CONTROL_QUEUE: usize = 1024;
+const CONTROL_QUEUE_BYTES: usize = 32 * 1024 * 1024;
 /// How often the server pings an open connection, well inside a proxy's idle timeout.
 const PING: Duration = Duration::from_secs(30);
 
 type SceneKey = (TenantId, SceneName);
 type ConnectionId = u64;
+
+/// Who placed an entity: a connection, or the person whose edit placed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owner {
+    Connection(ConnectionId),
+    Person(String),
+}
+
+/// One change of an edit.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// Put an entity in, with its pose unless it is a shape.
+    Put {
+        entity: Box<Entity>,
+        pose: Option<Pose>,
+    },
+    Remove(EntityId),
+}
+
+/// An entity as an edit reads it: its description, its newest pose, and whether the person
+/// editing placed it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    pub entity: Entity,
+    pub pose: Option<Pose>,
+    pub mine: bool,
+}
+
+/// Seconds since the Unix epoch: the time of a pose an edit sets.
+pub fn now_s() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |since| since.as_secs_f64())
+}
 
 /// Every open scene of this process.
 #[derive(Clone, Default)]
@@ -60,12 +98,38 @@ struct SceneState {
     cameras: BTreeMap<CameraName, Camera>,
     /// The order the next new entity takes, so a joining page hears parents first.
     order: u64,
+    /// The bytes of every entity's description.
+    bytes: usize,
+}
+
+impl SceneState {
+    /// What an edit tries its changes on: the entities and their order, without the
+    /// connections, so nothing is told.
+    fn trial(&self) -> Self {
+        Self {
+            connections: HashMap::new(),
+            entities: self.entities.clone(),
+            cameras: BTreeMap::new(),
+            order: self.order,
+            bytes: self.bytes,
+        }
+    }
+
+    /// Whether an edit placed anything in it, which keeps it without connections.
+    fn holds_edits(&self) -> bool {
+        self.entities
+            .values()
+            .any(|kept| matches!(kept.owner, Owner::Person(_)))
+    }
 }
 
 /// One entity as the scene keeps it.
+#[derive(Clone)]
 struct Kept {
-    owner: ConnectionId,
+    owner: Owner,
     order: u64,
+    /// The bytes of its description.
+    bytes: usize,
     entity: Entity,
     pose: Option<Pose>,
     /// How many more poses may be kept now, as of `allowance_at`: it refills at
@@ -79,6 +143,8 @@ struct Kept {
 #[derive(Clone)]
 struct Outbox {
     control: mpsc::Sender<String>,
+    /// The bytes waiting in `control`.
+    queued: Arc<AtomicUsize>,
     poses: Arc<Mutex<BTreeMap<EntityId, String>>>,
     wake: Arc<Notify>,
     /// Told when the connection has fallen too far behind, which closes it.
@@ -88,7 +154,15 @@ struct Outbox {
 impl Outbox {
     /// Queue a message in order; false when the connection has fallen too far behind.
     fn send(&self, text: String) -> bool {
-        self.control.try_send(text).is_ok()
+        let bytes = text.len();
+        if self.queued.load(Ordering::Relaxed) + bytes > CONTROL_QUEUE_BYTES {
+            return false;
+        }
+        let sent = self.control.try_send(text).is_ok();
+        if sent {
+            self.queued.fetch_add(bytes, Ordering::Relaxed);
+        }
+        sent
     }
 
     /// Queue an entity's newest pose, replacing one not yet sent.
@@ -122,6 +196,7 @@ impl Scenes {
         let (control, receiver) = mpsc::channel(CONTROL_QUEUE);
         let outbox = Outbox {
             control,
+            queued: Arc::default(),
             poses: Arc::default(),
             wake: Arc::default(),
             dropped: Arc::default(),
@@ -136,7 +211,7 @@ impl Scenes {
     }
 
     /// Leave the scene: the connection's entities leave with it, and a scene no connection
-    /// holds is forgotten.
+    /// holds and no edit placed anything in is forgotten.
     fn leave(&self, key: &SceneKey, scene: &Arc<Scene>, id: ConnectionId) {
         let mut open = lock(&self.open);
         let mut state = lock(&scene.state);
@@ -144,7 +219,7 @@ impl Scenes {
         let owned: Vec<EntityId> = state
             .entities
             .iter()
-            .filter(|(_, kept)| kept.owner == id)
+            .filter(|(_, kept)| kept.owner == Owner::Connection(id))
             .map(|(entity, _)| entity.clone())
             .collect();
         for entity in owned {
@@ -152,11 +227,69 @@ impl Scenes {
                 state.remove(&entity, None);
             }
         }
-        let empty = state.connections.is_empty();
+        let empty = state.connections.is_empty() && !state.holds_edits();
         drop(state);
         if empty && open.get(key).is_some_and(|kept| Arc::ptr_eq(kept, scene)) {
             open.remove(key);
         }
+    }
+
+    /// The entities of the scene under `key` as `person`'s edit reads them, parents first;
+    /// none for a scene no one holds.
+    pub fn entities(&self, tenant: &TenantId, scene: &SceneName, person: &str) -> Vec<Placed> {
+        let Some(scene) = lock(&self.open)
+            .get(&(tenant.clone(), scene.clone()))
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        let state = lock(&scene.state);
+        let mut kept: Vec<&Kept> = state.entities.values().collect();
+        kept.sort_by_key(|kept| kept.order);
+        kept.into_iter()
+            .map(|kept| Placed {
+                entity: kept.entity.clone(),
+                pose: kept.pose.clone(),
+                mine: kept.owner == Owner::Person(person.to_owned()),
+            })
+            .collect()
+    }
+
+    /// Apply `person`'s edit of the scene under `key` together, or none of it: the ids
+    /// removed, children included, or the first change refused and why. A scene the edit
+    /// leaves with no connection and nothing an edit placed is forgotten.
+    pub fn apply(
+        &self,
+        tenant: &TenantId,
+        scene: &SceneName,
+        person: &str,
+        changes: Vec<Change>,
+    ) -> Result<Vec<EntityId>, String> {
+        let key = (tenant.clone(), scene.clone());
+        let mut open = lock(&self.open);
+        let held = open.entry(key.clone()).or_default().clone();
+        let mut state = lock(&held.state);
+        let owner = Owner::Person(person.to_owned());
+        let mut trial = state.trial();
+        let result = changes
+            .iter()
+            .try_for_each(|change| trial.change(&owner, change.clone()).map(|_| ()));
+        let removed = match result {
+            Ok(()) => {
+                let mut removed = Vec::new();
+                for change in changes {
+                    removed.extend(state.change(&owner, change)?);
+                }
+                Ok(removed)
+            }
+            Err(refusal) => Err(refusal),
+        };
+        let empty = state.connections.is_empty() && !state.holds_edits();
+        drop(state);
+        if empty && open.get(&key).is_some_and(|kept| Arc::ptr_eq(kept, &held)) {
+            open.remove(&key);
+        }
+        removed
     }
 
     /// The connection's life: what it sends is checked and passed on, and what the scene
@@ -168,6 +301,7 @@ impl Scenes {
         let poses = outbox.poses.clone();
         let wake = outbox.wake.clone();
         let dropped = outbox.dropped.clone();
+        let queued = outbox.queued.clone();
         let writer = tokio::spawn(async move {
             let mut ping = tokio::time::interval(PING);
             ping.tick().await;
@@ -176,6 +310,7 @@ impl Scenes {
                     biased;
                     text = control.recv() => match text {
                         Some(text) => {
+                            queued.fetch_sub(text.len(), Ordering::Relaxed);
                             if sink.send(Frame::Text(text.into())).await.is_err() {
                                 break;
                             }
@@ -251,11 +386,11 @@ impl SceneState {
         }
     }
 
-    /// Pass `text` to every connection but `from`. One that has fallen too far behind
-    /// loses its place, and its writer ends with its queue.
-    fn broadcast(&mut self, from: ConnectionId, text: &str) {
+    /// Pass `text` to every connection but the one it came from. One that has fallen too
+    /// far behind loses its place, and its writer ends with its queue.
+    fn broadcast(&mut self, from: &Owner, text: &str) {
         self.connections.retain(|id, outbox| {
-            if *id == from || outbox.send(text.to_owned()) {
+            if *from == Owner::Connection(*id) || outbox.send(text.to_owned()) {
                 return true;
             }
             tracing::info!(connection = id, "a scene's connection fell too far behind");
@@ -270,38 +405,55 @@ impl SceneState {
             Ok(message) => message,
             Err(error) => return Some(error.to_string()),
         };
+        let from = Owner::Connection(from);
         match message {
-            Message::Entity(entity) => self.describe(from, entity),
-            Message::Pose(pose) => self.place(from, pose),
-            Message::Remove(Remove { id }) => match self.entities.get(&id) {
-                None => Some(format!("the scene holds no entity `{id}`")),
-                Some(kept) if kept.owner != from => {
-                    Some(format!("`{id}` belongs to another connection"))
-                }
-                Some(_) => {
-                    self.remove(&id, Some(from));
-                    None
-                }
-            },
+            Message::Entity(entity) => self.describe(&from, entity),
+            Message::Pose(pose) => self.place(&from, pose),
+            Message::Remove(Remove { id }) => self.change(&from, Change::Remove(id)).err(),
             Message::Camera(camera) => {
                 let text = Message::Camera(camera.clone()).text();
                 self.cameras.insert(camera.name.clone(), camera);
-                self.broadcast(from, &text);
+                self.broadcast(&from, &text);
                 None
             }
             Message::Error(_) => Some("only the server sends an `error`".to_owned()),
         }
     }
 
-    fn describe(&mut self, from: ConnectionId, entity: Entity) -> Option<String> {
-        match self.entities.get(&entity.id) {
-            Some(kept) if kept.owner != from => {
-                return Some(format!("`{}` belongs to another connection", entity.id));
+    /// One change by `from`: the ids it removed, or why it is refused.
+    fn change(&mut self, from: &Owner, change: Change) -> Result<Vec<EntityId>, String> {
+        match change {
+            Change::Put { entity, pose } => {
+                if let Some(refusal) = self.describe(from, *entity) {
+                    return Err(refusal);
+                }
+                match pose.map(|pose| self.place(from, pose)) {
+                    Some(Some(refusal)) => Err(refusal),
+                    _ => Ok(Vec::new()),
+                }
+            }
+            Change::Remove(id) => match self.entities.get(&id) {
+                None => Err(format!("the scene holds no entity `{id}`")),
+                Some(kept) if kept.owner != *from => Err(belongs(&id, &kept.owner)),
+                Some(_) => Ok(self.remove(&id, Some(from))),
+            },
+        }
+    }
+
+    fn describe(&mut self, from: &Owner, entity: Entity) -> Option<String> {
+        let bytes = Message::Entity(entity.clone()).text().len();
+        let before = match self.entities.get(&entity.id) {
+            Some(kept) if kept.owner != *from => {
+                return Some(belongs(&entity.id, &kept.owner));
             }
             None if self.entities.len() >= MAX_ENTITIES => {
                 return Some(format!("a scene holds at most {MAX_ENTITIES} entities"));
             }
-            _ => {}
+            Some(kept) => kept.bytes,
+            None => 0,
+        };
+        if self.bytes - before + bytes > MAX_SCENE_BYTES {
+            return Some("a scene holds at most 16 MiB of descriptions".to_owned());
         }
         if let Some(parent) = &entity.parent {
             if !self.entities.contains_key(parent) {
@@ -320,21 +472,25 @@ impl SceneState {
             }
         }
         let text = Message::Entity(entity.clone()).text();
+        self.bytes = self.bytes - before + bytes;
         match self.entities.get_mut(&entity.id) {
             Some(kept) => {
-                // A pose stays meaningful only while the entity's parent does.
-                if kept.entity.parent != entity.parent {
+                // A pose stays meaningful only while the entity's parent does, and a shape
+                // has none.
+                if kept.entity.parent != entity.parent || entity.shape.is_some() {
                     kept.pose = None;
                 }
                 kept.entity = entity;
+                kept.bytes = bytes;
             }
             None => {
                 self.order += 1;
                 self.entities.insert(
                     entity.id.clone(),
                     Kept {
-                        owner: from,
+                        owner: from.clone(),
                         order: self.order,
+                        bytes,
                         entity,
                         pose: None,
                         allowance: 0.0,
@@ -347,12 +503,18 @@ impl SceneState {
         None
     }
 
-    fn place(&mut self, from: ConnectionId, pose: Pose) -> Option<String> {
+    fn place(&mut self, from: &Owner, pose: Pose) -> Option<String> {
         let Some(kept) = self.entities.get_mut(&pose.id) else {
             return Some(format!("the scene holds no entity `{}`", pose.id));
         };
-        if kept.owner != from {
-            return Some(format!("`{}` belongs to another connection", pose.id));
+        if kept.owner != *from {
+            return Some(belongs(&pose.id, &kept.owner));
+        }
+        if kept.entity.shape.is_some() {
+            return Some(format!(
+                "`{}` is a shape: its positions place it, and it has no pose",
+                pose.id
+            ));
         }
         let matches = matches!(
             (pose.place(), &kept.entity.parent),
@@ -384,15 +546,16 @@ impl SceneState {
         let id = pose.id.clone();
         let text = Message::Pose(pose).text();
         for (connection, outbox) in &self.connections {
-            if *connection != from {
+            if *from != Owner::Connection(*connection) {
                 outbox.pose(&id, text.clone());
             }
         }
         None
     }
 
-    /// Remove `id` and every entity under it; the others but `from` hear that `id` left.
-    fn remove(&mut self, id: &EntityId, from: Option<ConnectionId>) {
+    /// Remove `id` and every entity under it: the ids gone. The others but `from` hear
+    /// that `id` left.
+    fn remove(&mut self, id: &EntityId, from: Option<&Owner>) -> Vec<EntityId> {
         let mut gone = vec![id.clone()];
         let mut index = 0;
         while index < gone.len() {
@@ -406,13 +569,24 @@ impl SceneState {
             index += 1;
         }
         for entity in &gone {
-            self.entities.remove(entity);
+            if let Some(kept) = self.entities.remove(entity) {
+                self.bytes -= kept.bytes;
+            }
             for outbox in self.connections.values() {
                 outbox.forget(entity);
             }
         }
         let text = Message::Remove(Remove { id: id.clone() }).text();
-        self.broadcast(from.unwrap_or(ConnectionId::MAX), &text);
+        self.broadcast(from.unwrap_or(&Owner::Connection(ConnectionId::MAX)), &text);
+        gone
+    }
+}
+
+/// Why `id`, which `owner` placed, is not the caller's to change.
+fn belongs(id: &EntityId, owner: &Owner) -> String {
+    match owner {
+        Owner::Connection(_) => format!("`{id}` belongs to another connection"),
+        Owner::Person(_) => format!("`{id}` belongs to another person's edit"),
     }
 }
 
@@ -438,8 +612,8 @@ async fn join(
     };
     let key = (identity.authority.tenant.clone(), name);
     upgrade
-        .max_message_size(MAX_MESSAGE_BYTES)
-        .max_frame_size(MAX_MESSAGE_BYTES)
+        .max_message_size(MAX_SHAPE_MESSAGE_BYTES)
+        .max_frame_size(MAX_SHAPE_MESSAGE_BYTES)
         .on_upgrade(move |socket| scenes.connect(socket, key))
 }
 
@@ -452,6 +626,7 @@ mod tests {
         (
             Outbox {
                 control,
+                queued: Arc::default(),
                 poses: Arc::default(),
                 wake: Arc::default(),
                 dropped: Arc::default(),
@@ -564,6 +739,158 @@ mod tests {
         kept.allowance_at = kept.allowance_at.map(|at| at - Duration::from_millis(500));
         send(&mut state, 100);
         assert_eq!(newest(&state), 100.0);
+    }
+
+    fn tenant() -> TenantId {
+        TenantId::parse("tenant-a").unwrap()
+    }
+
+    fn put(text: &str) -> Change {
+        let Ok(Message::Entity(entity)) = Message::parse(text) else {
+            panic!("{text}");
+        };
+        Change::Put {
+            entity: Box::new(entity),
+            pose: None,
+        }
+    }
+
+    #[test]
+    fn an_edit_s_entities_belong_to_its_person_and_outlive_every_connection() {
+        let scenes = Scenes::default();
+        let name = SceneName::parse("zones").unwrap();
+        let key = (tenant(), name.clone());
+        let (id, scene, mut heard, _) = scenes.join(&key);
+        let zone = r#"{"type":"entity","id":"zone","shape":{"type":"Circle","center":[18.0,59.3],"radius":900.0,"altitudeMode":"clampToGround"}}"#;
+        assert_eq!(
+            scenes.apply(&tenant(), &name, "ana", vec![put(zone)]),
+            Ok(vec![])
+        );
+        let heard: Vec<Message> = drained(&mut heard)
+            .iter()
+            .map(|text| Message::parse(text).unwrap())
+            .collect();
+        assert_eq!(
+            heard,
+            [Message::parse(zone).unwrap()],
+            "a joined page hears the edit"
+        );
+        {
+            let mut state = lock(&scene.state);
+            assert!(
+                state
+                    .receive(id, r#"{"type":"remove","id":"zone"}"#)
+                    .unwrap()
+                    .contains("another person's edit")
+            );
+            assert!(
+                state
+                    .receive(id, r#"{"type":"pose","id":"zone","t":1,"lat":1,"lon":1}"#)
+                    .unwrap()
+                    .contains("another person's edit")
+            );
+        }
+        assert!(
+            scenes
+                .apply(
+                    &tenant(),
+                    &name,
+                    "ben",
+                    vec![Change::Remove(EntityId::parse("zone").unwrap())]
+                )
+                .unwrap_err()
+                .contains("another person's edit")
+        );
+        // The page leaves; the edit's zone keeps the scene.
+        scenes.leave(&key, &scene, id);
+        let seen = scenes.entities(&tenant(), &name, "ana");
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].mine);
+        assert!(!scenes.entities(&tenant(), &name, "ben")[0].mine);
+        // Removing it forgets the scene; another tenant never saw it.
+        assert_eq!(
+            scenes.apply(
+                &tenant(),
+                &name,
+                "ana",
+                vec![Change::Remove(EntityId::parse("zone").unwrap())]
+            ),
+            Ok(vec![EntityId::parse("zone").unwrap()])
+        );
+        assert!(lock(&scenes.open).is_empty());
+        assert!(
+            scenes
+                .entities(&TenantId::parse("tenant-b").unwrap(), &name, "ana")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_edit_applies_whole_or_not_at_all() {
+        let scenes = Scenes::default();
+        let name = SceneName::parse("whole").unwrap();
+        let refused = scenes.apply(
+            &tenant(),
+            &name,
+            "ana",
+            vec![
+                put(r#"{"type":"entity","id":"a"}"#),
+                put(r#"{"type":"entity","id":"b","parent":"nowhere"}"#),
+            ],
+        );
+        assert_eq!(
+            refused,
+            Err("the scene holds no parent `nowhere`".to_owned())
+        );
+        assert!(scenes.entities(&tenant(), &name, "ana").is_empty());
+        assert!(
+            lock(&scenes.open).is_empty(),
+            "a refused edit leaves no scene behind"
+        );
+    }
+
+    #[test]
+    fn a_shape_has_no_pose_and_descriptions_are_bounded_by_bytes() {
+        let mut state = SceneState::default();
+        let line = r#"{"type":"entity","id":"route","shape":{"type":"LineString","coordinates":[[18.0,59.3,600.0],[18.1,59.3,600.0]]}}"#;
+        assert_eq!(state.receive(1, line), None);
+        assert!(
+            state
+                .receive(1, r#"{"type":"pose","id":"route","t":0,"lat":59,"lon":18}"#)
+                .unwrap()
+                .contains("no pose")
+        );
+        assert_eq!(state.bytes, line.len());
+        // Descriptions of nearly a mebibyte each fill the scene's 16 MiB.
+        let points: Vec<String> = (0..30_000)
+            .map(|k| format!("[{:.6},59.3,100.0]", 10.0 + k as f64 * 1e-5))
+            .collect();
+        let big = |id: usize| {
+            format!(
+                r#"{{"type":"entity","id":"big-{id}","shape":{{"type":"LineString","coordinates":[{}]}}}}"#,
+                points.join(",")
+            )
+        };
+        let mut refused = None;
+        for id in 0..40 {
+            if let Some(refusal) = state.receive(1, &big(id)) {
+                refused = Some((id, refusal));
+                break;
+            }
+        }
+        let (id, refusal) = refused.expect("the scene fills");
+        assert!(refusal.contains("16 MiB"), "{refusal}");
+        assert!(
+            id > 10 && state.bytes <= MAX_SCENE_BYTES,
+            "{id} {}",
+            state.bytes
+        );
+        assert_eq!(state.receive(1, r#"{"type":"remove","id":"big-0"}"#), None);
+        assert_eq!(
+            state.receive(1, &big(id)),
+            None,
+            "a removal frees its bytes"
+        );
     }
 
     #[test]

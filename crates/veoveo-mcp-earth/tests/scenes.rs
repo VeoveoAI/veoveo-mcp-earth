@@ -1,6 +1,7 @@
 //! A scene's channel over real WebSockets, behind the SDK's authentication: a driver's
 //! entities reach a page that joins later, poses follow, a refusal names its cause, a
-//! camera script reaches the others, and the driver's leaving removes its entities.
+//! camera script reaches the others, and the driver's leaving removes its entities. An
+//! `edit_scene` call's shapes and points reach every page and outlive every connection.
 use std::{net::SocketAddr, time::Duration};
 
 use futures::{SinkExt as _, StreamExt as _};
@@ -14,7 +15,7 @@ use veoveo_hub_sdk::hosting::{
     Hosted, HostedServer,
     testing::{self, TestHub},
 };
-use veoveo_mcp_earth::{contract::EarthPermission, mcp::EarthMcp, scenes::Scenes};
+use veoveo_mcp_earth::{contract::EarthPermission, lore::LoreFiles, mcp::EarthMcp, scenes::Scenes};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -23,6 +24,19 @@ fn server() -> HostedServer {
     testing::for_domain::<EarthMcp>()
         .handler(move || Hosted::new(EarthMcp::new(app.clone(), None)))
         .authenticated_routes(Scenes::default().router())
+        .build()
+}
+
+/// A server whose `edit_scene` and scene channels share `scenes`, reading nothing from Lore.
+fn editing(scenes: &Scenes) -> HostedServer {
+    let app = veoveo_mcp_earth::mcp::app_document().unwrap();
+    let lore = LoreFiles::new(url::Url::parse("http://localhost/").unwrap(), None).unwrap();
+    let edits = scenes.clone();
+    testing::for_domain::<EarthMcp>()
+        .handler(move || {
+            Hosted::new(EarthMcp::new(app.clone(), None).with_scenes(edits.clone(), lore.clone()))
+        })
+        .authenticated_routes(scenes.clone().router())
         .build()
 }
 
@@ -163,4 +177,79 @@ async fn a_driver_feeds_a_scene_that_a_page_joins_later() {
     })
     .await
     .expect("the scene test finished in time");
+}
+
+#[tokio::test]
+async fn an_edit_s_shapes_and_points_reach_every_page_and_outlive_every_connection() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let scenes = Scenes::default();
+        let hub = TestHub::new(editing(&scenes)).granting([EarthPermission::GlobeView.name()]);
+        let token = hub.token();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = editing(&scenes).into_router();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let zones = path(&hub, "zones");
+
+        let mut early = open(address, &zones, Some(&token)).await.unwrap();
+        quiet(&mut early).await;
+        let edited = hub
+            .rpc(
+                "tools/call",
+                json!({"name": "edit_scene", "arguments": {"scene": "zones", "script": r##"
+                    put(#{id: "county", label: "County", tint: "#3a74e8",
+                          shape: ground(polygon([[18.0, 59.3], [18.1, 59.3], [18.1, 59.35]]))});
+                    put(#{id: "tower", lat: 59.33, lon: 18.06, alt: 40});
+                    entities().len()
+                "##}}),
+            )
+            .await;
+        let edit = &edited["result"]["structuredContent"];
+        assert_eq!(edit["put"], json!(["county", "tower"]), "{edited}");
+        assert_eq!(edit["removed"], json!([]));
+        assert_eq!(edit["value"], 2);
+
+        // A page already showing the scene hears the edit as it happens.
+        let county = next(&mut early).await;
+        assert_eq!(
+            (county["type"].as_str(), county["id"].as_str()),
+            (Some("entity"), Some("county"))
+        );
+        assert_eq!(county["shape"]["altitudeMode"], "clampToGround");
+        assert_eq!(next(&mut early).await["id"], "tower");
+        let pose = next(&mut early).await;
+        assert_eq!(
+            (pose["type"].as_str(), pose["lat"].as_f64()),
+            (Some("pose"), Some(59.33))
+        );
+        early.close(None).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        // Every connection has closed; a page that joins now hears the edit's entities.
+        let mut late = open(address, &zones, Some(&token)).await.unwrap();
+        assert_eq!(next(&mut late).await["id"], "county");
+        assert_eq!(next(&mut late).await["id"], "tower");
+        assert_eq!(next(&mut late).await["type"], "pose");
+
+        // A failing edit names its cause and changes nothing.
+        let refused = hub
+            .rpc(
+                "tools/call",
+                json!({"name": "edit_scene", "arguments": {"scene": "zones",
+                    "script": "remove(\"county\");\nput(#{id: \"pin\"})"}}),
+            )
+            .await;
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        let text = refused["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            text.contains("needs a place") && text.contains("line 2"),
+            "{refused}"
+        );
+        quiet(&mut late).await;
+    })
+    .await
+    .expect("the test finished in time");
 }

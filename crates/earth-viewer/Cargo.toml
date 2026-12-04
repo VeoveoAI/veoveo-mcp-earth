@@ -15,10 +15,12 @@ workspace = true
 # camera's math, which needs only Bevy's math, builds and is tested on every target.
 [dependencies]
 bevy.workspace = true
-# The scene's messages and measures, and the camera scripts' Rhai.
-earth-scene = { path = "../earth-scene" }
+# The scene's messages, shapes and measures, and Earth's Rhai for the camera scripts.
+earth-scene = { path = "../earth-scene", features = ["script"] }
 rhai.workspace = true
 serde_json.workspace = true
+# The triangles of a shape's area.
+earcut.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bevy = { workspace = true, features = ["default_app", "bevy_window", "bevy_winit", "webgpu", "bevy_gltf", "png"] }

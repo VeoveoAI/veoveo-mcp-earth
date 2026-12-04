@@ -15,8 +15,14 @@ use veoveo_hub_sdk::{
 };
 
 use crate::{
-    contract::{EarthPermission, FindPlaceRequest, FoundPlaces, OpenViewRequest, ViewLink},
+    contract::{
+        EarthPermission, EditSceneRequest, FindPlaceRequest, FoundPlaces, OpenViewRequest,
+        SceneEdit, ViewLink,
+    },
+    edit,
+    lore::LoreFiles,
     places::Geocoder,
+    scenes::Scenes,
 };
 
 pub use app::{APP_URI, app_document};
@@ -37,6 +43,7 @@ pub struct EarthMcp {
     app: AppHtml,
     origin: Option<AppOrigin>,
     geocoder: Option<Geocoder>,
+    scenes: Option<(Scenes, LoreFiles)>,
 }
 
 impl EarthMcp {
@@ -47,7 +54,39 @@ impl EarthMcp {
             app,
             origin,
             geocoder: None,
+            scenes: None,
         }
+    }
+
+    /// The scenes `edit_scene` edits, the app origin's own, and the Lore its scripts read
+    /// as the person; without them it answers an error.
+    pub fn with_scenes(mut self, scenes: Scenes, lore: LoreFiles) -> Self {
+        self.scenes = Some((scenes, lore));
+        self
+    }
+
+    async fn edit_scene(
+        &self,
+        request: EditSceneRequest,
+        context: RequestContext<RoleServer>,
+    ) -> Result<SceneEdit, ToolError> {
+        let (scenes, lore) = self
+            .scenes
+            .clone()
+            .ok_or_else(|| ToolError::Rejected("this server holds no scenes".to_owned()))?;
+        let scene = earth_scene::SceneName::parse(request.scene)
+            .map_err(|error| ToolError::Rejected(error.to_string()))?;
+        let identity = veoveo_hub_sdk::hosting::hub_identity(&context)?;
+        let bearer = veoveo_hub_sdk::hosting::forwarded_bearer(&context).ok();
+        let tenant = identity.authority.tenant.clone();
+        let person = identity.actor.id.as_str().to_owned();
+        let read = edit::lore_reader(Some(lore), identity, bearer);
+        tokio::task::spawn_blocking(move || {
+            edit::run(&scenes, (&tenant, &person), &scene, &request.script, read)
+        })
+        .await
+        .map_err(|_| ToolError::Rejected("the edit stopped".to_owned()))?
+        .map_err(ToolError::Rejected)
     }
 
     /// The place search `find_place` asks; without one it answers an error.
@@ -83,8 +122,8 @@ impl EarthMcp {
         let view = request
             .view()
             .map_err(|error| ToolError::Rejected(error.to_string()))?;
-        let markers = request
-            .markers()
+        let scene = request
+            .scene()
             .map_err(|error| ToolError::Rejected(error.to_string()))?;
         let origin = self.origin.as_ref().ok_or_else(|| {
             ToolError::Rejected(
@@ -94,8 +133,8 @@ impl EarthMcp {
         })?;
         Ok(ViewLink {
             view,
-            url: format!("{origin}/?{}", view.query(&markers)),
-            markers,
+            url: format!("{origin}/?{}", view.query(scene.as_deref())),
+            scene,
             app: APP_URI.to_owned(),
         })
     }
@@ -115,9 +154,14 @@ static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
         // The app origin reads models from Lore as each request's person.
         .calls_hub()
         .tool::<OpenViewRequest, _, _>(
-            "Make the link that opens the Earth globe, Google's photorealistic 3D tiles, at a view: the camera looks at the point `lat`, `lon` (at `alt` metres above the ellipsoid, or on the surface when omitted) from `range` metres away, facing `heading` degrees from north and looking `pitch` degrees below the horizon, with optional labelled `markers`. A signed-in person opens `url`; the App opens it for them.",
+            "Make the link that opens the Earth globe, Google's photorealistic 3D tiles, at a view: the camera looks at the point `lat`, `lon` (at `alt` metres above the ellipsoid, or on the surface when omitted) from `range` metres away, facing `heading` degrees from north and looking `pitch` degrees below the horizon, showing the `scene` it names, if any. It changes nothing in the scene. A signed-in person opens `url`; the App opens it for them.",
             policy(),
             |domain, request, context| async move { domain.open_view(request, context).await },
+        )
+        .tool::<EditSceneRequest, _, _>(
+            "Edit a scene, the entities and shapes the globe shows, with a Rhai `script`: Earth's measures and shapes (`line`, `polygon`, `circle`, `volume`, `ground`, `geojson`) and `entities()`, `get(id)`, `put(entity)`, `remove(id)` and `lore(repository, branch, path)`. The script's changes apply together when it ends without an error, and not at all otherwise; pages showing the scene see them at once. The skill `draw-earth` gives the functions.",
+            policy(),
+            |domain, request, context| async move { domain.edit_scene(request, context).await },
         )
         .tool::<FindPlaceRequest, _, _>(
             "Find places by name or address with Google's Geocoding API: up to five, the likeliest first, each with its address, its point and a `view` that frames it, to pass to `open_view`. Each search is billed to the installation.",

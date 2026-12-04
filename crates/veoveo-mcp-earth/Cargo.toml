@@ -12,18 +12,19 @@ workspace = true
 
 [features]
 default = ["server"]
-# The server's public types: a view, the link that opens it, resource addresses and the
-# permission vocabulary. No database or runtime dependency.
+# The server's public types: a view, the link that opens it, a scene's edit and what it
+# changed, resource addresses and the permission vocabulary. No database or runtime dependency.
 contract = [
     "dep:schemars",
     "dep:serde",
+    "dep:serde_json",
     "dep:thiserror",
     "dep:url",
     "dep:veoveo-hub-sdk",
     "dep:veoveo-types",
 ]
 # The hosted server: MCP through the SDK, the App, the globe on the app origin, the Map
-# Tiles forwarder and its usage records, and the binary.
+# Tiles forwarder and its usage records, the scenes and their edits, and the binary.
 server = [
     "contract",
     "veoveo-hub-sdk/server",
@@ -33,6 +34,7 @@ server = [
     "dep:clap",
     "dep:dotenvy",
     "dep:earth-scene",
+    "dep:rhai",
     "dep:futures",
     "dep:reqwest",
     "dep:rmcp",
@@ -69,9 +71,11 @@ axum = { workspace = true, features = ["http1", "tokio", "query", "ws"], optiona
 chrono = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }
 dotenvy = { workspace = true, optional = true }
-earth-scene = { path = "../earth-scene", optional = true }
+earth-scene = { path = "../earth-scene", features = ["script"], optional = true }
 futures = { workspace = true, optional = true }
 reqwest = { workspace = true, features = ["rustls-no-provider", "stream"], optional = true }
+# `edit_scene`'s scripts, in Earth's Rhai.
+rhai = { workspace = true, optional = true }
 rmcp = { workspace = true, features = ["server", "macros", "schemars", "transport-streamable-http-server"], optional = true }
 rustls = { workspace = true, optional = true }
 secrecy = { workspace = true, optional = true }

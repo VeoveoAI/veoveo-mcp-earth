@@ -17,6 +17,10 @@ mod labels;
 mod page;
 #[cfg(target_arch = "wasm32")]
 mod scene;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod shape_mesh;
+#[cfg(target_arch = "wasm32")]
+mod shapes;
 #[cfg(target_arch = "wasm32")]
 mod sky;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]

@@ -1,19 +1,21 @@
 //! The globe in the browser: Google's tileset through the server's forwarder on this
 //! origin, a camera in `f64` ECEF over a floating origin, CesiumJS's mouse controls with
-//! keys and gliding zooms, a sky behind the tiles, markers and controls on the page, the
-//! view kept in the address bar, and the page's state reported to the console.
+//! keys and gliding zooms, a sky behind the tiles, the search's mark and controls on the
+//! page, the view kept in the address bar, and the page's state reported to the console.
 use std::collections::BTreeSet;
 
 use bevy::{
+    anti_alias::fxaa::Fxaa,
     asset::{
         AssetMetaCheck,
         io::{AssetSourceBuilder, wasm::HttpWasmAssetReader},
     },
     camera::primitives::{Aabb, Frustum},
-    core_pipeline::tonemapping::Tonemapping,
+    core_pipeline::{prepass::DepthPrepass, tonemapping::Tonemapping},
     input::mouse::{MouseScrollUnit, MouseWheel},
     math::{DMat3, DMat4, DQuat, DVec3},
     prelude::*,
+    render::view::Msaa,
     window::PrimaryWindow,
 };
 use bevy_3d_tiles::{
@@ -63,7 +65,8 @@ const FLIGHT_S: f32 = 1.5;
 const FLIGHT_LONGEST_S: f32 = 4.0;
 /// How often the address bar follows the view, seconds.
 const ADDRESS_EVERY_S: f32 = 0.5;
-/// How often the opening view's point, and the markers, look for the surface beneath them.
+/// How often the opening view's point, the search's mark and the points of shapes on the
+/// ground look for the surface beneath them.
 const SURFACE_EVERY_S: f32 = 0.25;
 /// Where a vertical pick for the surface starts, metres above the ellipsoid.
 const SURFACE_FROM_M: f64 = 12_000.0;
@@ -72,9 +75,6 @@ const SURFACE_FROM_M: f64 = 12_000.0;
 const DETAIL_CSS_PX: f64 = 16.0;
 /// How often the console reports progress while tiles stream, seconds.
 const PROGRESS_EVERY_S: f32 = 1.0;
-/// The most markers a page shows, and the longest label.
-const MAX_MARKERS: usize = 20;
-const MAX_LABEL_CHARS: usize = 80;
 /// A press that moves less than this before its release is a click, CSS pixels.
 const CLICK_PX: f32 = 4.0;
 /// A click this close to an entity's point selects it, CSS pixels.
@@ -96,8 +96,7 @@ type PickTiles<'w, 's> = Query<
 struct PageCommands(Vec<String>);
 
 pub fn run() {
-    let (view, markers) = page_view();
-    let globe = Globe::new(view, markers);
+    let globe = Globe::new(page_view());
     let frame = WorldFrame {
         world_from_ecef: globe.world_from_ecef,
         origin: globe.origin,
@@ -127,7 +126,12 @@ pub fn run() {
                     ..default()
                 }),
         )
-        .add_plugins((Tiles3dPlugin, SkyPlugin, ScenePlugin))
+        .add_plugins((
+            Tiles3dPlugin,
+            SkyPlugin,
+            ScenePlugin,
+            crate::shapes::ShapesPlugin,
+        ))
         .insert_resource(globe)
         .insert_resource(frame)
         .init_resource::<PageCommands>()
@@ -146,6 +150,7 @@ pub fn run() {
                 settle_on_surface,
                 place_camera,
                 scene::place,
+                crate::shapes::place,
                 overlay,
             )
                 .chain()
@@ -160,8 +165,8 @@ pub fn run() {
         .run();
 }
 
-/// The camera's pose, the floating origin, the input in progress, the page's view and
-/// markers, and the page's state.
+/// The camera's pose, the floating origin, the input in progress, the page's view, the
+/// search's mark, and the page's state.
 #[derive(Resource)]
 struct Globe {
     pose: Pose,
@@ -173,13 +178,13 @@ struct Globe {
     /// The page's view until the person first moves: its point goes on the surface found
     /// beneath it.
     opening: Option<Opening>,
-    markers: Vec<Marker>,
+    /// The place the search box last flew to, marked with what the person typed: the
+    /// page's own, not in its address.
+    mark: Option<Marker>,
     /// A wheel or double-click zoom still gliding: where to, and the notches left.
     zoom: Option<(ZoomTarget, f64)>,
     /// A turn the compass or the top-down button began, or a flight to a place found.
     turn: Option<Turn>,
-    /// The marker of the last place the search box flew to.
-    searched: Option<usize>,
     /// The last left press, for double-clicks: seconds since start and where.
     last_press: Option<(f64, Vec2)>,
     since_surface: f32,
@@ -200,7 +205,6 @@ struct Opening {
 struct Marker {
     lat: f64,
     lon: f64,
-    label: String,
     /// The surface's height found under it, metres above the ellipsoid.
     alt: f64,
 }
@@ -251,7 +255,7 @@ enum State {
 }
 
 impl Globe {
-    fn new(view: View, markers: Vec<Marker>) -> Self {
+    fn new(view: View) -> Self {
         let pose = Pose::from_view(view, 0.0);
         let (lat, lon, _) = geo::geodetic(pose.pos);
         Self {
@@ -261,10 +265,9 @@ impl Globe {
             drag: None,
             pointer: None,
             opening: view.alt.is_none().then_some(Opening { view, found: None }),
-            markers,
+            mark: None,
             zoom: None,
             turn: None,
-            searched: None,
             last_press: None,
             since_surface: SURFACE_EVERY_S,
             anchor: None,
@@ -333,8 +336,8 @@ impl Globe {
     }
 }
 
-/// The view and markers the page's query names, or the whole Earth.
-fn page_view() -> (View, Vec<Marker>) {
+/// The view the page's query names, or the whole Earth.
+fn page_view() -> View {
     let search = web_sys::window()
         .and_then(|window| window.location().search().ok())
         .unwrap_or_default();
@@ -346,7 +349,7 @@ fn page_view() -> (View, Vec<Marker>) {
             .and_then(|value| value.parse::<f64>().ok())
             .filter(|value| value.is_finite())
     };
-    let view = match (number("lat"), number("lon")) {
+    match (number("lat"), number("lon")) {
         (Some(lat), Some(lon)) => View {
             lat: lat.clamp(-90.0, 90.0),
             lon: lon.clamp(-180.0, 180.0),
@@ -356,54 +359,7 @@ fn page_view() -> (View, Vec<Marker>) {
             pitch: number("pitch").unwrap_or(-45.0).clamp(-90.0, 0.0),
         },
         _ => View::WHOLE_EARTH,
-    };
-    let markers = params
-        .map(|params| {
-            params
-                .get_all("marker")
-                .iter()
-                .filter_map(|value| value.as_string())
-                .filter_map(|value| marker(&value))
-                .take(MAX_MARKERS)
-                .collect()
-        })
-        .unwrap_or_default();
-    (view, markers)
-}
-
-/// `lat,lon,label`, the label being the rest after the second comma.
-fn marker(value: &str) -> Option<Marker> {
-    let mut parts = value.splitn(3, ',');
-    let lat = parts.next()?.trim().parse::<f64>().ok()?;
-    let lon = parts.next()?.trim().parse::<f64>().ok()?;
-    let label: String = parts
-        .next()?
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_LABEL_CHARS)
-        .collect();
-    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) && !label.is_empty())
-        .then_some(Marker {
-            lat,
-            lon,
-            label,
-            alt: 0.0,
-        })
-}
-
-/// The markers as the query writes them, after the view.
-fn markers_query(markers: &[Marker]) -> String {
-    markers
-        .iter()
-        .map(|marker| {
-            let value = format!("{:.6},{:.6},{}", marker.lat, marker.lon, marker.label);
-            format!(
-                "&marker={}",
-                String::from(js_sys::encode_uri_component(&value))
-            )
-        })
-        .collect()
+    }
 }
 
 fn device_pixel_ratio() -> f64 {
@@ -441,6 +397,11 @@ fn setup(
         }),
         Transform::IDENTITY,
         Tiles3dCamera,
+        // Shapes on the ground read the tiles' depth from the prepass. Read with MSAA, the
+        // prepass gives one sample of a pixel and their edges break, so FXAA smooths edges.
+        DepthPrepass,
+        Msaa::Off,
+        Fxaa::default(),
     ));
     let anchor = commands
         .spawn((Transform::IDENTITY, Visibility::default()))
@@ -461,8 +422,6 @@ fn setup(
         ..default()
     });
     globe.anchor = Some(anchor);
-    let labels: Vec<String> = globe.markers.iter().map(|m| m.label.clone()).collect();
-    page::make_markers(&labels);
     console("started", None);
 }
 
@@ -1053,33 +1012,24 @@ struct CameraState {
     menu: Option<String>,
 }
 
-/// Mark a place the search found with what the person typed: the search's marker moves
-/// there, after the page's own markers.
+/// Mark a place the search found with what the person typed: the mark moves there.
 fn mark(globe: &mut Globe, lat: f64, lon: f64, label: String) {
     if label.is_empty() {
         return;
     }
-    let marker = Marker {
-        lat,
-        lon,
-        label,
-        alt: 0.0,
-    };
-    match globe.searched {
-        Some(index) => globe.markers[index] = marker,
-        None if globe.markers.len() < MAX_MARKERS => {
-            globe.searched = Some(globe.markers.len());
-            globe.markers.push(marker);
-        }
-        None => return,
-    }
-    let labels: Vec<String> = globe.markers.iter().map(|m| m.label.clone()).collect();
-    page::make_markers(&labels);
+    page::make_markers(std::slice::from_ref(&label));
+    globe.mark = Some(Marker { lat, lon, alt: 0.0 });
 }
 
 /// Until the person moves, the opening view's point sits on the surface found beneath
-/// it, from coarse tiles first and finer ones as they arrive; markers always do.
-fn settle_on_surface(mut globe: ResMut<Globe>, time: Res<Time>, tiles: PickTiles<'_, '_>) {
+/// it, from coarse tiles first and finer ones as they arrive; the search's mark and the
+/// points of shapes on the ground always do.
+fn settle_on_surface(
+    mut globe: ResMut<Globe>,
+    mut scene: ResMut<Scene>,
+    time: Res<Time>,
+    tiles: PickTiles<'_, '_>,
+) {
     globe.since_surface += time.delta_secs();
     if globe.since_surface < SURFACE_EVERY_S {
         return;
@@ -1097,10 +1047,18 @@ fn settle_on_surface(mut globe: ResMut<Globe>, time: Res<Time>, tiles: PickTiles
             }
         }
     }
-    for index in 0..globe.markers.len() {
-        let (lat, lon) = (globe.markers[index].lat, globe.markers[index].lon);
-        if let Some(alt) = surface_under(&globe, &tiles, lat, lon) {
-            globe.markers[index].alt = alt;
+    if let Some((lat, lon)) = globe.mark.as_ref().map(|mark| (mark.lat, mark.lon))
+        && let Some(alt) = surface_under(&globe, &tiles, lat, lon)
+        && let Some(mark) = globe.mark.as_mut()
+    {
+        mark.alt = alt;
+    }
+    for tracked in scene.entities.values_mut() {
+        if let Some(drawn) = tracked.drawn.as_mut()
+            && drawn.point.alt.is_none()
+            && let Some(alt) = surface_under(&globe, &tiles, drawn.point.lat, drawn.point.lon)
+        {
+            drawn.surface = Some(alt);
         }
     }
 }
@@ -1151,7 +1109,7 @@ fn place_camera(
     });
 }
 
-/// The page over the canvas: the markers and the scene's entities where their points
+/// The page over the canvas: the search's mark and the scene's entities where their points
 /// fall, the compass needle.
 fn overlay(
     globe: Res<Globe>,
@@ -1163,8 +1121,8 @@ fn overlay(
     mut labels_button: Local<Option<bool>>,
 ) {
     let size = Vec2::new(window.width(), window.height());
-    for (index, marker) in globe.markers.iter().enumerate() {
-        page::place_marker(index, globe.project(marker.point(), size));
+    if let Some(mark) = &globe.mark {
+        page::place_marker(0, globe.project(mark.point(), size));
     }
     // Each entity's point on the screen, then the labels that fit without covering another.
     let placed: Vec<_> = scene
@@ -1288,7 +1246,7 @@ fn follow_address(
             .as_string()
             .unwrap_or_default()
     };
-    let mut query = format!("{}{}", view.query(), markers_query(&globe.markers));
+    let mut query = view.query();
     if let Some(name) = &scene.name {
         query.push_str(&format!("&scene={}", encode(name)));
     }

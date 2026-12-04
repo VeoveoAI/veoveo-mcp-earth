@@ -68,18 +68,19 @@ fn server_config() -> ServerConfig {
     info
 }
 
-/// What the server is and which skill says how to use it. A server's instructions say no
+/// What the server is and which skills say how to use it. A server's instructions say no
 /// more: its guidance is in its skills.
 const INSTRUCTIONS: &str = "Shows the Earth: a globe of Google's photorealistic 3D tiles that a person flies \
-     over in their browser, and links that open it at a place. Its skill says how: \
-     skill://earth/fly-earth/SKILL.md.";
+     over in their browser, links that open it at a place, and scenes of points, lines, areas \
+     and volumes drawn on it with a script. Its skills say how: skill://earth/fly-earth/SKILL.md \
+     sends a person to a place, and skill://earth/draw-earth/SKILL.md draws in a scene.";
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn the_instructions_name_every_skill_the_server_serves() {
         let skills = &*super::SERVER_SKILLS;
-        assert_eq!(skills.skills().len(), 1);
+        assert_eq!(skills.skills().len(), 2);
         for skill in skills.skills() {
             assert!(super::INSTRUCTIONS.contains(&skill.uri), "{}", skill.uri);
         }

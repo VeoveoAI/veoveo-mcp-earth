@@ -12,7 +12,7 @@ description = "Earth's reference driver: a Rhai script says which entities exist
 workspace = true
 
 [dependencies]
-earth-scene = { path = "../earth-scene" }
+earth-scene = { path = "../earth-scene", features = ["script"] }
 anyhow.workspace = true
 chrono.workspace = true
 clap.workspace = true

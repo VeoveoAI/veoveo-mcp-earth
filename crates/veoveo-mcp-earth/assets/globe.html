@@ -41,11 +41,11 @@
   const degrees = (value, positive, negative) =>
     `${Math.abs(value).toFixed(4)}° ${value >= 0 ? positive : negative}`;
   const metres = (value) => value >= 10000 ? `${(value / 1000).toLocaleString("en", { maximumFractionDigits: 0 })} km` : `${value.toLocaleString("en", { maximumFractionDigits: 0 })} m`;
-  const show = (view, markers) => {
+  const show = (view, scene) => {
     if (!view) return;
     $("place").textContent = `${degrees(view.lat, "N", "S")}, ${degrees(view.lon, "E", "W")}`;
     const fields = [["Distance", metres(view.range)], ["Heading", `${Math.round(view.heading)}°`], ["Pitch", `${Math.round(view.pitch)}°`]];
-    if (markers && markers.length) fields.push(["Markers", markers.map((marker) => marker.label).join(", ")]);
+    if (scene) fields.push(["Scene", scene]);
     $("fields").replaceChildren(...fields.map(([name, value]) => {
       const cell = document.createElement("div");
       const dt = document.createElement("dt");
@@ -59,7 +59,8 @@
   };
   const number = (value) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
   // A host hands the arguments of the call that opened this App, or the query of its
-  // page; both are a stranger's text, so only the view's numbers are taken.
+  // page; both are a stranger's text, so only the view's numbers and a scene's name are
+  // taken.
   const admit = (args) => {
     if (!args || typeof args !== "object") return null;
     const view = {};
@@ -67,12 +68,7 @@
       const value = number(typeof args[key] === "string" ? Number(args[key]) : args[key]);
       if (value !== undefined) view[key] = value;
     }
-    if (Array.isArray(args.markers)) {
-      const markers = args.markers.slice(0, 20).filter((marker) => marker && number(marker.lat) !== undefined
-        && number(marker.lon) !== undefined && typeof marker.label === "string" && marker.label.trim()).map((marker) =>
-        ({ lat: marker.lat, lon: marker.lon, label: marker.label.trim().slice(0, 80) }));
-      if (markers.length) view.markers = markers;
-    }
+    if (typeof args.scene === "string" && /^[a-z0-9-]{1,64}$/.test(args.scene)) view.scene = args.scene;
     return view.lat !== undefined && view.lon !== undefined ? view : null;
   };
   window.addEventListener("message", (event) => {
@@ -81,13 +77,13 @@
     if (!message || message.jsonrpc !== "2.0") return;
     if (message.method === "ui/notifications/tool-input") {
       asked = admit(message.params && message.params.arguments) || asked;
-      if (asked) show({ heading: 0, pitch: -45, range: 1500, ...asked }, asked.markers);
+      if (asked) show({ heading: 0, pitch: -45, range: 1500, ...asked }, asked.scene);
     }
     if (message.method === "ui/notifications/tool-result") {
       const result = message.params && message.params.structuredContent;
       if (result && typeof result.url === "string" && result.view) {
         link = result;
-        show(result.view, result.markers);
+        show(result.view, result.scene);
       }
     }
   });
@@ -96,7 +92,7 @@
     $("status").textContent = "Opening the globe…";
     try {
       if (!link) link = await veoveoApp.tool("open_view", asked || WHOLE_EARTH);
-      show(link.view, link.markers);
+      show(link.view, link.scene);
       await veoveoApp.openLink(link.url);
       $("status").textContent = "";
     } catch (error) {
