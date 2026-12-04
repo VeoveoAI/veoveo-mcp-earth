@@ -463,10 +463,51 @@ pub struct ShapePoint {
     pub alt: Option<f64>,
 }
 
+/// Where a shape lies on the Earth: the unit direction of its middle from the Earth's
+/// centre, and the angle, radians, within which every point of it lies.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Footprint {
+    pub centre: DVec3,
+    pub reach: f64,
+}
+
+impl Footprint {
+    /// Whether a cap about `dir`, `radius` radians wide, reaches into it.
+    pub fn meets(&self, dir: DVec3, radius: f64) -> bool {
+        angle(self.centre, dir) <= self.reach + radius
+    }
+}
+
+/// The footprint of a shape's positions, a circle's reaching its radius.
+pub fn footprint(shape: &earth_scene::Shape) -> Footprint {
+    let dirs: Vec<DVec3> = shape
+        .geometry
+        .positions()
+        .iter()
+        .map(|position| direction(position.lat, position.lon))
+        .collect();
+    let centre = dirs.iter().copied().sum::<DVec3>().normalize_or_zero();
+    let reach = dirs
+        .iter()
+        .map(|dir| angle(centre, *dir))
+        .fold(0.0, f64::max);
+    let circle = match shape.geometry {
+        earth_scene::Geometry::Circle { radius, .. } => radius / earth_scene::geo::MEAN_RADIUS_M,
+        _ => 0.0,
+    };
+    // A milliradian beyond, about 6 km: a line's width and the ellipsoid's departure from
+    // the sphere the angles are measured on.
+    Footprint {
+        centre,
+        reach: reach + circle + 1e-3,
+    }
+}
+
 /// Everything a shape is drawn with, from its anchor: its first position on the ellipsoid.
 #[derive(Debug, Clone, Default)]
 pub struct ShapeMeshes {
     pub anchor: DVec3,
+    pub footprint: Footprint,
     pub fill: FillMesh,
     pub lines: LineMesh,
     pub ground_fill: GroundMesh,
@@ -495,6 +536,7 @@ pub fn build(shape: &earth_scene::Shape) -> Result<(ShapeMeshes, ShapePoint), Sh
     let first = shape.geometry.first();
     let mut meshes = ShapeMeshes {
         anchor: geo::ecef(first.lat, first.lon, 0.0),
+        footprint: footprint(shape),
         ..ShapeMeshes::default()
     };
     let point = ShapePoint {
@@ -597,6 +639,27 @@ fn open_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_footprint_holds_its_shape_and_meets_only_caps_that_reach_it() {
+        let text = include_str!("../../earth-scene/tests/data/stockholm-county.geojson");
+        let county: serde_json::Value = serde_json::from_str(text).unwrap();
+        let mut geometry = county["features"][0]["geometry"].clone();
+        geometry["altitudeMode"] = serde_json::Value::from("clampToGround");
+        let shape = earth_scene::Shape::read(&geometry).unwrap();
+        let print = footprint(&shape);
+        for position in shape.geometry.positions() {
+            assert!(print.meets(direction(position.lat, position.lon), 0.0));
+        }
+        // Gothenburg's tiles are 400 km away; a tile over Uppsala's edge of the county is not.
+        assert!(!print.meets(direction(57.7089, 11.9746), 0.01));
+        assert!(print.meets(direction(59.80, 17.70), 0.0));
+        assert!(
+            print.reach < 1.2_f64.to_radians(),
+            "{}",
+            print.reach.to_degrees()
+        );
+    }
 
     fn side(plane: [f32; 4], local: DVec3) -> f64 {
         f64::from(plane[0]) * local.x

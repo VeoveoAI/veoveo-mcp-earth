@@ -331,6 +331,7 @@ pub fn spawn(
                     MeshMaterial3d(material),
                     // A column's foot is on the ellipsoid and its top where the tiles reach.
                     NoFrustumCulling,
+                    Reach(meshes.footprint),
                 ))
                 .id(),
         );
@@ -338,6 +339,10 @@ pub fn spawn(
     commands.entity(root).add_children(&children);
     Ok((root, point))
 }
+
+/// Where a ground shape lies, which the tiles that stretch its columns must reach.
+#[derive(Component)]
+pub struct Reach(shape_mesh::Footprint);
 
 /// Every shape at its anchor against this frame's origin. Runs after the camera is placed.
 pub fn place(frame: Res<WorldFrame>, mut shapes: Query<(&Anchored, &mut Transform)>) {
@@ -350,47 +355,65 @@ pub fn place(frame: Res<WorldFrame>, mut shapes: Query<(&Anchored, &mut Transfor
     }
 }
 
-/// Every column stretched from the lowest to the highest corner of the tiles drawn this
-/// frame, a margin beyond: each tile's surface lies within its bounding box, so every pixel
-/// of tile a column could paint lies within its height.
+/// Every ground shape's columns stretched from the lowest to the highest corner of the
+/// tiles drawn this frame that reach the shape, a margin beyond: each tile's surface lies
+/// within its bounding box, so every pixel of tile a column could paint lies within its
+/// height. Tiles elsewhere, such as the coarse ones at the horizon whose boxes stand
+/// kilometres above the ground, do not stretch it.
 #[allow(clippy::type_complexity)]
 fn stretch(
     frame: Res<WorldFrame>,
     tiles: Query<(&Aabb, &GlobalTransform, &ViewVisibility), With<bevy_3d_tiles::TilePickMesh>>,
-    shapes: Query<&MeshMaterial3d<GroundMaterial>>,
+    shapes: Query<(&MeshMaterial3d<GroundMaterial>, &Reach)>,
     mut materials: ResMut<Assets<GroundMaterial>>,
 ) {
-    let ecef_from_world = frame.world_from_ecef.inverse();
-    let mut range: Option<(f64, f64)> = None;
-    for (aabb, transform, visible) in &tiles {
-        if !visible.get() {
-            continue;
-        }
-        let affine = transform.affine();
-        let (centre, half) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
-        for k in 0..8 {
-            let corner = centre
-                + half
-                    * Vec3::new(
-                        if k & 1 == 0 { -1.0 } else { 1.0 },
-                        if k & 2 == 0 { -1.0 } else { 1.0 },
-                        if k & 4 == 0 { -1.0 } else { 1.0 },
-                    );
-            let ecef = ecef_from_world.transform_point3(affine.transform_point3(corner).as_dvec3());
-            let length = ecef.length();
-            let height = length - shape_mesh::radial(ecef / length, 0.0).length();
-            range = Some(range.map_or((height, height), |(low, high)| {
-                (low.min(height), high.max(height))
-            }));
-        }
+    if shapes.is_empty() {
+        return;
     }
-    let (low, high) = range.map_or((LOWEST_M, HIGHEST_M), |(low, high)| {
-        (
-            (low as f32 - MARGIN_M).max(LOWEST_M),
-            (high as f32 + MARGIN_M).min(HIGHEST_M),
-        )
-    });
-    for material in &shapes {
+    let ecef_from_world = frame.world_from_ecef.inverse();
+    // Each tile drawn: its centre's direction, its bounding sphere's angle, and its lowest
+    // and highest corner.
+    let drawn: Vec<(DVec3, f64, f64, f64)> = tiles
+        .iter()
+        .filter(|(_, _, visible)| visible.get())
+        .map(|(aabb, transform, _)| {
+            let affine = transform.affine();
+            let (centre, half) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
+            let (mut low, mut high) = (f64::MAX, f64::MIN);
+            for k in 0..8 {
+                let corner = centre
+                    + half
+                        * Vec3::new(
+                            if k & 1 == 0 { -1.0 } else { 1.0 },
+                            if k & 2 == 0 { -1.0 } else { 1.0 },
+                            if k & 4 == 0 { -1.0 } else { 1.0 },
+                        );
+                let ecef =
+                    ecef_from_world.transform_point3(affine.transform_point3(corner).as_dvec3());
+                let length = ecef.length();
+                let height = length - shape_mesh::radial(ecef / length, 0.0).length();
+                low = low.min(height);
+                high = high.max(height);
+            }
+            let middle =
+                ecef_from_world.transform_point3(affine.transform_point3(centre).as_dvec3());
+            let radius = affine.transform_vector3(half).length() as f64 / middle.length();
+            (middle.normalize(), radius, low, high)
+        })
+        .collect();
+    for (material, reach) in &shapes {
+        let range = drawn
+            .iter()
+            .filter(|(dir, radius, _, _)| reach.0.meets(*dir, *radius))
+            .fold(None, |range: Option<(f64, f64)>, &(_, _, low, high)| {
+                Some(range.map_or((low, high), |(l, h)| (l.min(low), h.max(high))))
+            });
+        let (low, high) = range.map_or((LOWEST_M, HIGHEST_M), |(low, high)| {
+            (
+                (low as f32 - MARGIN_M).max(LOWEST_M),
+                (high as f32 + MARGIN_M).min(HIGHEST_M),
+            )
+        });
         if materials
             .get(&material.0)
             .is_some_and(|m| m.ground.low_m != low || m.ground.high_m != high)
