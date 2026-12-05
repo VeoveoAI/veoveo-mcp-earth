@@ -3,13 +3,16 @@
 //! opens the globe, the globe's files on the server's app origin, the forwarder that
 //! carries the globe's Map Tiles requests to Google with the installation's key, the
 //! place search through Google's Geocoding API, the scenes' channels and the edits a Rhai
-//! script makes to them, and the models and files they name, read from Lore as the person.
+//! script makes to them with the files it fetches, and the models they name, read from Lore
+//! as the person.
 
 #[cfg(feature = "contract")]
 pub mod contract;
 
 #[cfg(feature = "server")]
 pub mod edit;
+#[cfg(feature = "server")]
+pub mod fetch;
 #[cfg(feature = "server")]
 pub mod globe;
 #[cfg(feature = "server")]

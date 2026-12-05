@@ -48,15 +48,17 @@ fn server(
     let app = app_document()?;
     let mcp_origin = Some(origin.clone());
     let geocoder = google.as_ref().map(|(_, geocoder)| geocoder.clone());
-    // Locally there is no Hub to read models and files through: scenes work, models answer
-    // 503 and an edit's `lore()` fails.
+    // Locally there is no Hub to read models through: scenes work, models answer 503, and
+    // an edit fetches any URL without a Hub token.
     let scenes = veoveo_mcp_earth::scenes::Scenes::default();
     let lore = veoveo_mcp_earth::lore::LoreFiles::new(url::Url::parse("http://localhost/")?, None)?;
-    let (edits, edits_lore) = (scenes.clone(), lore.clone());
+    let fetcher =
+        veoveo_mcp_earth::fetch::Fetcher::new(url::Url::parse("http://localhost/")?, None)?;
+    let edits = scenes.clone();
     let mut builder = testing::for_domain::<EarthMcp>()
         .handler(move || {
             let domain = EarthMcp::new(app.clone(), mcp_origin.clone())
-                .with_scenes(edits.clone(), edits_lore.clone());
+                .with_scenes(edits.clone(), fetcher.clone());
             Hosted::new(match &geocoder {
                 Some(geocoder) => domain.with_geocoder(geocoder.clone()),
                 None => domain,

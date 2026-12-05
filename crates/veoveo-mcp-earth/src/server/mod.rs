@@ -140,7 +140,15 @@ async fn serve(
     let scenes = Scenes::default();
     let domain = EarthMcp::new(app, origin.clone())
         .with_geocoder(geocoder.clone())
-        .with_scenes(scenes.clone(), lore.clone());
+        .with_scenes(
+            scenes.clone(),
+            crate::fetch::Fetcher::new(
+                args.hub_issuer
+                    .clone()
+                    .context("serving requires a Hub issuer")?,
+                Some(calls.clone()),
+            )?,
+        );
     let ready_instance = instance.clone();
     let hosted = HostedServer::for_domain::<EarthMcp>()
         .deployment(deployment, args.allow_loopback_hosts)?

@@ -36,7 +36,7 @@ An id is 1–64 letters, digits, `.`, `_` or `-`; `slug(text)` makes one of any 
 | `remove(id)` | Removes your entity and its children |
 | `get(id)` | One `Entity`, or `()` |
 | `entities()` | Every `Entity` in the scene, including ones a program drives |
-| `lore(repository, branch, path)` | A text file from Lore, read as the person, such as a GeoJSON dataset; 16 MiB per call in all |
+| `fetch(url)` | The text at any `http` or `https` URL, such as a GeoJSON file; a URL on this installation's Hub is fetched as the person; 16 MiB per call in all |
 
 An entity is either a point with a `pose` (and optionally a `model`; without one it shows as a dot), or a `shape`, which
 its positions place and which has no pose. You can change only what your own edits put in.
@@ -92,29 +92,34 @@ hall.pose = pose(position(59.3275, 18.0546, 30));
 put(hall);
 ```
 
-A dataset from Lore, one entity per feature on the ground, leaving out what Earth cannot draw:
+A dataset by its URL, one entity per feature on the ground, leaving out what Earth cannot draw:
 
 ```rhai
+let places = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_populated_places_simple.geojson";
+let nordic = ["Sweden", "Norway", "Finland", "Denmark", "Iceland"];
 let left_out = [];
-for f in geojson(lore("a7b11f8dbd4f07e0d3685e30a447acca", "main", "crates/earth-scene/tests/data/places-nordic.geojson")) {
+for f in geojson(fetch(places)) {
+    if !nordic.contains(f.properties.adm0name) { continue; }
     let place = entity(slug(f.properties.name));
     place.label = f.properties.name;
-    place.tint = f.tint;
     place.shape = f.geometry.ground();
     if place.shape.problem == () { put(place); } else { left_out.push([f.index, place.shape.problem]); }
 }
 left_out
 ```
 
-A large boundary, simplified to fit and to draw quickly:
+A country, simplified to fit and to draw quickly:
 
 ```rhai
-let county = geojson(lore("a7b11f8dbd4f07e0d3685e30a447acca", "main", "crates/earth-scene/tests/data/stockholm-county.geojson"))[0];
-let area = entity("SE-AB");
-area.label = "Stockholm County";
-area.shape = county.geometry.ground().simplify(100);
-put(area);
-[area.shape.positions.len(), area.shape.bytes]
+let countries = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_admin_0_countries.geojson";
+for f in geojson(fetch(countries)) {
+    if f.properties.ADMIN != "Sweden" { continue; }
+    let country = entity(f.properties.ISO_A3);
+    country.label = f.properties.NAME;
+    country.shape = f.geometry.ground().simplify(1000);
+    put(country);
+}
+get("SWE").shape.positions.len()
 ```
 
 Changing something later:
@@ -123,6 +128,7 @@ Changing something later:
 let hall = get("city-hall"); hall.tint = "#e8423a"; put(hall); remove("route-a");
 ```
 
-Then open it: `earth__open_view` with the `lat`, `lon` and `range` that take it in, and `"scene"`. A scene holds at most
+Whether a URL can be reached is the installation's network policy; a refusal comes back as the script's error, with
+what answered. Then open it: `earth__open_view` with the `lat`, `lon` and `range` that take it in, and `"scene"`. A scene holds at most
 256 entities; `combine` many features into one when there are more. What edits put in stays until removed or until the
 server restarts.

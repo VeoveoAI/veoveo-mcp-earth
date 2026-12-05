@@ -15,7 +15,7 @@ use veoveo_hub_sdk::hosting::{
     Hosted, HostedServer,
     testing::{self, TestHub},
 };
-use veoveo_mcp_earth::{contract::EarthPermission, lore::LoreFiles, mcp::EarthMcp, scenes::Scenes};
+use veoveo_mcp_earth::{contract::EarthPermission, fetch::Fetcher, mcp::EarthMcp, scenes::Scenes};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -27,10 +27,10 @@ fn server() -> HostedServer {
         .build()
 }
 
-/// A server whose `edit_scene` and scene channels share `scenes`, reading nothing from Lore.
+/// A server whose `edit_scene` and scene channels share `scenes`, fetching without a Hub.
 fn editing(scenes: &Scenes) -> HostedServer {
     let app = veoveo_mcp_earth::mcp::app_document().unwrap();
-    let lore = LoreFiles::new(url::Url::parse("http://localhost/").unwrap(), None).unwrap();
+    let lore = Fetcher::new(url::Url::parse("http://localhost/").unwrap(), None).unwrap();
     let edits = scenes.clone();
     testing::for_domain::<EarthMcp>()
         .handler(move || {

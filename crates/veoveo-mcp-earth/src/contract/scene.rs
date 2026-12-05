@@ -15,8 +15,8 @@ pub struct EditSceneRequest {
     /// opened starts empty.
     #[schemars(length(min = 1, max = 64), regex(pattern = r"^[a-z0-9-]{1,64}$"))]
     pub scene: String,
-    /// Rhai, at most 64 KiB: Earth's measures and shapes, and `entities()`, `get(id)`,
-    /// `put(entity)`, `remove(id)` and `lore(repository, branch, path)` on the scene. Its
+    /// Rhai, at most 64 KiB: Earth's types, measures and shapes, and `entities()`,
+    /// `get(id)`, `put(entity)`, `remove(id)` and `fetch(url)`. Its
     /// changes apply together when it ends without an error, and not at all otherwise.
     #[schemars(length(min = 1, max = 65536))]
     pub script: String,

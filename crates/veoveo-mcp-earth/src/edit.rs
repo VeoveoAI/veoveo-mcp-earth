@@ -1,6 +1,6 @@
 //! `edit_scene`: a Rhai script run against a copy of a scene as the person who calls it,
 //! with Earth's Rhai and `entities()`, `get(id)`, `put(entity)`, `remove(id)` and
-//! `lore(repository, branch, path)`. Entities cross as Earth's `Entity` values, each with
+//! `fetch(url)`. Entities cross as Earth's `Entity` values, each with
 //! its `Pose`, never as maps. The script changes its copy; when it ends without an
 //! error the scene takes every change together, or none of them, and every page is told.
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,17 +16,16 @@ use veoveo_types::TenantId;
 
 use crate::{
     contract::{MAX_SCRIPT_BYTES, SceneEdit},
-    lore::LoreFiles,
+    fetch::Fetcher,
     scenes::{Change, Placed, Scenes, now_s},
 };
 
 /// The most operations an edit's script may take.
 const MAX_OPERATIONS: u64 = 1_000_000;
-/// The most bytes an edit reads from Lore, all files together.
-const MAX_LORE_BYTES: usize = 16 * 1024 * 1024;
-/// Reads a text file from Lore for a script: `(repository, branch, path)` and the bytes
-/// left, to the text or why not.
-pub type ReadText = Arc<dyn Fn((&str, &str, &str), usize) -> Result<String, String> + Send + Sync>;
+/// The most bytes an edit fetches, all URLs together.
+const MAX_FETCH_BYTES: usize = 16 * 1024 * 1024;
+/// Fetches a URL for a script: the URL and the bytes left, to the body as text or why not.
+pub type Fetch = Arc<dyn Fn(&str, usize) -> Result<String, String> + Send + Sync>;
 
 /// The scene as a script sees it, and what the script changed.
 #[derive(Default)]
@@ -34,7 +33,7 @@ struct Draft {
     entities: Vec<Placed>,
     changes: Vec<Change>,
     put: Vec<String>,
-    lore_left: usize,
+    fetch_left: usize,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -88,13 +87,13 @@ fn put_of(value: &Dynamic, t: f64) -> script::Fallible<(Entity, Option<Pose>)> {
     Ok((entity, pose))
 }
 
-/// The engine of one edit, with its draft and its reader of Lore.
-fn engine(draft: &Arc<Mutex<Draft>>, read: ReadText) -> Engine {
+/// The engine of one edit, with its draft and its fetch.
+fn engine(draft: &Arc<Mutex<Draft>>, fetch: Fetch) -> Engine {
     let mut engine = Engine::new();
     engine.set_max_operations(MAX_OPERATIONS);
     engine.set_max_expr_depths(64, 32);
     engine.set_max_call_levels(32);
-    engine.set_max_string_size(MAX_LORE_BYTES);
+    engine.set_max_string_size(MAX_FETCH_BYTES);
     engine.set_max_array_size(1_000_000);
     engine.set_max_map_size(100_000);
     engine.on_print(|_| {});
@@ -188,15 +187,12 @@ fn engine(draft: &Arc<Mutex<Draft>>, read: ReadText) -> Engine {
         Ok(())
     });
     let d = draft.clone();
-    engine.register_fn(
-        "lore",
-        move |repository: &str, branch: &str, path: &str| -> script::Fallible<String> {
-            let left = lock(&d).lore_left;
-            let text = read((repository, branch, path), left)?;
-            lock(&d).lore_left = left.saturating_sub(text.len());
-            Ok(text)
-        },
-    );
+    engine.register_fn("fetch", move |url: &str| -> script::Fallible<String> {
+        let left = lock(&d).fetch_left;
+        let text = fetch(url, left)?;
+        lock(&d).fetch_left = left.saturating_sub(text.len());
+        Ok(text)
+    });
     engine
 }
 
@@ -207,17 +203,17 @@ pub fn run(
     (tenant, person): (&TenantId, &str),
     scene: &SceneName,
     source: &str,
-    read: ReadText,
+    fetch: Fetch,
 ) -> Result<SceneEdit, String> {
     if source.len() > MAX_SCRIPT_BYTES {
         return Err("a script is at most 64 KiB".to_owned());
     }
     let draft = Arc::new(Mutex::new(Draft {
         entities: scenes.entities(tenant, scene, person),
-        lore_left: MAX_LORE_BYTES,
+        fetch_left: MAX_FETCH_BYTES,
         ..Draft::default()
     }));
-    let engine = engine(&draft, read);
+    let engine = engine(&draft, fetch);
     let ast = engine
         .compile(source)
         .map_err(|error| format!("the script does not compile: {error}"))?;
@@ -236,20 +232,15 @@ pub fn run(
     })
 }
 
-/// A reader of Lore for one tool call: the call's person, through the runtime the call
-/// runs on, from the blocking thread the script runs on.
-pub fn lore_reader(
-    lore: Option<LoreFiles>,
+/// A fetch for one tool call: as the call's person, through the runtime the call runs on,
+/// from the blocking thread the script runs on.
+pub fn fetcher_for(
+    fetcher: Fetcher,
     identity: HubInternalIdentity,
     bearer: Option<ForwardedBearer>,
-) -> ReadText {
+) -> Fetch {
     let runtime = tokio::runtime::Handle::current();
-    Arc::new(move |(repository, branch, path), left| {
-        let (Some(lore), Some(bearer)) = (&lore, &bearer) else {
-            return Err("this instance reads nothing from Lore".to_owned());
-        };
-        runtime.block_on(lore.read_text(&identity, bearer, (repository, branch, path), left))
-    })
+    Arc::new(move |url, left| runtime.block_on(fetcher.text(&identity, bearer.as_ref(), url, left)))
 }
 
 #[cfg(test)]
@@ -264,12 +255,12 @@ mod tests {
         SceneName::parse("edits").unwrap()
     }
 
-    fn no_lore() -> ReadText {
-        Arc::new(|_, _| Err("no Lore in this test".to_owned()))
+    fn no_fetch() -> Fetch {
+        Arc::new(|_, _| Err("no fetch in this test".to_owned()))
     }
 
     fn edit(scenes: &Scenes, person: &str, source: &str) -> Result<SceneEdit, String> {
-        run(scenes, (&tenant(), person), &scene(), source, no_lore())
+        run(scenes, (&tenant(), person), &scene(), source, no_fetch())
     }
 
     #[test]
@@ -410,7 +401,7 @@ mod tests {
     fn a_dataset_s_features_are_put_by_their_names_and_a_bad_one_is_left_out() {
         let scenes = Scenes::default();
         let places = include_str!("../../earth-scene/tests/data/places-nordic.geojson");
-        let read: ReadText = Arc::new(move |_, _| Ok(places.to_owned()));
+        let read: Fetch = Arc::new(move |_, _| Ok(places.to_owned()));
         let done = run(
             &scenes,
             (&tenant(), "ana"),
@@ -418,7 +409,7 @@ mod tests {
             r#"
             let put_ids = [];
             let left_out = [];
-            for f in geojson(lore("repo", "main", "places.geojson")) {
+            for f in geojson(fetch("https://example.org/places.geojson")) {
                 let place = entity(slug(f.properties.name));
                 place.label = f.properties.name;
                 place.shape = f.geometry.ground();
@@ -426,7 +417,7 @@ mod tests {
                 else { left_out.push([f.index, place.shape.problem]); }
             }
             let in_the_air = entity("no-height");
-            in_the_air.shape = geojson(lore("repo", "main", "places.geojson"))[0].geometry;
+            in_the_air.shape = geojson(fetch("https://example.org/places.geojson"))[0].geometry;
             left_out.push(in_the_air.shape.problem != ());
             [put_ids, left_out]
             "#,
@@ -449,13 +440,19 @@ mod tests {
             .map(|block| block.split("```").next().unwrap_or_default())
             .collect();
         assert_eq!(examples.len(), 4, "the skill's examples");
-        let read: ReadText = Arc::new(|(_, _, path), _| {
-            Ok(match path {
-                "crates/earth-scene/tests/data/places-nordic.geojson" => {
+        // A skill holds nothing of another server or of one installation.
+        let id_like = skill
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .any(|word| word.len() == 32);
+        assert!(!id_like, "the skill names a repository's id");
+        assert!(!skill.contains("lore("), "the skill fetches URLs");
+        let read: Fetch = Arc::new(|url, _| {
+            Ok(match url {
+                "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_populated_places_simple.geojson" => {
                     include_str!("../../earth-scene/tests/data/places-nordic.geojson")
                 }
-                "crates/earth-scene/tests/data/stockholm-county.geojson" => {
-                    include_str!("../../earth-scene/tests/data/stockholm-county.geojson")
+                "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_admin_0_countries.geojson" => {
+                    include_str!("../../earth-scene/tests/data/countries-fiji-russia-sweden.geojson")
                 }
                 other => return Err(format!("no fixture for `{other}`")),
             }
@@ -472,7 +469,7 @@ mod tests {
             .iter()
             .map(|placed| placed.entity.id.to_string())
             .collect();
-        for id in ["old-town", "arlanda-ctr", "city-hall", "Stockholm", "SE-AB"] {
+        for id in ["old-town", "arlanda-ctr", "city-hall", "Stockholm", "SWE"] {
             assert!(ids.contains(&id.to_owned()), "{id} in {ids:?}");
         }
         assert!(
@@ -489,30 +486,43 @@ mod tests {
     }
 
     #[test]
-    fn lore_reads_count_against_their_bound() {
+    fn fetches_count_against_their_bound() {
         let scenes = Scenes::default();
         let asked = Arc::new(Mutex::new(Vec::new()));
         let seen = asked.clone();
-        let read: ReadText = Arc::new(move |(repository, branch, path), left| {
-            lock(&seen).push((
-                repository.to_owned(),
-                branch.to_owned(),
-                path.to_owned(),
-                left,
-            ));
+        let read: Fetch = Arc::new(move |url, left| {
+            lock(&seen).push((url.to_owned(), left));
             Ok("x".repeat(1_000))
         });
         let done = run(
             &scenes,
             (&tenant(), "ana"),
             &scene(),
-            r#"let a = lore("repo", "main", "a.geojson"); let b = lore("repo", "main", "b.geojson"); a.len() + b.len()"#,
+            r#"let a = fetch("https://example.org/a.geojson"); let b = fetch("https://example.org/b.geojson"); a.len() + b.len()"#,
             read,
         )
         .unwrap();
         assert_eq!(done.value, serde_json::json!(2_000));
         let asked = lock(&asked);
-        assert_eq!(asked[0].3, MAX_LORE_BYTES);
-        assert_eq!(asked[1].3, MAX_LORE_BYTES - 1_000);
+        assert_eq!(
+            asked[0],
+            ("https://example.org/a.geojson".to_owned(), MAX_FETCH_BYTES)
+        );
+        assert_eq!(asked[1].1, MAX_FETCH_BYTES - 1_000);
+        // A fetch's failure is the script's, with what answered.
+        let refused: Fetch =
+            Arc::new(|url, _| Err(format!("`{url}` answered 403 Forbidden: denied")));
+        let error = run(
+            &scenes,
+            (&tenant(), "ana"),
+            &scene(),
+            r#"fetch("https://example.org/c")"#,
+            refused,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("403") && error.contains("nothing changed"),
+            "{error}"
+        );
     }
 }

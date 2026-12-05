@@ -1,7 +1,6 @@
 //! Models from Lore: `GET /lore/{repository}/{branch}/{path}` on the app origin reads a
 //! `.glb` file through the Hub's files route as the person whose forwarded token came with
-//! the request, so Lore's rules decide each read, as they decide the USD server's. An
-//! edit's `lore()` reads a text file the same way, as the person who called `edit_scene`. The
+//! the request, so Lore's rules decide each read, as they decide the USD server's. The
 //! route streams the file with Lore's `ETag` and keeps nothing. It serves no other
 //! extension, so the origin that holds the person's session never serves a file a
 //! browser could run.
@@ -71,75 +70,6 @@ impl LoreFiles {
             segments.extend(path.split('/'));
         }
         url
-    }
-
-    /// A UTF-8 text file of `repository` on `branch` at `path`, read as the person whose
-    /// identity and forwarded token came with a tool call, at most `limit` bytes.
-    pub async fn read_text(
-        &self,
-        identity: &HubInternalIdentity,
-        bearer: &ForwardedBearer,
-        (repository, branch, path): (&str, &str, &str),
-        limit: usize,
-    ) -> Result<String, String> {
-        let named = (1..=128).contains(&repository.len())
-            && repository
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            && (1..=255).contains(&branch.len())
-            && !branch.chars().any(char::is_control)
-            && (1..=1024).contains(&path.len())
-            && !path.chars().any(char::is_control)
-            && path
-                .split('/')
-                .all(|segment| !matches!(segment, "" | "." | "..") && !segment.contains('\\'));
-        if !named {
-            return Err(
-                "a file is named by its repository's id, its branch and its path from the top"
-                    .to_owned(),
-            );
-        }
-        let calls = self
-            .calls
-            .as_ref()
-            .ok_or("this instance reads nothing from Lore")?;
-        let token = match calls.for_request(identity, bearer) {
-            Ok(client) => client.hub_bearer().await,
-            Err(error) => Err(error),
-        }
-        .map_err(|error| {
-            tracing::warn!(%error, "no Hub token for an edit's file");
-            "the Hub gave no token to read the file as you".to_owned()
-        })?;
-        let mut answer = self
-            .http
-            .get(self.file_url(&identity.profile, repository, branch, path))
-            .bearer_auth(token.expose())
-            .header(header::ACCEPT, "application/octet-stream")
-            .send()
-            .await
-            .map_err(|error| {
-                tracing::warn!(error = %error.without_url(), "the Hub's files route did not answer");
-                "Lore could not be reached".to_owned()
-            })?;
-        let status = answer.status();
-        if !status.is_success() {
-            return Err(format!("Lore answered {status} for `{path}`"));
-        }
-        let mut body = Vec::new();
-        while let Some(chunk) = answer
-            .chunk()
-            .await
-            .map_err(|_| "the file's transfer broke off".to_owned())?
-        {
-            if body.len() + chunk.len() > limit {
-                return Err(format!(
-                    "`{path}` is longer than the {limit} bytes left to read"
-                ));
-            }
-            body.extend_from_slice(&chunk);
-        }
-        String::from_utf8(body).map_err(|_| format!("`{path}` is not UTF-8 text"))
     }
 }
 

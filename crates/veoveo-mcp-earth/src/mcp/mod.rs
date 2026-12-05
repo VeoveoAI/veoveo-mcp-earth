@@ -20,7 +20,7 @@ use crate::{
         SceneEdit, ViewLink,
     },
     edit,
-    lore::LoreFiles,
+    fetch::Fetcher,
     places::Geocoder,
     scenes::Scenes,
 };
@@ -43,7 +43,7 @@ pub struct EarthMcp {
     app: AppHtml,
     origin: Option<AppOrigin>,
     geocoder: Option<Geocoder>,
-    scenes: Option<(Scenes, LoreFiles)>,
+    scenes: Option<(Scenes, Fetcher)>,
 }
 
 impl EarthMcp {
@@ -58,10 +58,10 @@ impl EarthMcp {
         }
     }
 
-    /// The scenes `edit_scene` edits, the app origin's own, and the Lore its scripts read
-    /// as the person; without them it answers an error.
-    pub fn with_scenes(mut self, scenes: Scenes, lore: LoreFiles) -> Self {
-        self.scenes = Some((scenes, lore));
+    /// The scenes `edit_scene` edits, the app origin's own, and the fetcher its scripts'
+    /// `fetch` uses; without them it answers an error.
+    pub fn with_scenes(mut self, scenes: Scenes, fetcher: Fetcher) -> Self {
+        self.scenes = Some((scenes, fetcher));
         self
     }
 
@@ -70,7 +70,7 @@ impl EarthMcp {
         request: EditSceneRequest,
         context: RequestContext<RoleServer>,
     ) -> Result<SceneEdit, ToolError> {
-        let (scenes, lore) = self
+        let (scenes, fetcher) = self
             .scenes
             .clone()
             .ok_or_else(|| ToolError::Rejected("this server holds no scenes".to_owned()))?;
@@ -80,7 +80,7 @@ impl EarthMcp {
         let bearer = veoveo_hub_sdk::hosting::forwarded_bearer(&context).ok();
         let tenant = identity.authority.tenant.clone();
         let person = identity.actor.id.as_str().to_owned();
-        let read = edit::lore_reader(Some(lore), identity, bearer);
+        let read = edit::fetcher_for(fetcher, identity, bearer);
         tokio::task::spawn_blocking(move || {
             edit::run(&scenes, (&tenant, &person), &scene, &request.script, read)
         })
@@ -159,7 +159,7 @@ static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
             |domain, request, context| async move { domain.open_view(request, context).await },
         )
         .tool::<EditSceneRequest, _, _>(
-            "Edit a scene, the entities and shapes the globe shows, with a Rhai `script`: Earth's measures and shapes (`line`, `polygon`, `circle`, `volume`, `ground`, `geojson`) and `entities()`, `get(id)`, `put(entity)`, `remove(id)` and `lore(repository, branch, path)`. The script's changes apply together when it ends without an error, and not at all otherwise; pages showing the scene see them at once. The skill `draw-earth` gives the functions.",
+            "Edit a scene, the entities and shapes the globe shows, with a Rhai `script`: Earth's types and shapes (`entity`, `position`, `point`, `line`, `polygon`, `circle`, `geojson`, ...) and `entities()`, `get(id)`, `put(entity)`, `remove(id)` and `fetch(url)`. The script's changes apply together when it ends without an error, and not at all otherwise; pages showing the scene see them at once. The skill `draw-earth` gives the functions.",
             policy(),
             |domain, request, context| async move { domain.edit_scene(request, context).await },
         )

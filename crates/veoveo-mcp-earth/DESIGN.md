@@ -329,7 +329,7 @@ The script has [Earth's Rhai](#earths-rhai) and these functions on the scene:
 | `get(id)` | One `Entity`, or `()` |
 | `put(entity)` | Puts an `Entity` in, or replaces the caller's entity with the same `id` |
 | `remove(id)` | Removes the caller's entity, with its children |
-| `lore(repository, branch, path)` | A text file from Lore, read as the person through the Hub's files route, as models are |
+| `fetch(url)` | The body of a GET of `url`, as text |
 
 An `Entity` read from the scene holds its description and its newest `Pose`. An entity that is not a shape is put with a
 `Pose`; a shape's positions place it. A pose an edit sets carries the server's time.
@@ -340,8 +340,16 @@ script fails or a change is refused, the scene stays as it was. The answer, `Sce
 and removed, and the script's last value as JSON. An error names its cause, with the script's line and column when the
 script raised it.
 
-A script is at most 64 KiB and may take 1,000,000 operations, under Axionomy's depth bounds, and read 16 MiB from Lore in
-all. It reads nothing else and writes nothing but the scene. An edit's entities stay until an edit removes them or the
+`fetch` takes any `http` or `https` URL, the standard way to name a file, and follows its redirects. A URL on the
+installation's Hub is sent with the caller's Hub token, which the SDK exchanges for the person's forwarded token as it
+does for models, and its redirects are not followed, so the token reaches the Hub alone; a file in Lore is read as the
+person through the Hub's files route like any other URL. What Earth's sandbox may reach is the installation's network
+policy, which OpenShell enforces; Earth adds no rule and refuses no URL of its own, and a refusal, an unreachable host or
+an answer other than success comes back as the script's error, with the status and the start of the answer. A fetch
+waits 30 s at most, and an edit reads 16 MiB in all.
+
+A script is at most 64 KiB and may take 1,000,000 operations, under Axionomy's depth bounds. It writes nothing but the
+scene. An edit's entities stay until an edit removes them or the
 server restarts.
 
 ### Earth's Rhai
@@ -376,7 +384,7 @@ The measures are on a sphere of the Earth's mean radius, within half a percent o
 same check a `put` makes, so a script loading a dataset can leave a feature out and say why, instead of failing its edit.
 
 Each place adds its own functions: a flight `model()`, the model the driver was given; a camera
-[its types and helpers](#cameras); an edit `entities`, `get`, `put`, `remove` and `lore`. A flight's call may take
+[its types and helpers](#cameras); an edit `entities`, `get`, `put`, `remove` and `fetch`. A flight's call may take
 1,000,000 operations, a camera's 100,000, and an edit 1,000,000 in all. These types and functions are the interface
 scripts are written against, and a change to them is a change to this design.
 
@@ -555,6 +563,9 @@ into a scene with `edit_scene`, and gives Earth's Rhai:
   `skill://earth/{name}/{path}`, its SHA-256 and its size, and `resources/read` with each file's text, under
   `earth.globe.view`.
 - Skill text names the tools as callers see them through the Hub, such as `earth__open_view`.
+- A skill says how to use this server and nothing of another server's or of one installation: its examples fetch public
+  URLs and name no repository, id or host of an installation. A test runs every example in `draw-earth` and fails when
+  the skill names an installation's repository id.
 
 ## Architecture
 
@@ -563,7 +574,7 @@ into a scene with `edit_scene`, and gives Earth's Rhai:
 | Feature | Holds | Depends on |
 |---|---|---|
 | `contract` | `View`, `ViewLink`, `OpenViewRequest`, `EditSceneRequest`, `SceneEdit`, `EarthResource`, `EarthPermission` | `veoveo-types`, the SDK's `contract` feature, Serde and Schemars |
-| `server` (default) | The hosted server, the App, the globe's files, the forwarder, the place search, the scenes and their edits, the models and files from Lore, the usage records, the embedded skills and the binary | The SDK's `server` feature, core's store, usage ledger and skills, `earth-scene` with its `script` feature, Rhai, axum with WebSockets, tower-http, reqwest and rmcp |
+| `server` (default) | The hosted server, the App, the globe's files, the forwarder, the place search, the scenes and their edits, an edit's fetches, the models from Lore, the usage records, the embedded skills and the binary | The SDK's `server` feature, core's store, usage ledger and skills, `earth-scene` with its `script` feature, Rhai, axum with WebSockets, tower-http, reqwest and rmcp |
 
 `crates/earth-viewer` is a binary for `wasm32-unknown-unknown` alone; on any other target it says so and exits.
 
@@ -578,7 +589,8 @@ into a scene with `edit_scene`, and gives Earth's Rhai:
 | `places` | The place search and its usage records |
 | `scenes` | The scenes' channels and what each scene keeps in memory |
 | `edit` | `edit_scene`: a script run against a copy of a scene, and its changes applied together |
-| `lore` | Models and an edit's files read from Lore as the person |
+| `lore` | Models read from Lore as the person |
+| `fetch` | An edit's `fetch`: a GET of any URL, with the caller's Hub token on the Hub's own |
 | `server` | Configuration, registration with the Hub, the database connection, the process instance and serving |
 
 ### Startup
@@ -627,7 +639,8 @@ Its usage records live in core's usage ledger under core's retention. Nothing th
 | `src/globe` unit tests | The page, its files and their gzip copies at the origin's root, with `no-cache` |
 | `tests/mcp.rs` | Discovery, permission refusals, `open_view`'s link with and without a scene, the App's document and its tool link, the registration's app origin, and a skills manifest that names exactly the files under `skills/fly-earth/` and `skills/draw-earth/`, each with the size and SHA-256 of the text a read answers |
 | `tests/forwarder.rs` | The forwarder behind the SDK's authentication against a local stand-in for Google: the browser's `key` dropped and the placeholder added, `session` kept, the answer streamed back, one usage record, for the test user, for a session's opening request and none inside it, refusals that reach nothing, no forwarding without a token, and 503 without the provider. An in-memory ledger stands in for the database |
-| `src/edit` unit tests | Every example in the `draw-earth` skill runs as written, against the Natural Earth files; a dataset's features put by their names and one that cannot draw left out; a script's puts and removals of `Entity`s applied together and read back as `Entity`s by `get` and `entities`; a map is not an `Entity`; a failing script, an edit of a driver's entity or a refused shape leaves the scene as it was; the error's line and column; another person's edit cannot change the caller's entities; a script over its operations is stopped; Lore reads counted against their bound |
+| `src/fetch` unit tests | Only `http` and `https` URLs; any URL's body comes back, its redirects followed, and a refusal, a host that does not answer and a body over its bound come back as errors with what answered; only the Hub's own URLs carry the token, and the Hub's redirect elsewhere is not followed |
+| `src/edit` unit tests | Every example in the `draw-earth` skill runs as written, its URLs answered with the Natural Earth files, and the skill names no repository's id and no `lore`; a dataset's features put by their names and one that cannot draw left out; a script's puts and removals of `Entity`s applied together and read back as `Entity`s by `get` and `entities`; a map is not an `Entity`; a failing script, an edit of a driver's entity or a refused shape leaves the scene as it was; the error's line and column; another person's edit cannot change the caller's entities; a script over its operations is stopped; fetches counted against their bound, and a fetch's failure the script's |
 | `src/scenes` unit tests | An entity belongs to the connection or the person that placed it; a scene with an edit's entities outlives its connections; a description over the scene's bytes is refused; a pose's kind follows the entity's parent; a removal takes the children and their unsent poses; no entity becomes its own ancestor; poses that arrive together are kept up to a second's allowance, and the allowance refills; a joining page hears cameras, then parents before children |
 | `src/lore` unit tests | A model's read on the Hub's files route under the person's profile, each part encoded |
 | `tests/scenes.rs` | A scene's channel over real WebSockets behind the SDK's authentication: no token, no channel; a bad name refused; a driver's entity and newest pose reach a page that joins later and later poses follow; a page cannot move the driver's entity and hears why; a camera script reaches the others; another scene hears nothing; the driver's leaving removes its entity and the camera stays; an `edit_scene` call's shapes and points reach a page already joined and one that joins later, and stay after every connection closes |
