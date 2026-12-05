@@ -4,9 +4,8 @@
 //! script flies in any installation. The script reads nothing and writes nothing but what
 //! it returns; each call may take a million operations.
 use anyhow::{Context, Result, anyhow};
-use earth_scene::{EntityId, Message, ModelRef};
-use rhai::{AST, Dynamic, Engine, Map, Scope};
-use serde_json::Value;
+use earth_scene::{EntityId, Message, ModelRef, script};
+use rhai::{AST, Dynamic, Engine, Scope};
 
 /// The most operations one call of a script may take.
 const MAX_OPERATIONS: u64 = 1_000_000;
@@ -18,8 +17,8 @@ pub struct Flight {
     scope: Scope<'static>,
 }
 
-/// The engine with Earth's Rhai and `model()`, which is `model` as a map, or `()` without
-/// one.
+/// The engine with Earth's Rhai and `model()`, which is `model` as a `Model`, or `()`
+/// without one.
 pub fn engine(model: Option<ModelRef>) -> Engine {
     let mut engine = Engine::new();
     engine.set_max_operations(MAX_OPERATIONS);
@@ -27,18 +26,9 @@ pub fn engine(model: Option<ModelRef>) -> Engine {
     engine.set_max_call_levels(32);
     engine.on_print(|text| eprintln!("script: {text}"));
     engine.on_debug(|text, _, _| eprintln!("script: {text}"));
-    let model: Dynamic = match model {
-        Some(model) => {
-            let mut map = Map::new();
-            map.insert("repository".into(), model.repository.into());
-            map.insert("branch".into(), model.branch.into());
-            map.insert("path".into(), model.path.into());
-            map.into()
-        }
-        None => Dynamic::UNIT,
-    };
+    let model: Dynamic = model.map_or(Dynamic::UNIT, Dynamic::from);
     engine.register_fn("model", move || model.clone());
-    earth_scene::script::register(&mut engine);
+    script::register(&mut engine);
     engine
 }
 
@@ -56,7 +46,7 @@ impl Flight {
         })
     }
 
-    /// The script's entities, each an `entity` message.
+    /// The script's entities, each an `Entity` it gave as an `entity` message.
     pub fn entities(&mut self) -> Result<Vec<Message>> {
         let entities: Dynamic = self
             .engine
@@ -66,12 +56,22 @@ impl Flight {
             .into_typed_array::<Dynamic>()
             .map_err(|kind| anyhow!("`entities()` returns an array, not {kind}"))?;
         entities
-            .into_iter()
-            .map(|entity| message("entity", entity, None))
+            .iter()
+            .map(|value| {
+                let entity = script::entity_of(value)
+                    .map_err(|error| anyhow!("`entities()` gave {error}"))?;
+                if entity.pose.is_some() {
+                    return Err(anyhow!(
+                        "`{}` takes its poses from `pose(id, t)`, not from `entities()`",
+                        entity.entity.id
+                    ));
+                }
+                Ok(Message::Entity(entity.entity))
+            })
             .collect()
     }
 
-    /// Where `id` is at `t`, a `pose` message.
+    /// Where `id` is at `t`: the `Pose` the script gave, as a `pose` message.
     pub fn pose(&mut self, id: &EntityId, t: f64) -> Result<Message> {
         let pose: Dynamic = self
             .engine
@@ -82,24 +82,12 @@ impl Flight {
                 (id.as_str().to_owned(), t),
             )
             .map_err(|error| anyhow!("`pose({id}, {t})` failed: {error}"))?;
-        message("pose", pose, Some((id, t)))
+        let pose =
+            script::pose_of(&pose).map_err(|error| anyhow!("`pose({id}, {t})` gave {error}"))?;
+        pose.message(id, t)
+            .map(Message::Pose)
+            .with_context(|| format!("the pose of `{id}` at {t}"))
     }
-}
-
-/// A script's map as the message `kind`, with the pose's `id` and `t` when it is one,
-/// checked as the server checks it.
-fn message(kind: &str, value: Dynamic, pose: Option<(&EntityId, f64)>) -> Result<Message> {
-    let value: Value =
-        rhai::serde::from_dynamic(&value).map_err(|error| anyhow!("a {kind} is a map: {error}"))?;
-    let Value::Object(mut fields) = value else {
-        return Err(anyhow!("a {kind} is a map"));
-    };
-    fields.insert("type".to_owned(), kind.into());
-    if let Some((id, t)) = pose {
-        fields.insert("id".to_owned(), id.as_str().into());
-        fields.insert("t".to_owned(), t.into());
-    }
-    Message::parse(&Value::Object(fields).to_string()).with_context(|| format!("a {kind}"))
 }
 
 #[cfg(test)]
@@ -238,13 +226,16 @@ mod tests {
     #[test]
     fn a_script_s_mistakes_are_named() {
         assert!(Flight::new("fn entities( {", None).is_err());
-        let mut flight = Flight::new(r#"fn entities() { [#{id: "has space"}] }"#, None).unwrap();
+        let mut flight = Flight::new(r#"fn entities() { [entity("has space")] }"#, None).unwrap();
         assert!(flight.entities().is_err());
+        let mut maps = Flight::new(r#"fn entities() { [#{id: "a"}] }"#, None).unwrap();
+        let error = maps.entities().unwrap_err().to_string();
+        assert!(error.contains("an Entity"), "{error}");
         let mut endless = Flight::new("fn entities() { loop {} }", None).unwrap();
         let error = endless.entities().unwrap_err().to_string();
         assert!(error.contains("entities"), "{error}");
         let mut flight = Flight::new(
-            r#"fn entities() { [] } fn pose(id, t) { #{lat: 91, lon: 0} }"#,
+            r#"fn entities() { [] } fn pose(id, t) { pose(position(91, 0)) }"#,
             None,
         )
         .unwrap();

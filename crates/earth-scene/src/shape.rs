@@ -1,5 +1,5 @@
-//! A shape: GeoJSON's geometry (RFC 7946), `LineString`, `MultiLineString`, `Polygon` and
-//! `MultiPolygon`, and Earth's `Circle`, with Earth's fields for its height beside
+//! A shape: GeoJSON's geometry (RFC 7946), `Point`, `LineString`, `MultiLineString`,
+//! `Polygon` and `MultiPolygon`, and Earth's `Circle`, with Earth's fields for its height beside
 //! GeoJSON's: `altitudeMode`, KML's `absolute` or `clampToGround`, and `floor` and
 //! `ceiling`, which make an area a volume. A shape is read from a JSON value field by field,
 //! never through Serde's tagged enums, as the messages are.
@@ -25,6 +25,8 @@ pub struct Position {
 /// What a shape is.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Geometry {
+    /// A place: the shape's dot and label.
+    Point(Position),
     LineString(Vec<Position>),
     MultiLineString(Vec<Vec<Position>>),
     /// Rings: the outline, then its holes, each closed.
@@ -74,7 +76,8 @@ fn array<'a>(value: &'a Value, what: &str) -> Result<&'a Vec<Value>, SceneError>
 }
 
 impl Position {
-    fn read(value: &Value) -> Result<Self, SceneError> {
+    /// A position from GeoJSON's `[lon, lat]` or `[lon, lat, alt]`, within its bounds.
+    pub fn read(value: &Value) -> Result<Self, SceneError> {
         let numbers = array(value, "a position")?;
         if !(2..=3).contains(&numbers.len()) {
             return Err(unreadable(
@@ -103,7 +106,7 @@ impl Position {
         Ok(position)
     }
 
-    fn value(&self) -> Value {
+    pub fn value(&self) -> Value {
         match self.alt {
             Some(alt) => json!([self.lon, self.lat, alt]),
             None => json!([self.lon, self.lat]),
@@ -111,7 +114,7 @@ impl Position {
     }
 
     /// The unit direction from the Earth's centre, on a sphere.
-    fn direction(&self) -> [f64; 3] {
+    pub fn direction(&self) -> [f64; 3] {
         let (sin_lat, cos_lat) = self.lat.to_radians().sin_cos();
         let (sin_lon, cos_lon) = self.lon.to_radians().sin_cos();
         [cos_lat * cos_lon, cos_lat * sin_lon, sin_lat]
@@ -164,6 +167,7 @@ impl Geometry {
     /// Every position, a circle's centre for a circle.
     pub fn positions(&self) -> Vec<Position> {
         match self {
+            Self::Point(position) => vec![*position],
             Self::LineString(line) => line.clone(),
             Self::MultiLineString(lines) | Self::Polygon(lines) => lines.concat(),
             Self::MultiPolygon(polygons) => polygons.iter().flat_map(|p| p.concat()).collect(),
@@ -183,11 +187,49 @@ impl Geometry {
     pub fn first(&self) -> Position {
         self.positions()[0]
     }
+
+    /// Its parts, each a line's or an area's positions, a circle's centre or a point.
+    pub fn parts(&self) -> Vec<Vec<Position>> {
+        match self {
+            Self::Point(position) => vec![vec![*position]],
+            Self::LineString(line) => vec![line.clone()],
+            Self::MultiLineString(lines) => lines.clone(),
+            Self::Polygon(rings) => vec![rings.concat()],
+            Self::MultiPolygon(polygons) => polygons.iter().map(|rings| rings.concat()).collect(),
+            Self::Circle { center, .. } => vec![vec![*center]],
+        }
+    }
+
+    /// Its GeoJSON `type`, or Earth's `Circle`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Point(_) => "Point",
+            Self::LineString(_) => "LineString",
+            Self::MultiLineString(_) => "MultiLineString",
+            Self::Polygon(_) => "Polygon",
+            Self::MultiPolygon(_) => "MultiPolygon",
+            Self::Circle { .. } => "Circle",
+        }
+    }
 }
 
 impl Shape {
     /// A shape from its JSON object, checked against its bounds.
     pub fn read(value: &Value) -> Result<Self, SceneError> {
+        let shape = Self::parse(value)?;
+        shape.check()?;
+        Ok(shape)
+    }
+
+    /// Why Earth would refuse to draw it, or `None`.
+    pub fn problem(&self) -> Option<String> {
+        self.check().err().map(|error| error.to_string())
+    }
+
+    /// A shape from its JSON object as it is written, its positions in range and its rings
+    /// closed, but not yet checked as Earth draws it: a dataset's two-dimensional area reads
+    /// before a script puts it on the ground.
+    pub fn parse(value: &Value) -> Result<Self, SceneError> {
         let Value::Object(fields) = value else {
             return Err(unreadable("a shape is a JSON object"));
         };
@@ -219,6 +261,7 @@ impl Shape {
                 .ok_or_else(|| unreadable("a shape has its `coordinates`"))
         };
         let geometry = match fields["type"].as_str().unwrap_or_default() {
+            "Point" => Geometry::Point(Position::read(coordinates()?)?),
             "LineString" => Geometry::LineString(line(coordinates()?)?),
             "MultiLineString" => Geometry::MultiLineString(
                 array(coordinates()?, "lines")?
@@ -252,7 +295,7 @@ impl Shape {
             }
             other => {
                 return Err(unreadable(format!(
-                    "a shape is a LineString, MultiLineString, Polygon, MultiPolygon or Circle, not `{other}`"
+                    "a shape is a Point, LineString, MultiLineString, Polygon, MultiPolygon or Circle, not `{other}`"
                 )));
             }
         };
@@ -292,16 +335,17 @@ impl Shape {
                 ));
             }
         };
-        let shape = Self {
+        Ok(Self {
             geometry,
             altitude_mode,
             volume,
-        };
-        shape.check()?;
-        Ok(shape)
+        })
     }
 
-    fn check(&self) -> Result<(), SceneError> {
+    /// Whether Earth draws it: a volume an area and `absolute`, every position of an
+    /// `absolute` shape with its altitude, and each part within [`MAX_SPREAD_DEG`] of its
+    /// own middle.
+    pub fn check(&self) -> Result<(), SceneError> {
         if self.volume.is_some() {
             if !self.geometry.is_area() {
                 return Err(unreadable("only an area is a volume"));
@@ -321,25 +365,27 @@ impl Shape {
                 "every position of an `absolute` shape has its altitude, `[lon, lat, alt]`, except in a volume",
             ));
         }
-        // Every position within MAX_SPREAD_DEG of the middle of them all.
-        let sum = positions.iter().fold([0.0; 3], |sum, position| {
-            let d = position.direction();
-            [sum[0] + d[0], sum[1] + d[1], sum[2] + d[2]]
-        });
-        let length = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]).sqrt();
+        // Each part within MAX_SPREAD_DEG of its own middle.
         let least = MAX_SPREAD_DEG.to_radians().cos();
-        let spread = |position: &Position| {
-            let d = position.direction();
-            (d[0] * sum[0] + d[1] * sum[1] + d[2] * sum[2]) / length
-        };
         let circle_reach = match self.geometry {
             Geometry::Circle { radius, .. } => (radius / geo::MEAN_RADIUS_M).cos(),
             _ => 1.0,
         };
-        if length < 1e-9 || positions.iter().any(|p| spread(p) * circle_reach < least) {
-            return Err(unreadable(
-                "a shape's positions lie within 80° of its middle",
-            ));
+        for part in self.geometry.parts() {
+            let sum = part.iter().fold([0.0; 3], |sum, position| {
+                let d = position.direction();
+                [sum[0] + d[0], sum[1] + d[1], sum[2] + d[2]]
+            });
+            let length = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]).sqrt();
+            let spread = |position: &Position| {
+                let d = position.direction();
+                (d[0] * sum[0] + d[1] * sum[1] + d[2] * sum[2]) / length
+            };
+            if length < 1e-9 || part.iter().any(|p| spread(p) * circle_reach < least) {
+                return Err(unreadable(
+                    "each line and area of a shape lies within 80° of its own middle",
+                ));
+            }
         }
         Ok(())
     }
@@ -348,6 +394,7 @@ impl Shape {
     pub fn value(&self) -> Value {
         let mut fields = Map::new();
         let (kind, coordinates) = match &self.geometry {
+            Geometry::Point(position) => ("Point", Some(position.value())),
             Geometry::LineString(line) => ("LineString", Some(positions_value(line))),
             Geometry::MultiLineString(lines) => ("MultiLineString", Some(rings_value(lines))),
             Geometry::Polygon(rings) => ("Polygon", Some(rings_value(rings))),

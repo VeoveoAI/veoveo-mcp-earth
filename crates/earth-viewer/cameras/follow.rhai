@@ -16,5 +16,5 @@ fn frame(input, scene) {
     this.pitch = clamp(this.pitch - input.drag.y * 0.25, -89.0, 10.0);
     this.range = clamp(this.range * exp(-input.wheel * 0.15), 5.0, 100000.0);
     this.heading = ease_angle(this.heading, entity.heading, input.dt, 0.5);
-    look_at(entity.lat, entity.lon, entity.alt, this.range, this.heading + this.turn, this.pitch)
+    look_at(entity.position, this.range, this.heading + this.turn, this.pitch)
 }

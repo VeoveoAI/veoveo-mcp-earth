@@ -4,16 +4,15 @@
 //! add more or replace them by name. A script defines `title()`, optionally
 //! `options(scene, target)`, `start(scene, target, option)`, which gives its state or `()`
 //! when it does not apply, and `frame(input, scene)`, called every frame with its state as
-//! `this`, which gives a camera `#{lat, lon, alt, heading, pitch, roll, fov}` or `()` to
-//! hand the camera back. It reads nothing and writes nothing but what it returns, and each
-//! call may take 100,000 operations.
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex, PoisonError},
-};
+//! `this`, which gives a `Camera` or `()` to hand the camera back. What the globe gives a
+//! script is typed, as Earth's Rhai is: a `Scene` of `SeenEntity`s, an `Input` and
+//! `Camera`s, never maps standing in for them. A script reads nothing and writes nothing but
+//! what it returns, and each call may take 100,000 operations.
+use std::{collections::BTreeMap, sync::Arc};
 
 use bevy::math::{DQuat, DVec3};
-use rhai::{AST, CallFnOptions, Dynamic, Engine, EvalAltResult, Map, Scope};
+use earth_scene::{Position, script};
+use rhai::{AST, Array, CallFnOptions, Dynamic, Engine, EvalAltResult, ImmutableString, Scope};
 
 use crate::{
     attitude,
@@ -23,6 +22,8 @@ use crate::{
 
 /// The most operations one call of a camera script may take.
 const MAX_OPERATIONS: u64 = 100_000;
+/// A camera's field of view when a script names none, degrees.
+const DEFAULT_FOV_DEG: f64 = 60.0;
 /// The globe's own cameras, by name.
 const BUILT_IN: [(&str, &str); 4] = [
     ("follow", include_str!("../cameras/follow.rhai")),
@@ -40,7 +41,7 @@ pub struct Mount {
     pub fov_deg: f64,
 }
 
-/// An entity as a camera script sees it.
+/// An entity as a camera script sees it, the type `SeenEntity`.
 #[derive(Debug, Clone)]
 pub struct Seen {
     pub id: String,
@@ -53,7 +54,22 @@ pub struct Seen {
     pub mounts: BTreeMap<String, Mount>,
 }
 
-/// What a camera script reads each frame besides its state.
+impl Seen {
+    fn position(&self) -> Position {
+        let (lat, lon, alt) = geo::geodetic(self.pos);
+        Position {
+            lat,
+            lon,
+            alt: Some(alt),
+        }
+    }
+
+    fn attitude(&self) -> (f64, f64, f64) {
+        attitude::of_body(self.pos, self.rot)
+    }
+}
+
+/// What a camera script reads each frame besides its state, the type `Input`.
 #[derive(Debug, Clone, Default)]
 pub struct Input {
     pub dt: f64,
@@ -62,6 +78,93 @@ pub struct Input {
     /// Wheel notches, toward the screen positive.
     pub wheel: f64,
     pub keys: Vec<String>,
+}
+
+/// The pointer's drag, the type `Drag`.
+#[derive(Debug, Clone, Copy)]
+struct Drag {
+    x: f64,
+    y: f64,
+}
+
+/// The scene a camera script reads, the type `Scene`.
+#[derive(Debug, Clone)]
+struct SceneView {
+    t: f64,
+    camera: Camera,
+    entities: Entities,
+}
+
+/// The scene's entities by `id`, the type `SceneEntities`.
+#[derive(Debug, Clone)]
+struct Entities(Arc<BTreeMap<String, Seen>>);
+
+/// A camera, the type `Camera`: where it stands, how it is turned, and its field of view.
+/// Each field is checked within a view's bounds where it is set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Camera {
+    lat: f64,
+    lon: f64,
+    alt: f64,
+    heading: f64,
+    pitch: f64,
+    roll: f64,
+    fov: f64,
+}
+
+impl Camera {
+    fn of(pose: &Pose, fov: f64) -> Self {
+        let (lat, lon, alt) = geo::geodetic(pose.pos);
+        let (heading, pitch, roll) = attitude::of_camera(pose);
+        Self {
+            lat,
+            lon,
+            alt,
+            heading,
+            pitch,
+            roll,
+            fov,
+        }
+    }
+
+    /// Where it puts the camera, when every field is within a view's bounds.
+    fn shot(&self) -> Result<Shot, String> {
+        let Self {
+            lat,
+            lon,
+            alt,
+            heading,
+            pitch,
+            roll,
+            fov,
+        } = *self;
+        let finite = [lat, lon, alt, heading, pitch, roll, fov]
+            .iter()
+            .all(|value| value.is_finite());
+        if !finite
+            || !(-90.0..=90.0).contains(&lat)
+            || !(-1_000.0..=crate::camera::HIGHEST_M).contains(&alt)
+            || !(1.0..=120.0).contains(&fov)
+        {
+            return Err(format!("the camera is outside a view's bounds: {self:?}"));
+        }
+        let lon = (lon + 180.0).rem_euclid(360.0) - 180.0;
+        Ok(Shot {
+            pose: attitude::camera(lat, lon, alt, heading, pitch.clamp(-90.0, 90.0), roll),
+            fov_deg: fov,
+        })
+    }
+
+    /// Set one field, refused when it leaves the camera outside a view's bounds.
+    fn set(&mut self, change: impl FnOnce(&mut Self)) -> Result<(), Box<EvalAltResult>> {
+        let mut changed = *self;
+        change(&mut changed);
+        changed
+            .shot()
+            .map_err(|error| -> Box<EvalAltResult> { error.into() })?;
+        *self = changed;
+        Ok(())
+    }
 }
 
 /// Where a script put the camera.
@@ -96,80 +199,145 @@ struct Active {
     state: Dynamic,
 }
 
-/// The entities the helpers `mount` and `offset` read this frame.
-type Table = Arc<Mutex<BTreeMap<String, Seen>>>;
-
 /// The camera scripts and the one running.
 #[derive(bevy::prelude::Resource)]
 pub struct CameraHost {
     engine: Engine,
-    table: Table,
     scripts: BTreeMap<String, Script>,
     active: Option<Active>,
 }
 
-/// A number a script may have written as an integer.
 fn number(value: &Dynamic) -> Result<f64, Box<EvalAltResult>> {
-    value
-        .as_float()
-        .or_else(|_| value.as_int().map(|value| value as f64))
-        .map_err(|kind| format!("a number, not {kind}").into())
+    script::number(value)
 }
 
-fn field(map: &Map, name: &str) -> Result<f64, Box<EvalAltResult>> {
-    number(map.get(name).ok_or_else(|| format!("no `{name}`"))?)
+fn optional_text(value: &Option<String>) -> Dynamic {
+    value.clone().map_or(Dynamic::UNIT, Dynamic::from)
 }
 
-/// A camera's pose as a script's map.
-fn camera_map(pose: &Pose, fov_deg: f64) -> Map {
-    let (lat, lon, alt) = geo::geodetic(pose.pos);
-    let (heading, pitch, roll) = attitude::of_camera(pose);
-    let mut map = Map::new();
-    for (name, value) in [
-        ("lat", lat),
-        ("lon", lon),
-        ("alt", alt),
-        ("heading", heading),
-        ("pitch", pitch),
-        ("roll", roll),
-        ("fov", fov_deg),
-    ] {
-        map.insert(name.into(), value.into());
+fn look_at(
+    target: DVec3,
+    range: &Dynamic,
+    heading: &Dynamic,
+    pitch: &Dynamic,
+) -> Result<Camera, Box<EvalAltResult>> {
+    let pose = Pose::look_at(&Look {
+        target,
+        range: number(range)?.max(0.1),
+        heading: number(heading)?,
+        pitch: number(pitch)?.clamp(-90.0, 90.0),
+    });
+    Ok(Camera::of(&pose, DEFAULT_FOV_DEG))
+}
+
+fn register_types(engine: &mut Engine) {
+    engine
+        .register_type_with_name::<SceneView>("Scene")
+        .register_get("t", |scene: &mut SceneView| scene.t)
+        .register_get("camera", |scene: &mut SceneView| scene.camera)
+        .register_get("entities", |scene: &mut SceneView| scene.entities.clone());
+    engine
+        .register_type_with_name::<Entities>("SceneEntities")
+        .register_indexer_get(|entities: &mut Entities, id: ImmutableString| {
+            entities
+                .0
+                .get(id.as_str())
+                .cloned()
+                .map_or(Dynamic::UNIT, Dynamic::from)
+        })
+        .register_fn("len", |entities: &mut Entities| entities.0.len() as i64)
+        .register_get("ids", |entities: &mut Entities| -> Array {
+            entities.0.keys().cloned().map(Dynamic::from).collect()
+        });
+    engine
+        .register_type_with_name::<Seen>("SeenEntity")
+        .register_get("id", |seen: &mut Seen| seen.id.clone())
+        .register_get("position", |seen: &mut Seen| seen.position())
+        .register_get("lat", |seen: &mut Seen| seen.position().lat)
+        .register_get("lon", |seen: &mut Seen| seen.position().lon)
+        .register_get("alt", |seen: &mut Seen| {
+            seen.position().alt.unwrap_or_default()
+        })
+        .register_get("heading", |seen: &mut Seen| seen.attitude().0)
+        .register_get("pitch", |seen: &mut Seen| seen.attitude().1)
+        .register_get("roll", |seen: &mut Seen| seen.attitude().2)
+        .register_get("parent", |seen: &mut Seen| optional_text(&seen.parent))
+        .register_get("label", |seen: &mut Seen| optional_text(&seen.label))
+        .register_get("props", |seen: &mut Seen| {
+            script::dynamic(&serde_json::Value::Object(seen.props.clone()))
+        })
+        .register_get("mounts", |seen: &mut Seen| -> Array {
+            seen.mounts.keys().cloned().map(Dynamic::from).collect()
+        });
+    engine
+        .register_type_with_name::<Input>("Input")
+        .register_get("dt", |input: &mut Input| input.dt)
+        .register_get("drag", |input: &mut Input| Drag {
+            x: input.drag.0,
+            y: input.drag.1,
+        })
+        .register_get("wheel", |input: &mut Input| input.wheel)
+        .register_get("keys", |input: &mut Input| -> Array {
+            input.keys.iter().cloned().map(Dynamic::from).collect()
+        });
+    engine
+        .register_type_with_name::<Drag>("Drag")
+        .register_get("x", |drag: &mut Drag| drag.x)
+        .register_get("y", |drag: &mut Drag| drag.y);
+    engine
+        .register_type_with_name::<Camera>("Camera")
+        .register_get("position", |c: &mut Camera| Position {
+            lat: c.lat,
+            lon: c.lon,
+            alt: Some(c.alt),
+        })
+        .register_set("position", |c: &mut Camera, at: Position| {
+            c.set(|c| {
+                c.lat = at.lat;
+                c.lon = at.lon;
+                c.alt = at.alt.unwrap_or(c.alt);
+            })
+        });
+    macro_rules! field {
+        ($name:literal, $field:ident) => {
+            engine
+                .register_get($name, |c: &mut Camera| c.$field)
+                .register_set($name, |c: &mut Camera, value: Dynamic| {
+                    let value = number(&value)?;
+                    c.set(|c| c.$field = value)
+                });
+        };
     }
-    map
+    field!("lat", lat);
+    field!("lon", lon);
+    field!("alt", alt);
+    field!("heading", heading);
+    field!("pitch", pitch);
+    field!("roll", roll);
+    field!("fov", fov);
 }
 
-/// A script's camera map as a pose and a field of view, when it is within a view's bounds.
-fn shot(map: &Map, fallback_fov: f64) -> Result<Shot, String> {
-    let get = |name| field(map, name).map_err(|error| error.to_string());
-    let (lat, lon, alt) = (get("lat")?, get("lon")?, get("alt")?);
-    let (heading, pitch) = (get("heading")?, get("pitch")?);
-    let roll = get("roll").unwrap_or(0.0);
-    let fov_deg = get("fov").unwrap_or(fallback_fov);
-    let finite = [lat, lon, alt, heading, pitch, roll, fov_deg]
-        .iter()
-        .all(|value| value.is_finite());
-    if !finite
-        || !(-90.0..=90.0).contains(&lat)
-        || !(-1_000.0..=crate::camera::HIGHEST_M).contains(&alt)
-        || !(1.0..=120.0).contains(&fov_deg)
-    {
-        return Err(format!("the camera is outside a view's bounds: {map:?}"));
-    }
-    let lon = (lon + 180.0).rem_euclid(360.0) - 180.0;
-    Ok(Shot {
-        pose: attitude::camera(lat, lon, alt, heading, pitch.clamp(-90.0, 90.0), roll),
-        fov_deg,
-    })
-}
-
-fn engine(table: &Table) -> Engine {
+fn engine() -> Engine {
     let mut engine = Engine::new();
     engine.set_max_operations(MAX_OPERATIONS);
     engine.set_max_expr_depths(64, 32);
     engine.set_max_call_levels(32);
     engine.on_print(|_| {});
     engine.on_debug(|_, _, _| {});
+    // Earth's types, measures and shapes, as flights and edits have them.
+    script::register(&mut engine);
+    register_types(&mut engine);
+    engine.register_fn(
+        "look_at",
+        |at: Position,
+         range: Dynamic,
+         heading: Dynamic,
+         pitch: Dynamic|
+         -> Result<Camera, Box<EvalAltResult>> {
+            let target = geo::ecef(at.lat, at.lon, at.alt.unwrap_or(0.0));
+            look_at(target, &range, &heading, &pitch)
+        },
+    );
     engine.register_fn(
         "look_at",
         |lat: Dynamic,
@@ -178,25 +346,21 @@ fn engine(table: &Table) -> Engine {
          range: Dynamic,
          heading: Dynamic,
          pitch: Dynamic|
-         -> Result<Map, Box<EvalAltResult>> {
-            let pose = Pose::look_at(&Look {
-                target: geo::ecef(number(&lat)?, number(&lon)?, number(&alt)?),
-                range: number(&range)?.max(0.1),
-                heading: number(&heading)?,
-                pitch: number(&pitch)?.clamp(-90.0, 90.0),
-            });
-            Ok(camera_map(&pose, 60.0))
+         -> Result<Camera, Box<EvalAltResult>> {
+            let target = geo::ecef(number(&lat)?, number(&lon)?, number(&alt)?);
+            look_at(target, &range, &heading, &pitch)
         },
     );
     engine.register_fn(
         "look_around",
-        |camera: Map,
+        |camera: Camera,
          yaw: Dynamic,
          rise: Dynamic,
          fov: Dynamic|
-         -> Result<Map, Box<EvalAltResult>> {
-            let base =
-                shot(&camera, 60.0).map_err(|error| -> Box<EvalAltResult> { error.into() })?;
+         -> Result<Camera, Box<EvalAltResult>> {
+            let base = camera
+                .shot()
+                .map_err(|error| -> Box<EvalAltResult> { error.into() })?;
             let turned = base.pose.rot
                 * DQuat::from_rotation_y(number(&yaw)?.to_radians())
                 * DQuat::from_rotation_x(number(&rise)?.to_radians());
@@ -204,58 +368,35 @@ fn engine(table: &Table) -> Engine {
                 pos: base.pose.pos,
                 rot: turned.normalize(),
             };
-            Ok(camera_map(&pose, number(&fov)?))
+            Ok(Camera::of(&pose, number(&fov)?))
         },
     );
-    let mounts = table.clone();
-    engine.register_fn(
-        "mount",
-        move |entity: Map, name: &str| -> Result<Dynamic, Box<EvalAltResult>> {
-            let id = entity
-                .get("id")
-                .and_then(|id| id.clone().into_string().ok())
-                .ok_or("an entity has an `id`")?;
-            let table = mounts.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some((seen, mount)) = table
-                .get(&id)
-                .and_then(|seen| seen.mounts.get(name).map(|mount| (seen, mount)))
-            else {
-                return Ok(Dynamic::UNIT);
-            };
-            let pose = Pose {
-                pos: seen.pos + seen.rot * mount.offset,
-                rot: (seen.rot * mount.rot).normalize(),
-            };
-            Ok(camera_map(&pose, mount.fov_deg).into())
-        },
-    );
-    let offsets = table.clone();
+    engine.register_fn("mount", |entity: Seen, name: &str| -> Dynamic {
+        let Some(mount) = entity.mounts.get(name) else {
+            return Dynamic::UNIT;
+        };
+        let pose = Pose {
+            pos: entity.pos + entity.rot * mount.offset,
+            rot: (entity.rot * mount.rot).normalize(),
+        };
+        Dynamic::from(Camera::of(&pose, mount.fov_deg))
+    });
     engine.register_fn(
         "offset",
-        move |entity: Map,
-              x: Dynamic,
-              y: Dynamic,
-              z: Dynamic|
-              -> Result<Dynamic, Box<EvalAltResult>> {
-            let id = entity
-                .get("id")
-                .and_then(|id| id.clone().into_string().ok())
-                .ok_or("an entity has an `id`")?;
-            let table = offsets.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(seen) = table.get(&id) else {
-                return Ok(Dynamic::UNIT);
-            };
-            let point = seen.pos + seen.rot * DVec3::new(number(&x)?, number(&y)?, number(&z)?);
+        |entity: Seen,
+         x: Dynamic,
+         y: Dynamic,
+         z: Dynamic|
+         -> Result<Position, Box<EvalAltResult>> {
+            let point = entity.pos + entity.rot * DVec3::new(number(&x)?, number(&y)?, number(&z)?);
             let (lat, lon, alt) = geo::geodetic(point);
-            let mut map = Map::new();
-            map.insert("lat".into(), lat.into());
-            map.insert("lon".into(), lon.into());
-            map.insert("alt".into(), alt.into());
-            Ok(map.into())
+            Ok(Position {
+                lat,
+                lon,
+                alt: Some(alt),
+            })
         },
     );
-    // Earth's measures and shapes, as flights and edits have them.
-    earth_scene::script::register(&mut engine);
     engine.register_fn(
         "ease_angle",
         |from: Dynamic,
@@ -286,10 +427,8 @@ fn engine(table: &Table) -> Engine {
 
 impl Default for CameraHost {
     fn default() -> Self {
-        let table = Table::default();
         let mut host = Self {
-            engine: engine(&table),
-            table,
+            engine: engine(),
             scripts: BTreeMap::new(),
             active: None,
         };
@@ -334,53 +473,17 @@ impl CameraHost {
         self.active = None;
     }
 
-    /// The scene as scripts see it, and the table the helpers read, for this frame.
-    fn scene(&self, seen: &[Seen], camera: &Pose, fov_deg: f64, t: f64) -> Dynamic {
-        let mut entities = Map::new();
-        for entity in seen {
-            let (lat, lon, alt) = geo::geodetic(entity.pos);
-            let (heading, pitch, roll) = attitude::of_body(entity.pos, entity.rot);
-            let mut map = Map::new();
-            map.insert("id".into(), entity.id.clone().into());
-            for (name, value) in [
-                ("lat", lat),
-                ("lon", lon),
-                ("alt", alt),
-                ("heading", heading),
-                ("pitch", pitch),
-                ("roll", roll),
-            ] {
-                map.insert(name.into(), value.into());
-            }
-            map.insert(
-                "parent".into(),
-                entity.parent.clone().map_or(Dynamic::UNIT, Dynamic::from),
-            );
-            map.insert(
-                "label".into(),
-                entity.label.clone().map_or(Dynamic::UNIT, Dynamic::from),
-            );
-            map.insert(
-                "props".into(),
-                rhai::serde::to_dynamic(&entity.props).unwrap_or(Dynamic::UNIT),
-            );
-            let mounts: rhai::Array = entity
-                .mounts
-                .keys()
-                .map(|name| Dynamic::from(name.clone()))
-                .collect();
-            map.insert("mounts".into(), mounts.into());
-            entities.insert(entity.id.as_str().into(), map.into());
-        }
-        *self.table.lock().unwrap_or_else(PoisonError::into_inner) = seen
-            .iter()
-            .map(|entity| (entity.id.clone(), entity.clone()))
-            .collect();
-        let mut scene = Map::new();
-        scene.insert("t".into(), t.into());
-        scene.insert("camera".into(), camera_map(camera, fov_deg).into());
-        scene.insert("entities".into(), entities.into());
-        scene.into()
+    /// The scene as scripts see it this frame.
+    fn scene(seen: &[Seen], camera: &Pose, fov_deg: f64, t: f64) -> Dynamic {
+        Dynamic::from(SceneView {
+            t,
+            camera: Camera::of(camera, fov_deg),
+            entities: Entities(Arc::new(
+                seen.iter()
+                    .map(|entity| (entity.id.clone(), entity.clone()))
+                    .collect(),
+            )),
+        })
     }
 
     /// The cameras a person may choose for `target`, or with no entity selected.
@@ -391,7 +494,7 @@ impl CameraHost {
         camera: &Pose,
         fov_deg: f64,
     ) -> Vec<Listed> {
-        let scene = self.scene(seen, camera, fov_deg, 0.0);
+        let scene = Self::scene(seen, camera, fov_deg, 0.0);
         let target: Dynamic = target.map_or(Dynamic::UNIT, |target| target.to_owned().into());
         let mut listed = Vec::new();
         for (name, script) in &self.scripts {
@@ -446,7 +549,7 @@ impl CameraHost {
         camera: &Pose,
         fov_deg: f64,
     ) -> Result<(), String> {
-        let scene = self.scene(seen, camera, fov_deg, 0.0);
+        let scene = Self::scene(seen, camera, fov_deg, 0.0);
         let script = self
             .scripts
             .get(&choice.name)
@@ -481,18 +584,9 @@ impl CameraHost {
         fov_deg: f64,
         t: f64,
     ) -> Option<Result<Shot, String>> {
-        let scene = self.scene(seen, camera, fov_deg, t);
+        let scene = Self::scene(seen, camera, fov_deg, t);
         let active = self.active.as_mut()?;
         let script = self.scripts.get(&active.choice.name)?;
-        let mut input_map = Map::new();
-        input_map.insert("dt".into(), input.dt.into());
-        let mut drag = Map::new();
-        drag.insert("x".into(), input.drag.0.into());
-        drag.insert("y".into(), input.drag.1.into());
-        input_map.insert("drag".into(), drag.into());
-        input_map.insert("wheel".into(), input.wheel.into());
-        let keys: rhai::Array = input.keys.iter().cloned().map(Dynamic::from).collect();
-        input_map.insert("keys".into(), keys.into());
         let options = CallFnOptions::new()
             .eval_ast(false)
             .bind_this_ptr(&mut active.state);
@@ -501,15 +595,19 @@ impl CameraHost {
             &mut Scope::new(),
             &script.ast,
             "frame",
-            (Dynamic::from(input_map), scene),
+            (Dynamic::from(input.clone()), scene),
         );
+        let name = &active.choice.name;
         let outcome = match result {
-            Err(error) => Err(format!("camera `{}` failed: {error}", active.choice.name)),
-            Ok(value) if value.is_unit() => Err(format!("camera `{}` ended", active.choice.name)),
-            Ok(value) => match value.try_cast::<Map>() {
-                Some(map) => shot(&map, fov_deg),
-                None => Err(format!("camera `{}` gave no camera", active.choice.name)),
-            },
+            Err(error) => Err(format!("camera `{name}` failed: {error}")),
+            Ok(value) if value.is_unit() => Err(format!("camera `{name}` ended")),
+            Ok(value) => {
+                let kind = value.type_name();
+                match value.try_cast::<Camera>() {
+                    Some(camera) => camera.shot(),
+                    None => Err(format!("camera `{name}` gave a {kind}, not a Camera or ()")),
+                }
+            }
         };
         if outcome.is_err() {
             self.active = None;
@@ -526,13 +624,15 @@ mod tests {
     fn aircraft() -> Seen {
         let (lat, lon) = (59.3275, 18.0546);
         let pos = geo::ecef(lat, lon, 600.0);
+        let mut props = serde_json::Map::new();
+        props.insert("side".to_owned(), serde_json::Value::from("red"));
         Seen {
             id: "rq180".to_owned(),
             pos,
             rot: attitude::body_to_ecef(lat, lon, 90.0, 0.0, 18.0),
             parent: None,
             label: Some("RQ-180".to_owned()),
-            props: serde_json::Map::new(),
+            props,
             mounts: BTreeMap::from([(
                 "nose".to_owned(),
                 Mount {
@@ -611,6 +711,26 @@ mod tests {
     }
 
     #[test]
+    fn orbit_keeps_the_entity_at_the_centre_at_its_range() {
+        let mut host = CameraHost::default();
+        let seen = [aircraft()];
+        let camera = attitude::camera(59.3, 18.0, 2_000.0, 40.0, -30.0, 0.0);
+        start(&mut host, "orbit", None, &seen, &camera);
+        let shot = host
+            .frame(&input(), &seen, &camera, 60.0, 0.0)
+            .unwrap()
+            .unwrap();
+        let toward = (seen[0].pos - shot.pose.pos).normalize();
+        assert!(shot.pose.forward().angle_between(toward) < 1e-6);
+        assert!(((seen[0].pos - shot.pose.pos).length() - 250.0).abs() < 1e-6);
+        let (heading, _, _) = attitude::of_camera(&shot.pose);
+        assert!(
+            (heading - 40.0).abs() < 0.1,
+            "keeps the free camera's heading: {heading}"
+        );
+    }
+
+    #[test]
     fn a_mount_camera_rides_the_entity_roll_included() {
         let mut host = CameraHost::default();
         let seen = [aircraft()];
@@ -656,12 +776,54 @@ mod tests {
             shot.pose.forward().angle_between(toward) < 2e-3,
             "turned to the entity"
         );
+        assert!((shot.fov_deg - 50.0).abs() < 1e-9);
         assert!(
             host.frame(&input(), &[], &camera, 60.0, 0.1)
                 .unwrap()
                 .is_err()
         );
         assert!(host.active().is_none());
+    }
+
+    #[test]
+    fn a_script_reads_typed_values_of_the_scene_and_the_input() {
+        let mut host = CameraHost::default();
+        let seen = [aircraft()];
+        let camera = attitude::camera(59.3, 18.0, 2_000.0, 0.0, -30.0, 0.0);
+        host.offer(
+            "typed",
+            r#"fn start(scene, target, option) {
+                   let e = scene.entities[target];
+                   if type_of(scene) != "Scene" || type_of(e) != "SeenEntity"
+                       || type_of(e.position) != "Position" || type_of(scene.camera) != "Camera"
+                       || e.props.side != "red" || e.mounts != ["nose"] || e.label != "RQ-180"
+                       || e.parent != () || scene.entities["nobody"] != () { return (); }
+                   #{target: target}
+               }
+               fn frame(input, scene) {
+                   if type_of(input) != "Input" || input.drag.x != 3.0 || input.keys != ["KeyW"] {
+                       return ();
+                   }
+                   let e = scene.entities[this.target];
+                   let c = look_at(e.position, 300, 0, -30);
+                   c.fov = 45;
+                   c
+               }"#,
+        )
+        .unwrap();
+        start(&mut host, "typed", None, &seen, &camera);
+        let moved = Input {
+            dt: 1.0 / 60.0,
+            drag: (3.0, -1.0),
+            wheel: 0.0,
+            keys: vec!["KeyW".to_owned()],
+        };
+        let shot = host
+            .frame(&moved, &seen, &camera, 60.0, 0.0)
+            .unwrap()
+            .unwrap();
+        assert!((shot.fov_deg - 45.0).abs() < 1e-9);
+        assert!(((seen[0].pos - shot.pose.pos).length() - 300.0).abs() < 1e-6);
     }
 
     #[test]
@@ -678,16 +840,33 @@ mod tests {
         let ended = host.frame(&input(), &seen, &camera, 60.0, 0.0).unwrap();
         assert!(ended.is_err() && host.active().is_none());
         assert!(host.offer("broken", "fn frame( {").is_err());
+        // A camera set under the ground is refused where it is set.
         host.offer(
             "under",
-            "fn start(s, t, o) { #{} } fn frame(i, s) { #{lat: 0, lon: 0, alt: -5000, heading: 0, pitch: 0} }",
+            "fn start(s, t, o) { #{} } fn frame(i, s) { let c = s.camera; c.alt = -5000; c }",
         )
         .unwrap();
         start(&mut host, "under", None, &seen, &camera);
+        let refused = host.frame(&input(), &seen, &camera, 60.0, 0.0).unwrap();
         assert!(
-            host.frame(&input(), &seen, &camera, 60.0, 0.0)
-                .unwrap()
-                .is_err()
+            refused
+                .as_ref()
+                .is_err_and(|error| error.contains("bounds")),
+            "{refused:?}"
+        );
+        // A map is not a camera.
+        host.offer(
+            "map",
+            "fn start(s, t, o) { #{} } fn frame(i, s) { #{lat: 0, lon: 0, alt: 100, heading: 0, pitch: 0} }",
+        )
+        .unwrap();
+        start(&mut host, "map", None, &seen, &camera);
+        let refused = host.frame(&input(), &seen, &camera, 60.0, 0.0).unwrap();
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|error| error.contains("not a Camera")),
+            "{refused:?}"
         );
     }
 }

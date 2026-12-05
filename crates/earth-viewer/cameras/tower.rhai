@@ -6,18 +6,19 @@ fn start(scene, target, option) {
     if target == () { return (); }
     if scene.entities[target] == () { return (); }
     let camera = scene.camera;
-    #{target: target, lat: camera.lat, lon: camera.lon, alt: camera.alt, fov: 50.0}
+    camera.fov = 50.0;
+    #{target: target, camera: camera}
 }
 
 fn frame(input, scene) {
     let entity = scene.entities[this.target];
     if entity == () { return (); }
-    this.fov = clamp(this.fov * exp(-input.wheel * 0.1), 2.0, 100.0);
-    let across = distance(this.lat, this.lon, entity.lat, entity.lon);
-    #{
-        lat: this.lat, lon: this.lon, alt: this.alt,
-        heading: bearing(this.lat, this.lon, entity.lat, entity.lon),
-        pitch: atan2(entity.alt - this.alt, across).to_degrees(),
-        roll: 0.0, fov: this.fov
-    }
+    let camera = this.camera;
+    camera.fov = clamp(camera.fov * exp(-input.wheel * 0.1), 2.0, 100.0);
+    let across = distance(camera.position, entity.position);
+    camera.heading = bearing(camera.position, entity.position);
+    camera.pitch = atan2(entity.alt - camera.alt, across).to_degrees();
+    camera.roll = 0.0;
+    this.camera = camera;
+    camera
 }

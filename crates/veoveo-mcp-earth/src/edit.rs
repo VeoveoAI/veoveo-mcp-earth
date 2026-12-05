@@ -1,11 +1,15 @@
 //! `edit_scene`: a Rhai script run against a copy of a scene as the person who calls it,
 //! with Earth's Rhai and `entities()`, `get(id)`, `put(entity)`, `remove(id)` and
-//! `lore(repository, branch, path)`. The script changes its copy; when it ends without an
+//! `lore(repository, branch, path)`. Entities cross as Earth's `Entity` values, each with
+//! its `Pose`, never as maps. The script changes its copy; when it ends without an
 //! error the scene takes every change together, or none of them, and every page is told.
 use std::sync::{Arc, Mutex, PoisonError};
 
-use earth_scene::{Entity, EntityId, Message, Place, Pose, SceneName, script};
-use rhai::{Dynamic, Engine, Map};
+use earth_scene::{
+    Entity, EntityId, Place, Pose, SceneName,
+    script::{self, ScriptEntity, ScriptPose},
+};
+use rhai::{Dynamic, Engine};
 use serde_json::Value;
 use veoveo_hub_sdk::{HubInternalIdentity, hosting::ForwardedBearer};
 use veoveo_types::TenantId;
@@ -20,11 +24,6 @@ use crate::{
 const MAX_OPERATIONS: u64 = 1_000_000;
 /// The most bytes an edit reads from Lore, all files together.
 const MAX_LORE_BYTES: usize = 16 * 1024 * 1024;
-/// A pose's fields in an entity's map.
-const POSE_FIELDS: [&str; 9] = [
-    "lat", "lon", "alt", "heading", "pitch", "roll", "x", "y", "z",
-];
-
 /// Reads a text file from Lore for a script: `(repository, branch, path)` and the bytes
 /// left, to the text or why not.
 pub type ReadText = Arc<dyn Fn((&str, &str, &str), usize) -> Result<String, String> + Send + Sync>;
@@ -42,83 +41,51 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// An entity as a script reads it: its description's fields and its pose's.
-fn map_of(placed: &Placed) -> Dynamic {
-    let mut fields = match serde_json::to_value(&placed.entity) {
-        Ok(Value::Object(fields)) => fields,
-        _ => serde_json::Map::new(),
-    };
-    if let Some(pose) = &placed.pose
-        && let Ok(Value::Object(pose)) = serde_json::to_value(pose)
-    {
-        for (key, value) in pose {
-            if POSE_FIELDS.contains(&key.as_str()) {
-                fields.insert(key, value);
-            }
-        }
-    }
-    script::dynamic(&Value::Object(fields))
+/// An entity as a script reads it: its description and its newest pose.
+fn typed(placed: &Placed) -> Dynamic {
+    Dynamic::from(ScriptEntity {
+        entity: placed.entity.clone(),
+        pose: placed
+            .pose
+            .as_ref()
+            .and_then(|pose| ScriptPose::of(pose).ok()),
+    })
 }
 
-/// An entity's map read as its description and, unless it is a shape, its pose at `t`.
-fn entity_of(map: &Map, t: f64) -> Result<(Entity, Option<Pose>), String> {
-    let Value::Object(fields) =
-        script::json(&Dynamic::from_map(map.clone())).map_err(|e| e.to_string())?
-    else {
-        return Err("an entity is a map".to_owned());
+/// An `Entity` a script puts: its description, checked with its shape's drawing, and its
+/// pose message at `t`. A shape has no pose; anything else has one of the kind its parent
+/// asks for.
+fn put_of(value: &Dynamic, t: f64) -> script::Fallible<(Entity, Option<Pose>)> {
+    let ScriptEntity { entity, pose } = script::entity_of(value)?;
+    let id = entity.id.clone();
+    let pose = match (&entity.shape, pose, &entity.parent) {
+        (Some(_), Some(_), _) => {
+            return Err(
+                format!("`{id}` is a shape: its positions place it, and it has no pose").into(),
+            );
+        }
+        (Some(_), None, _) => None,
+        (None, None, _) => {
+            return Err(format!(
+                "`{id}` needs a place: a `pose(position)`, or `pose(x, y, z)` under its parent"
+            )
+            .into());
+        }
+        (None, Some(pose), parent) => {
+            match (pose.place, parent) {
+                (Place::Earth { .. }, None) | (Place::Parent { .. }, Some(_)) => {}
+                (_, None) => return Err(format!("`{id}` is placed by a `pose(position)`").into()),
+                (_, Some(_)) => {
+                    return Err(format!(
+                        "`{id}` is placed by `pose(x, y, z)` along its parent's axes"
+                    )
+                    .into());
+                }
+            }
+            Some(pose.message(&id, t).map_err(|error| error.to_string())?)
+        }
     };
-    let (pose_fields, mut entity_fields): (Vec<_>, Vec<_>) = fields
-        .into_iter()
-        .partition(|(key, _)| POSE_FIELDS.contains(&key.as_str()));
-    entity_fields.insert(0, ("type".to_owned(), Value::from("entity")));
-    let entity =
-        match Message::parse(&Value::Object(entity_fields.into_iter().collect()).to_string())
-            .map_err(|error| error.to_string())?
-        {
-            Message::Entity(entity) => entity,
-            _ => return Err("an entity is a map".to_owned()),
-        };
-    if entity.shape.is_some() {
-        if !pose_fields.is_empty() {
-            return Err(format!(
-                "`{}` is a shape: its positions place it, and it has no pose",
-                entity.id
-            ));
-        }
-        return Ok((entity, None));
-    }
-    if pose_fields.is_empty() {
-        return Err(format!(
-            "`{}` needs a place: `lat` and `lon` (and `alt`), or `x`, `y` and `z` under its parent",
-            entity.id
-        ));
-    }
-    let mut pose: serde_json::Map<String, Value> = pose_fields.into_iter().collect();
-    pose.insert("type".to_owned(), Value::from("pose"));
-    pose.insert("id".to_owned(), Value::from(entity.id.as_str()));
-    pose.insert("t".to_owned(), Value::from(t));
-    let pose = match Message::parse(&Value::Object(pose).to_string())
-        .map_err(|error| error.to_string())?
-    {
-        Message::Pose(pose) => pose,
-        _ => return Err("a pose is a map".to_owned()),
-    };
-    match (pose.place(), &entity.parent) {
-        (Ok(Place::Earth { .. }), None) | (Ok(Place::Parent { .. }), Some(_)) => {}
-        (_, None) => {
-            return Err(format!(
-                "`{}` is placed by `lat`, `lon` and `alt`",
-                entity.id
-            ));
-        }
-        (_, Some(_)) => {
-            return Err(format!(
-                "`{}` is placed by `x`, `y` and `z` along its parent's axes",
-                entity.id
-            ));
-        }
-    }
-    Ok((entity, Some(pose)))
+    Ok((entity, pose))
 }
 
 /// The engine of one edit, with its draft and its reader of Lore.
@@ -135,7 +102,7 @@ fn engine(draft: &Arc<Mutex<Draft>>, read: ReadText) -> Engine {
     script::register(&mut engine);
     let d = draft.clone();
     engine.register_fn("entities", move || -> rhai::Array {
-        lock(&d).entities.iter().map(map_of).collect()
+        lock(&d).entities.iter().map(typed).collect()
     });
     let d = draft.clone();
     engine.register_fn("get", move |id: &str| -> Dynamic {
@@ -143,12 +110,12 @@ fn engine(draft: &Arc<Mutex<Draft>>, read: ReadText) -> Engine {
             .entities
             .iter()
             .find(|placed| placed.entity.id.as_str() == id)
-            .map_or(Dynamic::UNIT, map_of)
+            .map_or(Dynamic::UNIT, typed)
     });
     let d = draft.clone();
     let t = now_s();
-    engine.register_fn("put", move |entity: Map| -> script::Fallible<()> {
-        let (entity, pose) = entity_of(&entity, t)?;
+    engine.register_fn("put", move |entity: Dynamic| -> script::Fallible<()> {
+        let (entity, pose) = put_of(&entity, t)?;
         let mut draft = lock(&d);
         if let Some(parent) = &entity.parent
             && !draft
@@ -312,33 +279,44 @@ mod tests {
             &scenes,
             "ana",
             r##"
-            put(#{id: "zone", label: "Zone", tint: "#e8423a",
-                  shape: ground(polygon([[18.0, 59.3], [18.1, 59.3], [18.1, 59.35]]))});
-            put(#{id: "route", shape: line([#{lat: 59.32, lon: 18.05, alt: 600}, [18.09, 59.33, 650]])});
-            put(#{id: "tower", lat: 59.33, lon: 18.06, alt: 40, label: "Tower"});
-            put(#{id: "lamp", parent: "tower", x: 0, y: 2, z: 0});
+            let zone = entity("zone");
+            zone.label = "Zone";
+            zone.tint = "#e8423a";
+            zone.shape = polygon([position(59.3, 18.0), position(59.3, 18.1), position(59.35, 18.1)]).ground();
+            put(zone);
+            let route = entity("route");
+            route.shape = line([position(59.32, 18.05, 600), position(59.33, 18.09, 650)]);
+            put(route);
+            let tower = entity("tower");
+            tower.label = "Tower";
+            tower.pose = pose(position(59.33, 18.06, 40));
+            put(tower);
+            let lamp = entity("lamp");
+            lamp.parent = "tower";
+            lamp.pose = pose(0, 2, 0);
+            put(lamp);
             remove("route");
-            let tower = get("tower");
-            [entities().len(), tower.lat, get("route")]
+            [entities().len(), type_of(get("tower")), get("tower").pose.position.lat, get("route")]
             "##,
         )
         .unwrap();
         assert_eq!(done.put, ["zone", "route", "tower", "lamp"]);
         assert_eq!(done.removed, ["route"]);
-        assert_eq!(done.value, serde_json::json!([3, 59.33, null]));
+        assert_eq!(done.value, serde_json::json!([3, "Entity", 59.33, null]));
         let seen = scenes.entities(&tenant(), &scene(), "ana");
         let ids: Vec<&str> = seen.iter().map(|p| p.entity.id.as_str()).collect();
         assert_eq!(ids, ["zone", "tower", "lamp"]);
         assert!(seen.iter().all(|placed| placed.mine));
         assert!(seen[0].pose.is_none() && seen[1].pose.is_some());
-        // A later edit reads the first's entities and changes them.
+        // A later edit reads the first's entities as Entities and changes them.
         let again = edit(
             &scenes,
             "ana",
-            r#"let z = get("zone"); z.label = "Zone A"; put(z); remove("tower"); 1"#,
+            r#"let z = get("zone"); z.label = "Zone A"; put(z); remove("tower"); z.shape.kind"#,
         )
         .unwrap();
         assert_eq!(again.removed, ["tower", "lamp"]);
+        assert_eq!(again.value, serde_json::json!("Polygon"));
         assert_eq!(
             scenes.entities(&tenant(), &scene(), "ana")[0]
                 .entity
@@ -354,28 +332,35 @@ mod tests {
         edit(
             &scenes,
             "ana",
-            r#"put(#{id: "a", lat: 59.3, lon: 18.0, alt: 10})"#,
+            r#"let a = entity("a"); a.pose = pose(position(59.3, 18.0, 10)); put(a)"#,
         )
         .unwrap();
         let before = scenes.entities(&tenant(), &scene(), "ana");
         for (source, cause) in [
             (
-                r#"put(#{id: "b", lat: 59.3, lon: 18.0}); throw "stop""#,
+                r#"let b = entity("b"); b.pose = pose(position(59.3, 18.0)); put(b); throw "stop""#,
                 "stop",
             ),
             (
-                r#"put(#{id: "b", lat: 59.3, lon: 18.0});
-                put(#{id: "c", shape: line([[18.0, 59.3], [18.1, 59.3]])})"#,
+                r#"let b = entity("b"); b.pose = pose(position(59.3, 18.0)); put(b);
+                   let c = entity("c"); c.shape = line([position(59.3, 18.0), position(59.3, 18.1)]); put(c)"#,
                 "altitude",
             ),
-            (r#"put(#{id: "d"})"#, "needs a place"),
+            (r#"put(entity("d"))"#, "needs a place"),
             (
-                r#"put(#{id: "e", shape: line([[18.0, 59.3, 1], [18.1, 59.3, 1]]), lat: 1, lon: 1})"#,
+                r#"let e = entity("e"); e.shape = point(position(59.3, 18.0, 1)); e.pose = pose(position(1, 1)); put(e)"#,
                 "no pose",
             ),
-            (r#"put(#{id: "f", parent: "nowhere", x: 1})"#, "no parent"),
+            (
+                r#"let f = entity("f"); f.parent = "nowhere"; f.pose = pose(1, 0, 0); put(f)"#,
+                "no parent",
+            ),
             (r#"remove("nothing")"#, "no entity"),
-            (r#"put(#{id: "g", lat: 91, lon: 0})"#, "out of its bounds"),
+            (
+                r#"let g = entity("g"); g.pose = pose(position(91, 0)); put(g)"#,
+                "latitude",
+            ),
+            (r#"put(#{id: "h"})"#, "an Entity"),
         ] {
             let error = edit(&scenes, "ana", source).unwrap_err();
             assert!(error.contains(cause), "{source}: {error}");
@@ -391,7 +376,7 @@ mod tests {
     #[test]
     fn an_error_names_the_script_s_line_and_column() {
         let scenes = Scenes::default();
-        let error = edit(&scenes, "ana", "let a = 1;\nput(#{id: \"x\"});").unwrap_err();
+        let error = edit(&scenes, "ana", "let a = 1;\nput(entity(\"x\"));").unwrap_err();
         assert!(error.contains("line 2"), "{error}");
         let error = edit(&scenes, "ana", "let a = ;").unwrap_err();
         assert!(
@@ -406,11 +391,11 @@ mod tests {
         edit(
             &scenes,
             "ana",
-            r#"put(#{id: "a", lat: 59.3, lon: 18.0, alt: 10})"#,
+            r#"let a = entity("a"); a.pose = pose(position(59.3, 18.0, 10)); put(a)"#,
         )
         .unwrap();
         for source in [
-            r#"put(#{id: "a", lat: 59.4, lon: 18.0, alt: 10})"#,
+            r#"let a = entity("a"); a.pose = pose(position(59.4, 18.0, 10)); put(a)"#,
             r#"remove("a")"#,
         ] {
             let error = edit(&scenes, "ben", source).unwrap_err();
@@ -419,6 +404,81 @@ mod tests {
         let seen = scenes.entities(&tenant(), &scene(), "ben");
         assert_eq!(seen.len(), 1);
         assert!(!seen[0].mine, "ben reads ana's entity but does not own it");
+    }
+
+    #[test]
+    fn a_dataset_s_features_are_put_by_their_names_and_a_bad_one_is_left_out() {
+        let scenes = Scenes::default();
+        let places = include_str!("../../earth-scene/tests/data/places-nordic.geojson");
+        let read: ReadText = Arc::new(move |_, _| Ok(places.to_owned()));
+        let done = run(
+            &scenes,
+            (&tenant(), "ana"),
+            &scene(),
+            r#"
+            let put_ids = [];
+            let left_out = [];
+            for f in geojson(lore("repo", "main", "places.geojson")) {
+                let place = entity(slug(f.properties.name));
+                place.label = f.properties.name;
+                place.shape = f.geometry.ground();
+                if place.shape.problem == () { put(place); put_ids.push(place.id); }
+                else { left_out.push([f.index, place.shape.problem]); }
+            }
+            let in_the_air = entity("no-height");
+            in_the_air.shape = geojson(lore("repo", "main", "places.geojson"))[0].geometry;
+            left_out.push(in_the_air.shape.problem != ());
+            [put_ids, left_out]
+            "#,
+            read,
+        )
+        .unwrap();
+        assert_eq!(done.put.len(), 5, "{done:?}");
+        assert!(done.put.contains(&"Reykjav-k".to_owned()), "{done:?}");
+        assert_eq!(done.value[1], serde_json::json!([true]));
+        let seen = scenes.entities(&tenant(), &scene(), "ana");
+        assert_eq!(seen[0].entity.label.as_deref(), Some("Reykjavík"));
+    }
+
+    #[test]
+    fn every_example_in_the_draw_earth_skill_runs_as_written() {
+        let skill = include_str!("../skills/draw-earth/SKILL.md");
+        let examples: Vec<&str> = skill
+            .split("```rhai\n")
+            .skip(1)
+            .map(|block| block.split("```").next().unwrap_or_default())
+            .collect();
+        assert_eq!(examples.len(), 4, "the skill's examples");
+        let read: ReadText = Arc::new(|(_, _, path), _| {
+            Ok(match path {
+                "crates/earth-scene/tests/data/places-nordic.geojson" => {
+                    include_str!("../../earth-scene/tests/data/places-nordic.geojson")
+                }
+                "crates/earth-scene/tests/data/stockholm-county.geojson" => {
+                    include_str!("../../earth-scene/tests/data/stockholm-county.geojson")
+                }
+                other => return Err(format!("no fixture for `{other}`")),
+            }
+            .to_owned())
+        });
+        let scenes = Scenes::default();
+        for example in examples {
+            let done = run(&scenes, (&tenant(), "ana"), &scene(), example, read.clone())
+                .unwrap_or_else(|error| panic!("{example}\n{error}"));
+            assert!(!done.put.is_empty(), "{example}");
+        }
+        let ids: Vec<String> = scenes
+            .entities(&tenant(), &scene(), "ana")
+            .iter()
+            .map(|placed| placed.entity.id.to_string())
+            .collect();
+        for id in ["old-town", "arlanda-ctr", "city-hall", "Stockholm", "SE-AB"] {
+            assert!(ids.contains(&id.to_owned()), "{id} in {ids:?}");
+        }
+        assert!(
+            !ids.contains(&"route-a".to_owned()),
+            "the last example removed it"
+        );
     }
 
     #[test]

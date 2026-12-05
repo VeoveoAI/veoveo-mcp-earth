@@ -294,6 +294,7 @@ A shape is GeoJSON's geometry, with Earth's fields for its height beside GeoJSON
 
 | `type` | Fields | What it is |
 |---|---|---|
+| `Point` | `coordinates`: one position | A place: the shape's dot and label, and nothing else drawn |
 | `LineString` | `coordinates`: two or more positions | A line through its positions |
 | `MultiLineString` | `coordinates`: lines | Several lines |
 | `Polygon` | `coordinates`: rings, the outline first and then its holes, each four or more positions with the last repeating the first | An area |
@@ -304,12 +305,15 @@ A shape is GeoJSON's geometry, with Earth's fields for its height beside GeoJSON
   - **`absolute`**: Earth draws the positions where they are. Every position carries its altitude, except in a volume.
   - **`clampToGround`**: the shape is painted on whatever the tiles show beneath it, ground, roofs and bridges, and never on
     a model. Altitudes are not read, so a two-dimensional dataset draws as it is.
+- `MultiPoint` and `GeometryCollection` are not shapes: [`geojson`](#earths-rhai) splits them into one feature per point
+  or geometry.
 - **`floor`** and **`ceiling`**, metres above the ellipsoid, both or neither and `floor` below `ceiling`, make an area a
   volume between them, its positions' altitudes unread. A volume is `absolute`. A floor below the ground stands on it,
   since the tiles hide what is beneath them: an airspace from the surface is a volume whose floor is below the ground.
 
 Every edge follows its great circle, at any length, with its altitude changing evenly along it; Earth draws an edge in
-parts of at most 10 km, whose chord sags 2 m below its arc. A shape's positions lie within 80° of its middle. Either
+parts of at most 10 km, whose chord sags 2 m below its arc. Each line and each area of a shape lies within 80° of its own
+middle, so a country of islands across the antimeridian draws as it is. Either
 winding of a ring draws the same area, as RFC 7946 asks of a reader. A shape's positions are within the bounds of a pose
 at the Earth's level, and its `entity` message is at most 1 MiB.
 
@@ -320,15 +324,14 @@ The script has [Earth's Rhai](#earths-rhai) and these functions on the scene:
 
 | Function | What it does |
 |---|---|
-| `entities()` | Every entity in the scene, drivers' and edits' alike, as maps |
-| `get(id)` | One entity as a map, or `()` |
-| `put(entity)` | Puts an entity in, or replaces the caller's entity with the same `id` |
+| `entities()` | Every entity in the scene, drivers' and edits' alike, as `Entity`s |
+| `get(id)` | One `Entity`, or `()` |
+| `put(entity)` | Puts an `Entity` in, or replaces the caller's entity with the same `id` |
 | `remove(id)` | Removes the caller's entity, with its children |
 | `lore(repository, branch, path)` | A text file from Lore, read as the person through the Hub's files route, as models are |
 
-An entity's map holds the `entity` message's fields and, for an entity that is not a shape, its pose's fields: `lat`,
-`lon`, `alt`, `heading`, `pitch` and `roll` at the Earth's level, or `x`, `y` and `z` under a parent. A pose an edit sets
-carries the server's time.
+An `Entity` read from the scene holds its description and its newest `Pose`. An entity that is not a shape is put with a
+`Pose`; a shape's positions place it. A pose an edit sets carries the server's time.
 
 An edit is all or nothing. The script reads and changes its own copy of the scene. When it ends without an error the
 server checks every change as it checks a connection's messages, applies them together and tells every page; when the
@@ -343,28 +346,38 @@ server restarts.
 ### Earth's Rhai
 
 Flights, cameras and edits are Rhai 1.27.0 without a clock and share one library, `earth-scene`'s `script` module, so a
-function means the same in each:
+type or a function means the same in each. Every value Earth gives a script, and every value a script gives Earth, is one
+of Earth's types, registered with Rhai with its fields and its functions; a script never gets a map standing in for one.
+Only data that is free-form by its own definition is a map: an entity's `props` and a feature's `properties`. A field
+that holds nothing reads `()`. A value out of its bounds is refused where it is set, with the script's line and column.
 
-| Function | Returns |
+| Type | Fields | Made by |
+|---|---|---|
+| `Position` | `lat`, `lon`, `alt` (metres above the ellipsoid, or `()`) | `position(lat, lon)`, `position(lat, lon, alt)` |
+| `Shape` | `kind` (`"Point"`, `"LineString"`, `"MultiLineString"`, `"Polygon"`, `"MultiPolygon"`, `"Circle"`), `positions` (every `Position`), `parts`, `altitude_mode` (`"absolute"` or `"clampToGround"`), `floor`, `ceiling`, `bytes` (its description's size), `problem` (why Earth would refuse it, or `()`) | `point(p)`, `line(positions)`, `polygon(outline)`, `polygon(outline, holes)`, `circle(centre, radius)`, `combine(shapes)` |
+| `Feature` | `index` (its place in the file), `id` (GeoJSON's, or `()`), `geometry` (a `Shape`, or `()`), `problem` (why its geometry could not be read, or `()`), `properties` (a map), `tint` and `title` (the simplestyle properties `fill`, `stroke` or `marker-color`, and `title`, or `()`) | `geojson(text)` |
+| `Model` | `repository`, `branch`, `path` | `model(repository, branch, path)` |
+| `Pose` | `position` (at the Earth's level) or `x`, `y`, `z` (under a parent), `heading`, `pitch`, `roll` | `pose(position)`, `pose(position, heading, pitch, roll)`, `pose(x, y, z)` |
+| `Entity` | `id`, `label`, `tint` (`"#rrggbb"`), `model` (a `Model`), `shape` (a `Shape`), `parent`, `pose` (a `Pose`), `props` (a map) | `entity(id)` |
+
+| Function | Gives |
 |---|---|
-| `destination(lat, lon, bearing, metres)` | The point `#{lat, lon}` that far along the great circle leaving at `bearing` |
+| `shape.ground()`, `shape.volume(floor, ceiling)` | The shape clamped to the ground, or an area between two heights |
+| `shape.with_alt(metres)` | The shape with every position at one altitude |
+| `shape.simplify(metres)` | The shape with every position dropped whose line lies within `metres` of the line without it; a part left too small to draw is dropped, and a shape that would lose every part is kept whole |
+| `geojson(text)` | An array of `Feature`s, whatever the text's form: a `FeatureCollection`, a `Feature` or a geometry. A `MultiPoint` or a `GeometryCollection` is split into one feature per point or geometry, each with its feature's `index`, `id` and `properties`. Its numbers are kept as Earth's types from the text, without passing through Rhai's values |
+| `slug(text)` | An `id`: letters, digits, `.`, `_` and `-` of the text, others as `-`, at most 64 |
+| `destination(position, bearing, metres)`, `destination(lat, lon, bearing, metres)` | The `Position` that far along the great circle leaving at `bearing` |
 | `bearing(a, b)`, `bearing(lat, lon, to_lat, to_lon)` | Degrees clockwise from north, 0 to 360, leaving `a` toward `b` |
 | `distance(a, b)`, `distance(lat, lon, to_lat, to_lon)` | Metres along the great circle |
-| `line(points)` | A `LineString` |
-| `polygon(outline)`, `polygon(outline, holes)` | A `Polygon`, its rings closed |
-| `circle(centre, radius)` | A `Circle` |
-| `volume(area, floor, ceiling)` | The area between two heights |
-| `ground(shape)` | The shape clamped to the ground |
-| `geojson(text)` | The GeoJSON text as maps and arrays: a `FeatureCollection`'s `features`, each with its `geometry` and `properties` |
 
-A point is a map, `#{lat, lon}` or `#{lat, lon, alt}`, or a GeoJSON position. A shape is a map with GeoJSON's fields, so a
-script reads and changes it as data, and a feature's `geometry` is a shape as it is. The measures are on a sphere of the
-Earth's mean radius, within half a percent of the ellipsoid.
+The measures are on a sphere of the Earth's mean radius, within half a percent of the ellipsoid. A shape's `problem` is the
+same check a `put` makes, so a script loading a dataset can leave a feature out and say why, instead of failing its edit.
 
-Each place adds its own functions: a flight `model()`, a camera `look_at`, `mount`, `offset` and `ease_angle`, an edit
-`entities`, `get`, `put`, `remove` and `lore`. A flight's call may take 1,000,000 operations, a camera's 100,000, and an
-edit 1,000,000 in all. These functions are the interface scripts are written against, and a change to them is a change to
-this design.
+Each place adds its own functions: a flight `model()`, the model the driver was given; a camera
+[its types and helpers](#cameras); an edit `entities`, `get`, `put`, `remove` and `lore`. A flight's call may take
+1,000,000 operations, a camera's 100,000, and an edit 1,000,000 in all. These types and functions are the interface
+scripts are written against, and a change to them is a change to this design.
 
 ### Entities On The Globe
 
@@ -464,19 +477,26 @@ A script defines these functions:
 |---|---|---|
 | `title()` | For the camera menu | Its name in the menu |
 | `options(scene, target)` | Optional, for the menu | Names to choose between, such as a model's mounts |
-| `start(scene, target, option)` | When chosen; `target` is the selected entity's `id` or `()`, `option` one of `options` or `()` | Its state, or `()` when it does not apply |
-| `frame(input, scene)` | Every frame, with its state as `this` | A camera `#{lat, lon, alt, heading, pitch, roll, fov}`, or `()` to hand the camera back |
+| `start(scene, target, option)` | When chosen; `target` is the selected entity's `id` or `()`, `option` one of `options` or `()` | Its state, any value the script keeps, or `()` when it does not apply |
+| `frame(input, scene)` | Every frame, with its state as `this` | A `Camera`, or `()` to hand the camera back |
 
-- **`scene`** holds `t`, the page's seconds, and `entities`: each entity by `id`, with its pose at the Earth's level
-  (children resolved), `parent`, `label`, `props` and `mounts`.
-- **`input`** holds `dt`, `drag` (`#{x, y}`, CSS pixels with the left button held since the last frame), `wheel` (notches)
-  and `keys` (the keys held).
+A camera script has [Earth's Rhai](#earths-rhai) and these types of its own:
+
+| Type | Fields |
+|---|---|
+| `Scene` | `t`, the page's seconds; `camera`, the free camera's `Camera` where it stands; `entities`, a `SceneEntities` |
+| `SceneEntities` | `scene.entities[id]` reads a `SeenEntity` or `()`; `ids` and `len()` |
+| `SeenEntity` | `id`, `position` and its `lat`, `lon` and `alt` (always a number: a seen entity's height is resolved), `heading`, `pitch` and `roll` at the Earth's level (children resolved), `parent`, `label`, `props` (a map) and `mounts` (the names of its model's mounts) |
+| `Input` | `dt`; `drag`, a `Drag` of the CSS pixels moved with the left button held since the last frame, with `x` and `y`; `wheel`, notches; `keys`, the keys held |
+| `Camera` | `position` and its `lat`, `lon` and `alt`, `heading`, `pitch`, `roll` and `fov`, each settable |
+
 - **Helpers:**
-  - `look_at(lat, lon, alt, range, heading, pitch)` is a camera looking at a point, as a view does.
-  - `mount(entity, name)` is a camera at a mount.
-  - `offset(entity, x, y, z)` is a point in an entity's frame.
-  - The measures and shapes of [Earth's Rhai](#earths-rhai).
-  - `ease_angle(from, to, dt, seconds)` turns one angle toward another.
+  - `look_at(position, range, heading, pitch)` and `look_at(lat, lon, alt, range, heading, pitch)` are a `Camera` looking
+    at a point, as a view does.
+  - `look_around(camera, yaw, rise, fov)` turns a `Camera` in place.
+  - `mount(entity, name)` is a `Camera` at a mount, or `()`.
+  - `offset(entity, x, y, z)` is the `Position` of a point in an entity's frame, or `()`.
+  - `ease_angle(from, to, dt, seconds)` turns one angle toward another; `clamp` and `atan2` are as their names say.
 - **Bounds:** a script reads nothing and writes nothing but what it returns, and printing goes nowhere. A call may take
   100,000 operations, under Axionomy's depth bounds. A script that fails, runs over or returns a camera outside the bounds
   of a view hands the camera back to the free camera where it stands, and the console says why.
@@ -494,8 +514,8 @@ A driver is any program that opens a scene's channel with a Hub bearer. `crates/
 runs a Rhai script that says which entities exist and where each one is at a time, and sends their poses to a scene 30 times
 a second, each in its own frame without Nagle's algorithm, as the person who signed in with the SDK's CLI `login`, whose
 grant it renews as the CLI does. The script defines
-`entities()`, a list of `entity` messages, shapes among them, and `pose(id, t)`, one pose, with `t` the driver's seconds.
-It has [Earth's Rhai](#earths-rhai) and `model()`, the model the driver was given with
+`entities()`, an array of `Entity`s, shapes among them, and `pose(id, t)`, the `Pose` of one, with `t` the driver's
+seconds. It has [Earth's Rhai](#earths-rhai) and `model()`, a `Model` or `()`, the model the driver was given with
 `--model {repository id}/{branch}/{path}`, so one script flies in any installation; the Hub names a repository in its files
 route by its id. Each call may take a million operations. The driver checks every message as the server would before
 sending it.
@@ -606,19 +626,19 @@ Its usage records live in core's usage ledger under core's retention. Nothing th
 | `src/globe` unit tests | The page, its files and their gzip copies at the origin's root, with `no-cache` |
 | `tests/mcp.rs` | Discovery, permission refusals, `open_view`'s link with and without a scene, the App's document and its tool link, the registration's app origin, and a skills manifest that names exactly the files under `skills/fly-earth/` and `skills/draw-earth/`, each with the size and SHA-256 of the text a read answers |
 | `tests/forwarder.rs` | The forwarder behind the SDK's authentication against a local stand-in for Google: the browser's `key` dropped and the placeholder added, `session` kept, the answer streamed back, one usage record, for the test user, for a session's opening request and none inside it, refusals that reach nothing, no forwarding without a token, and 503 without the provider. An in-memory ledger stands in for the database |
-| `src/edit` unit tests | A script's puts and removals applied together and read back by `get` and `entities`; a failing script, an edit of a driver's entity or a refused shape leaves the scene as it was; the error's line and column; another person's edit cannot change the caller's entities; a script over its operations is stopped; Lore reads counted against their bound |
+| `src/edit` unit tests | Every example in the `draw-earth` skill runs as written, against the Natural Earth files; a dataset's features put by their names and one that cannot draw left out; a script's puts and removals of `Entity`s applied together and read back as `Entity`s by `get` and `entities`; a map is not an `Entity`; a failing script, an edit of a driver's entity or a refused shape leaves the scene as it was; the error's line and column; another person's edit cannot change the caller's entities; a script over its operations is stopped; Lore reads counted against their bound |
 | `src/scenes` unit tests | An entity belongs to the connection or the person that placed it; a scene with an edit's entities outlives its connections; a description over the scene's bytes is refused; a pose's kind follows the entity's parent; a removal takes the children and their unsent poses; no entity becomes its own ancestor; poses that arrive together are kept up to a second's allowance, and the allowance refills; a joining page hears cameras, then parents before children |
 | `src/lore` unit tests | A model's read on the Hub's files route under the person's profile, each part encoded |
 | `tests/scenes.rs` | A scene's channel over real WebSockets behind the SDK's authentication: no token, no channel; a bad name refused; a driver's entity and newest pose reach a page that joins later and later poses follow; a page cannot move the driver's entity and hears why; a camera script reaches the others; another scene hears nothing; the driver's leaving removes its entity and the camera stays; an `edit_scene` call's shapes and points reach a page already joined and one that joins later, and stay after every connection closes |
 | `tests/lore.rs` | Models against the SDK's in-process Hub: the person's forwarded token exchanged for a Hub token, the files route read with it under their profile, the file served as `model/gltf-binary` with Lore's `ETag`, `nosniff` and `sandbox`; Lore's refusal passed on; any other extension and no token reach nothing |
 | `crates/earth-drive` unit tests | The pauses between failed joins double from a second up to 30 seconds; the example flight circles its centre at its radius and speed, heading along the circle and banked into the turn, with the model it was given or none; the swarm flies sixteen aircraft on two tinted sides, every pose valid, each within 1.9 km of its side's centre and none within 60 m of another over five minutes; a script that does not compile, names a bad id, runs over its operations or places an entity out of bounds is refused with its cause |
 | `crates/earth-scene` unit tests | Every message read back as it was sent, a tint in lowercase, every bound refused, a model's encoded path on the app origin, and the measures along the Earth, all with `arbitrary_precision` on; every shape type read back; Natural Earth's Stockholm County read as it is on the ground, refused as an `absolute` area without heights and read as a volume; open and short rings, short lines, a volume on the ground, a line as a volume, a fourth number in a position, an unknown field or type and a shape beyond 80° refused; a shape with a model or a parent refused; only an `entity` with a shape longer than 64 KiB |
-| `crates/earth-scene` script tests | Earth's Rhai: the measures in both forms, each shape builder's GeoJSON, `geojson` reading a `FeatureCollection` whose geometries pass as shapes |
+| `crates/earth-scene` script tests | Earth's Rhai is typed: positions and the measures; each shape builder's `Shape`, its fields and `problem`, and only `Position`s making one; Natural Earth's Stockholm County as a typed `Feature` drawn on the ground and not in the air; Fiji across the antimeridian and Russia and Sweden saying whether they draw; Natural Earth's five Nordic capitals as `Point`s with slugs for ids; every form of GeoJSON as features, `MultiPoint` and `GeometryCollection` split, a null geometry, an open ring's `problem` and simplestyle's tint; `simplify` and `combine`; an `Entity` checked where each field is set; values that are not data refused |
 | `crates/earth-viewer` attitude tests | Heading turns an entity's front from north to east with its top up; pitch raises the front and roll drops the right side; heading, pitch and roll read back from their rotation; a camera looks where its heading and pitch say, as the globe's own look-at does; a child turns within its parent |
-| `crates/earth-viewer` camera tests | The built-in scripts, run in Rhai: each is offered for an entity with a mount and none without a selection; `follow` keeps its entity at the centre from behind and level; `mount` rides its entity, roll included, with the mount's field of view; `tower` stays put and turns to its entity, and hands the camera back when the entity leaves; a script that runs over or puts the camera out of bounds ends, and one that does not compile is refused |
+| `crates/earth-viewer` camera tests | The built-in scripts, run in Rhai: each is offered for an entity with a mount and none without a selection; `follow` keeps its entity at the centre from behind and level; `mount` rides its entity, roll included, with the mount's field of view; `tower` stays put and turns to its entity, and hands the camera back when the entity leaves; `orbit` keeps north where it is; a script reads a `Scene`, `SeenEntity`s and an `Input` as Earth's types; a script that runs over, puts the camera out of bounds or returns anything but a `Camera` ends, and one that does not compile is refused |
 | `crates/earth-viewer` label tests | Labels apart all show; of two overlapping labels the nearer shows; the selected label always shows; a shown label stays while a nearer one passes it; a label left out returns at 6 pixels clear and not at 2, and once shown stays down to touching; eight labels a few pixels apart show the nearest's alone; a selected entity's larger dot moves its label's box right; with labels off only the selected entity's and the one under the pointer show, even overlapping |
 | `crates/earth-viewer` timing tests | A steady stream is shown the least delay behind; a stream with every sixth pose 90 ms late and two in fifteen lost, as measured through the deployed path, raises the delay until no frame waits for a pose, and the shown time never steps back; the delay comes back down once the stream steadies |
-| `crates/earth-viewer` shape tests | A ground column holds the surface inside its triangle and nothing outside it; an area with a hole leaves the hole unpainted and every part of it is at most 10 km on a side; a 400 km edge's chords stay within 2 m of the surface; a shape wider than a hemisphere is refused; Stockholm County's footprint holds every position and meets tiles at its edge
+| `crates/earth-viewer` shape tests | A ground column holds the surface inside its triangle and nothing outside it; an area with a hole leaves the hole unpainted and every part of it is at most 10 km on a side; a 400 km edge's chords stay within 2 m of the surface; a shape wider than a hemisphere is refused; a `Point` draws no mesh, only its point, at its altitude or on the ground; Stockholm County's footprint holds every position and meets tiles at its edge
 and not Gothenburg's; a line's box holds the points within its width and between its ends; an absolute area, line and volume put their vertices at their altitudes, and a circle's ring at its radius |
 | `crates/earth-viewer` unit tests | Geodetic and ECEF round trips from the ground to orbit, the ellipsoid and sphere intersections, a view through the pose and back, and each control's invariant: a spin keeps the grabbed point under the pointer, a zoom stops short of its target and below the ceiling, a tilt keeps its distance and stays above the horizon, a look turns in place with the horizon level |
 | `examples/local_globe.rs` | Not a test: the app origin on `http://localhost:8809` behind the SDK's authentication with the test Hub's tokens, for a developer's own key on their own machine |

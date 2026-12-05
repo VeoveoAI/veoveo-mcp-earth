@@ -10,13 +10,12 @@ fn entities() {
     let list = [];
     for side in ["red", "blue"] {
         for i in 1..=per_side() {
-            list.push(#{
-                id: `${side}-${i}`,
-                label: if side == "red" { `Red ${i}` } else { `Blue ${i}` },
-                tint: if side == "red" { "#e8423a" } else { "#3a74e8" },
-                model: model(),
-                props: #{side: side, slot: i}
-            });
+            let aircraft = entity(`${side}-${i}`);
+            aircraft.label = if side == "red" { `Red ${i}` } else { `Blue ${i}` };
+            aircraft.tint = if side == "red" { "#e8423a" } else { "#3a74e8" };
+            aircraft.model = model();
+            aircraft.props = #{side: side, slot: i};
+            list.push(aircraft);
         }
     }
     list
@@ -65,10 +64,10 @@ fn pose(id, t) {
 
     let along = destination(lead.lat, lead.lon, heading, back + ahead);
     let at = destination(along.lat, along.lon, heading + 90.0, right + aside);
-    #{
-        lat: at.lat, lon: at.lon, alt: s.alt + up,
-        heading: ((heading + atan(drift / s.speed).to_degrees()) % 360.0 + 360.0) % 360.0,
-        pitch: atan(climb / s.speed).to_degrees(),
-        roll: bank + atan(swerve / 9.81).to_degrees()
-    }
+    pose(
+        position(at.lat, at.lon, s.alt + up),
+        ((heading + atan(drift / s.speed).to_degrees()) % 360.0 + 360.0) % 360.0,
+        atan(climb / s.speed).to_degrees(),
+        bank + atan(swerve / 9.81).to_degrees()
+    )
 }

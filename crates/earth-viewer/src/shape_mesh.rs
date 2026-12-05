@@ -858,4 +858,35 @@ mod tests {
         assert!(meshes.ground_fill.positions.len() > 6 * 800);
         assert!(!meshes.ground_lines.positions.is_empty());
     }
+
+    #[test]
+    fn a_point_draws_no_mesh_and_is_its_own_point() {
+        let places: serde_json::Value = serde_json::from_str(include_str!(
+            "../../earth-scene/tests/data/places-nordic.geojson"
+        ))
+        .unwrap();
+        for feature in places["features"].as_array().unwrap() {
+            let mut geometry = feature["geometry"].clone();
+            geometry["altitudeMode"] = serde_json::Value::from("clampToGround");
+            let shape = earth_scene::Shape::read(&geometry).unwrap();
+            let (meshes, point) = build(&shape).unwrap();
+            for empty in [
+                meshes.fill.positions.is_empty(),
+                meshes.lines.positions.is_empty(),
+                meshes.ground_fill.positions.is_empty(),
+                meshes.ground_lines.positions.is_empty(),
+            ] {
+                assert!(empty, "{geometry}");
+            }
+            assert_eq!(point.alt, None, "on the ground: the surface beneath it");
+            assert_eq!(point.lon, geometry["coordinates"][0].as_f64().unwrap());
+            assert!(footprint(&shape).reach < 2e-3);
+        }
+        let high = earth_scene::Shape::read(&serde_json::json!({
+            "type": "Point", "coordinates": [18.0546, 59.3275, 106.0]
+        }))
+        .unwrap();
+        let (_, point) = build(&high).unwrap();
+        assert_eq!(point.alt, Some(106.0), "in the air: at its altitude");
+    }
 }

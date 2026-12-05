@@ -198,9 +198,14 @@ async fn an_edit_s_shapes_and_points_reach_every_page_and_outlive_every_connecti
             .rpc(
                 "tools/call",
                 json!({"name": "edit_scene", "arguments": {"scene": "zones", "script": r##"
-                    put(#{id: "county", label: "County", tint: "#3a74e8",
-                          shape: ground(polygon([[18.0, 59.3], [18.1, 59.3], [18.1, 59.35]]))});
-                    put(#{id: "tower", lat: 59.33, lon: 18.06, alt: 40});
+                    let county = entity("county");
+                    county.label = "County";
+                    county.tint = "#3a74e8";
+                    county.shape = polygon([position(59.3, 18.0), position(59.3, 18.1), position(59.35, 18.1)]).ground();
+                    put(county);
+                    let tower = entity("tower");
+                    tower.pose = pose(position(59.33, 18.06, 40));
+                    put(tower);
                     entities().len()
                 "##}}),
             )
@@ -237,7 +242,7 @@ async fn an_edit_s_shapes_and_points_reach_every_page_and_outlive_every_connecti
             .rpc(
                 "tools/call",
                 json!({"name": "edit_scene", "arguments": {"scene": "zones",
-                    "script": "remove(\"county\");\nput(#{id: \"pin\"})"}}),
+                    "script": "remove(\"county\");\nput(entity(\"pin\"))"}}),
             )
             .await;
         assert_eq!(refused["result"]["isError"], true, "{refused}");

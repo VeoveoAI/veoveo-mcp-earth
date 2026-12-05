@@ -376,9 +376,17 @@ impl Entity {
         }
     }
 
-    /// Its description, checked against its bounds.
+    /// Its description, checked against its bounds, its message's length among them.
     pub fn checked(self) -> Result<Self, SceneError> {
         self.check()?;
+        let limit = if self.shape.is_some() {
+            MAX_SHAPE_MESSAGE_BYTES
+        } else {
+            MAX_MESSAGE_BYTES
+        };
+        if Message::Entity(self.clone()).text().len() > limit {
+            return Err(SceneError::TooLong);
+        }
         Ok(self)
     }
 
@@ -386,8 +394,11 @@ impl Entity {
         if let Some(model) = &self.model {
             model.check()?;
         }
-        if self.shape.is_some() && (self.model.is_some() || self.parent.is_some()) {
-            return Err(SceneError::ShapeAlone);
+        if let Some(shape) = &self.shape {
+            if self.model.is_some() || self.parent.is_some() {
+                return Err(SceneError::ShapeAlone);
+            }
+            shape.check()?;
         }
         if self.parent.as_ref() == Some(&self.id) {
             return Err(SceneError::OwnParent);
@@ -653,7 +664,8 @@ mod tests {
             format!(r#"{{"type":"Polygon","coordinates":[{ring}],"altitudeMode":"relativeToGround"}}"#),
             format!(r#"{{"type":"Polygon","coordinates":[{ring}],"fill":"red"}}"#),
             r#"{"type":"Circle","center":[18.0,59.3,1.0],"radius":0.5}"#.to_owned(),
-            r#"{"type":"Point","coordinates":[18.0,59.3,1.0]}"#.to_owned(),
+            r#"{"type":"MultiPoint","coordinates":[[18.0,59.3,1.0]]}"#.to_owned(),
+            r#"{"type":"Point","coordinates":[18.0,59.3]}"#.to_owned(),
             r#"{"type":"LineString","coordinates":[[0.0,0.0,1.0],[120.0,0.0,1.0],[-120.0,0.0,1.0]]}"#.to_owned(),
         ] {
             let text = format!(r#"{{"type":"entity","id":"s","shape":{shape}}}"#);
