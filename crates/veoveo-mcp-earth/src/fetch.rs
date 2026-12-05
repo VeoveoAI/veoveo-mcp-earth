@@ -149,6 +149,9 @@ mod tests {
     /// A local server: `/text`, `/missing`, `/long`, `/moved` (to `/text`) and `/away`, a
     /// redirect to `elsewhere`; it keeps every Authorization it is sent.
     async fn serve(elsewhere: Option<String>) -> (Url, Arc<Mutex<Vec<String>>>) {
+        // Each test may run in its own process, which installs the crypto provider the
+        // server's startup otherwise does.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();
         let kept = seen.clone();
         let away = elsewhere.unwrap_or_else(|| "http://127.0.0.1:9/".to_owned());
