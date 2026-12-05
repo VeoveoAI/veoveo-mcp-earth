@@ -1,11 +1,11 @@
 ---
 name: fly-earth
-description: Send a person to a place on the Earth, in a globe of Google's photorealistic 3D tiles they fly over in their browser. Use when someone wants to see a place, a building, a site or a route in 3D, or asks where something is.
+description: Send a person to a place on the Earth, in a globe of 3D tiles they fly over in their browser. Use when someone wants to see a place, a building, a site or a route in 3D, or asks where something is.
 ---
 
 # Fly the Earth
 
-The Earth server shows a globe of Google's photorealistic 3D tiles on its own web origin. You send a person there with a
+The Earth server shows a globe of 3D tiles on its own web origin. You send a person there with a
 link; you do not see the globe yourself.
 
 ## Find a place
@@ -51,5 +51,5 @@ The controls are CesiumJS's:
 
 The globe needs WebGPU: a current Chrome, Edge, Safari or Firefox.
 
-Each globe opening a session of Google's tiles is billed to the installation, so open a view when the person asks to see
+Each globe opening a session of the tiles is billed to the installation, so open a view when the person asks to see
 a place, not speculatively.

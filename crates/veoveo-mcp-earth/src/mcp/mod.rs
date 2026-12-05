@@ -154,7 +154,7 @@ static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
         // The app origin reads models from Lore as each request's person.
         .calls_hub()
         .tool::<OpenViewRequest, _, _>(
-            "Make the link that opens the Earth globe, Google's photorealistic 3D tiles, at a view: the camera looks at the point `lat`, `lon` (at `alt` metres above the ellipsoid, or on the surface when omitted) from `range` metres away, facing `heading` degrees from north and looking `pitch` degrees below the horizon, showing the `scene` it names, if any. It changes nothing in the scene. A signed-in person opens `url`; the App opens it for them.",
+            "Make the link that opens the Earth globe of 3D tiles at a view: the camera looks at the point `lat`, `lon` (at `alt` metres above the ellipsoid, or on the surface when omitted) from `range` metres away, facing `heading` degrees from north and looking `pitch` degrees below the horizon, showing the `scene` it names, if any. It changes nothing in the scene. A signed-in person opens `url`; the App opens it for them.",
             policy(),
             |domain, request, context| async move { domain.open_view(request, context).await },
         )
@@ -164,14 +164,14 @@ static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
             |domain, request, context| async move { domain.edit_scene(request, context).await },
         )
         .tool::<FindPlaceRequest, _, _>(
-            "Find places by name or address with Google's Geocoding API: up to five, the likeliest first, each with its address, its point and a `view` that frames it, to pass to `open_view`. Each search is billed to the installation.",
+            "Find places by name or address with the installation's place search: up to five, the likeliest first, each with its address, its point and a `view` that frames it, to pass to `open_view`. Each search is billed to the installation.",
             policy(),
             |domain, request, context| async move { domain.find_place(request, context).await },
         )
         .app(
             AppBuilder::new(app(), APP_NAME)
                 .title(app::APP_TITLE)
-                .description("A place on the Earth and the button that opens the globe there, where you fly over Google's photorealistic 3D tiles.")
+                .description("A place on the Earth and the button that opens the globe there, where you fly over 3D tiles.")
                 .policy(policy())
                 .reader(|domain: EarthMcp, _| async move { Ok(domain.app.clone()) }),
         )

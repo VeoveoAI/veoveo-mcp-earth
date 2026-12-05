@@ -431,6 +431,51 @@ mod tests {
         assert_eq!(seen[0].entity.label.as_deref(), Some("Reykjavík"));
     }
 
+    /// A fetch that answers Natural Earth's two public files with the test's extracts of them.
+    fn natural_earth() -> Fetch {
+        Arc::new(|url, _| {
+            Ok(match url {
+                "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_populated_places_simple.geojson" => {
+                    include_str!("../../earth-scene/tests/data/places-nordic.geojson")
+                }
+                "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_admin_0_countries.geojson" => {
+                    include_str!("../../earth-scene/tests/data/countries-fiji-russia-sweden.geojson")
+                }
+                other => return Err(format!("no fixture for `{other}`")),
+            }
+            .to_owned())
+        })
+    }
+
+    #[test]
+    fn every_example_in_the_readme_runs_and_quotes_its_file() {
+        let readme = include_str!("../../../README.md");
+        let blocks: Vec<&str> = readme
+            .split("```rhai\n")
+            .skip(1)
+            .map(|block| block.split("```").next().unwrap_or_default())
+            .collect();
+        assert_eq!(blocks.len(), 4, "the README's scripts");
+        // The flight and the camera are their files as they are.
+        assert!(blocks.contains(&include_str!("../../earth-drive/flights/circle.rhai")));
+        assert!(blocks.contains(&include_str!("../../earth-viewer/cameras/follow.rhai")));
+        let scenes = Scenes::default();
+        let edits: Vec<&&str> = blocks
+            .iter()
+            .filter(|block| block.contains("put("))
+            .collect();
+        assert_eq!(edits.len(), 2);
+        for edit in edits {
+            let done = run(&scenes, (&tenant(), "ana"), &scene(), edit, natural_earth())
+                .unwrap_or_else(|error| panic!("{edit}\n{error}"));
+            assert!(!done.put.is_empty(), "{edit}");
+        }
+        assert!(
+            !readme.to_lowercase().contains("google's"),
+            "the README names no tiles vendor"
+        );
+    }
+
     #[test]
     fn every_example_in_the_draw_earth_skill_runs_as_written() {
         let skill = include_str!("../skills/draw-earth/SKILL.md");
@@ -446,18 +491,7 @@ mod tests {
             .any(|word| word.len() == 32);
         assert!(!id_like, "the skill names a repository's id");
         assert!(!skill.contains("lore("), "the skill fetches URLs");
-        let read: Fetch = Arc::new(|url, _| {
-            Ok(match url {
-                "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_populated_places_simple.geojson" => {
-                    include_str!("../../earth-scene/tests/data/places-nordic.geojson")
-                }
-                "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/v5.1.2/geojson/ne_110m_admin_0_countries.geojson" => {
-                    include_str!("../../earth-scene/tests/data/countries-fiji-russia-sweden.geojson")
-                }
-                other => return Err(format!("no fixture for `{other}`")),
-            }
-            .to_owned())
-        });
+        let read = natural_earth();
         let scenes = Scenes::default();
         for example in examples {
             let done = run(&scenes, (&tenant(), "ana"), &scene(), example, read.clone())

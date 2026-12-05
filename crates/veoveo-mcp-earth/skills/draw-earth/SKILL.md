@@ -1,6 +1,6 @@
 ---
 name: draw-earth
-description: Draw on the Earth globe for a person - points, routes, areas, airspaces and other volumes, and GeoJSON datasets such as boundaries and places - in a scene they see live in their browser, with one Rhai script per call. Use when someone wants places marked, a route or zone shown, or geographic data drawn in 3D over Google's photorealistic tiles.
+description: Draw on the Earth globe for a person - points, routes, areas, airspaces and other volumes, and GeoJSON datasets such as boundaries and places - in a scene they see live in their browser, with one Rhai script per call. Use when someone wants places marked, a route or zone shown, or geographic data drawn in 3D over 3D tiles.
 ---
 
 # Draw on the Earth

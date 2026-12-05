@@ -48,7 +48,8 @@ pub enum PlaceError {
     Query,
 }
 
-/// A place found: its address as Google writes it, its point, and a view that frames it.
+/// A place found: its address as the place search writes it, its point, and a view that
+/// frames it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Place {
@@ -87,8 +88,8 @@ pub fn framing_range(diagonal_m: Option<f64>) -> f64 {
         .min(MAX_RANGE_M)
 }
 
-/// What `find_place` returns: up to five places, the likeliest first; none when Google
-/// found nothing.
+/// What `find_place` returns: up to five places, the likeliest first; none when the place
+/// search found nothing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[derive(veoveo_hub_sdk::SingleOutput)]

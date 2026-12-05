@@ -20,8 +20,8 @@ pub enum EarthScope {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Vocabulary)]
 pub enum EarthPermission {
-    /// View the globe, which streams Google's Map Tiles, and find places with Google's
-    /// Geocoding API, both billed to the installation, and read the server's documents.
+    /// View the globe, which streams the installation's 3D tiles, and find places with its
+    /// place search, both billed to the installation, and read the server's documents.
     #[vocabulary(rename = "earth.globe.view")]
     GlobeView,
 }
@@ -42,8 +42,8 @@ impl PermissionDefinition for EarthPermission {
         Access::Read
     }
 
-    /// Every session the globe opens is a root request Google bills to the installation,
-    /// and so is every place search.
+    /// Every session the globe opens is a root request the tiles source bills to the
+    /// installation, and so is every place search.
     fn risks(self) -> &'static [Risk] {
         &[Risk::Billed]
     }

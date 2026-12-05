@@ -70,7 +70,7 @@ fn server_config() -> ServerConfig {
 
 /// What the server is and which skills say how to use it. A server's instructions say no
 /// more: its guidance is in its skills.
-const INSTRUCTIONS: &str = "Shows the Earth: a globe of Google's photorealistic 3D tiles that a person flies \
+const INSTRUCTIONS: &str = "Shows the Earth: a globe of 3D tiles that a person flies \
      over in their browser, links that open it at a place, and scenes of points, lines, areas \
      and volumes drawn on it with a script. Its skills say how: skill://earth/fly-earth/SKILL.md \
      sends a person to a place, and skill://earth/draw-earth/SKILL.md draws in a scene.";
