@@ -10,7 +10,11 @@
   <img src="assets/readme/tail.webp" alt="A red aircraft banking over Stockholm, seen from its tail camera, with an airspace volume and a route behind it">
 </p>
 
-VIDEO-PLACEHOLDER
+<https://github.com/user-attachments/assets/5c7ad7c5-e0cf-4453-b136-2de968f45067>
+
+<p align="center"><sub>Earth in a minute and a half, silent and captioned: two swarms over Stockholm and the cameras of one
+aircraft, then shapes in the air and on the ground, and a dataset fetched by URL. All of it is the deployed globe,
+recorded in a browser.</sub></p>
 
 ## What Earth does
 
