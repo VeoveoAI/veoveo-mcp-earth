@@ -331,7 +331,7 @@ pub fn spawn(
                     MeshMaterial3d(material),
                     // A column's foot is on the ellipsoid and its top where the tiles reach.
                     NoFrustumCulling,
-                    Reach(meshes.footprint),
+                    Reach(meshes.footprint, meshes.sag_m as f32),
                 ))
                 .id(),
         );
@@ -342,7 +342,7 @@ pub fn spawn(
 
 /// Where a ground shape lies, which the tiles that stretch its columns must reach.
 #[derive(Component)]
-pub struct Reach(shape_mesh::Footprint);
+pub struct Reach(shape_mesh::Footprint, f32);
 
 /// Every shape at its anchor against this frame's origin. Runs after the camera is placed.
 pub fn place(frame: Res<WorldFrame>, mut shapes: Query<(&Anchored, &mut Transform)>) {
@@ -408,10 +408,11 @@ fn stretch(
             .fold(None, |range: Option<(f64, f64)>, &(_, _, low, high)| {
                 Some(range.map_or((low, high), |(l, h)| (l.min(low), h.max(high))))
             });
+        // The tiles' range, a margin beyond, and up by as much as the shape's chords sag.
         let (low, high) = range.map_or((LOWEST_M, HIGHEST_M), |(low, high)| {
             (
                 (low as f32 - MARGIN_M).max(LOWEST_M),
-                (high as f32 + MARGIN_M).min(HIGHEST_M),
+                (high as f32 + MARGIN_M + reach.1).min(HIGHEST_M + reach.1),
             )
         });
         if materials

@@ -18,6 +18,11 @@ const WIND_HIGH_M: f64 = 1_000.0;
 /// The longest edge a shape is drawn with, metres: a straight chord of it sags 2 m below
 /// its arc.
 pub const MAX_EDGE_M: f64 = 10_000.0;
+/// The most triangles a shape's areas are cut into, and the most parts its lines and rings
+/// are: a shape too large to keep 10 km edges within them takes longer ones, so a country
+/// draws in bounded memory.
+pub const MAX_TRIANGLES: f64 = 40_000.0;
+pub const MAX_PARTS: f64 = 20_000.0;
 /// The farthest a shape's point lies from its middle, degrees: the projection that
 /// triangulates an area keeps great circles straight within a hemisphere.
 pub const MAX_SPREAD_DEG: f64 = 80.0;
@@ -156,19 +161,39 @@ fn angle(a: DVec3, b: DVec3) -> f64 {
     a.cross(b).length().atan2(a.dot(b))
 }
 
-/// How many parts an arc of `radians` is cut into so none is longer than [`MAX_EDGE_M`].
-fn parts(radians: f64) -> usize {
-    ((radians * geo::A / MAX_EDGE_M).ceil() as usize).max(1)
+/// How many parts an arc of `radians` is cut into so none is longer than `edge` radians.
+fn parts(radians: f64, edge: f64) -> usize {
+    ((radians / edge).ceil() as usize).max(1)
 }
 
-/// A corner of an area or a point of a line: a unit direction from the Earth's centre and an
-/// altitude, metres above the ellipsoid.
-pub type Corner = (DVec3, f64);
+/// The longest edge, radians, a shape of `area` steradians and `length` radians of lines
+/// and rings is drawn with: [`MAX_EDGE_M`], or longer when that would cut it into more than
+/// [`MAX_TRIANGLES`] triangles or [`MAX_PARTS`] parts.
+pub fn edge_for(area: f64, length: f64) -> f64 {
+    // Halving across the longest edge leaves triangles of about an eighth of the square of
+    // the edge it stops at.
+    (MAX_EDGE_M / geo::A)
+        .max((8.0 * area / MAX_TRIANGLES).sqrt())
+        .max(length / MAX_PARTS)
+}
 
-/// The triangles of an area: its outline, then its holes, each a list of corners without
-/// the closing repeat. Each triangle is cut until no edge is longer than [`MAX_EDGE_M`],
-/// its corners' altitudes spread evenly over its parts.
-pub fn triangles(rings: &[Vec<Corner>]) -> Result<Vec<[Corner; 3]>, ShapeError> {
+/// How far, metres, a straight chord of `edge` radians sags below its arc.
+pub fn sag_m(edge: f64) -> f64 {
+    let chord = edge * geo::A;
+    chord * chord / (8.0 * geo::A)
+}
+
+/// The area, steradians, a triangle of unit directions spans on the unit sphere.
+fn spherical_area([a, b, c]: [DVec3; 3]) -> f64 {
+    let triple = a.dot(b.cross(c)).abs();
+    2.0 * triple.atan2(1.0 + a.dot(b) + b.dot(c) + c.dot(a))
+}
+
+/// A corner in the gnomonic projection: where, and its altitude.
+type Flat = ([f64; 2], f64);
+
+/// An area's rings as triangles of their corners, uncut.
+fn earcut_triangles(rings: &[Vec<Corner>]) -> Result<(Gnomonic, Vec<[Flat; 3]>), ShapeError> {
     let Some(outer) = rings.first() else {
         return Err(ShapeError::TooFew);
     };
@@ -193,44 +218,70 @@ pub fn triangles(rings: &[Vec<Corner>]) -> Result<Vec<[Corner; 3]>, ShapeError> 
     }
     let mut indices: Vec<u32> = Vec::new();
     earcut::Earcut::new().earcut(flat.iter().copied(), &holes, &mut indices);
+    let triangles = indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|triangle| {
+            [0, 1, 2].map(|k| (flat[triangle[k] as usize], altitudes[triangle[k] as usize]))
+        })
+        .collect();
+    Ok((projection, triangles))
+}
+
+/// The area, steradians, an area's rings enclose.
+pub fn area_of(rings: &[Vec<Corner>]) -> Result<f64, ShapeError> {
+    let (projection, triangles) = earcut_triangles(rings)?;
+    Ok(triangles
+        .iter()
+        .map(|triangle| spherical_area(triangle.map(|(at, _)| projection.unproject(at))))
+        .sum())
+}
+
+/// A corner of an area or a point of a line: a unit direction from the Earth's centre and an
+/// altitude, metres above the ellipsoid.
+pub type Corner = (DVec3, f64);
+
+/// The triangles of an area: its outline, then its holes, each a list of corners without
+/// the closing repeat. Each triangle is halved across its longest edge until no edge is
+/// longer than `edge` radians, its corners' altitudes spread evenly over its parts; the
+/// halving is done in the gnomonic projection, so every edge stays a great circle.
+pub fn triangles(rings: &[Vec<Corner>], edge: f64) -> Result<Vec<[Corner; 3]>, ShapeError> {
+    let (projection, flat) = earcut_triangles(rings)?;
+    let length = |a: [f64; 2], b: [f64; 2]| angle(projection.unproject(a), projection.unproject(b));
     let mut out = Vec::new();
-    for triangle in indices.as_chunks::<3>().0 {
-        let corners = [0, 1, 2].map(|k| flat[triangle[k] as usize]);
-        let heights = [0, 1, 2].map(|k| altitudes[triangle[k] as usize]);
-        let dirs = corners.map(|corner| projection.unproject(corner));
-        let longest = angle(dirs[0], dirs[1])
-            .max(angle(dirs[1], dirs[2]))
-            .max(angle(dirs[2], dirs[0]));
-        let n = parts(longest);
-        // A grid of n × n smaller triangles in the projection, whose edges stay great circles.
-        let at = |i: usize, j: usize| -> Corner {
-            let (a, b) = (i as f64 / n as f64, j as f64 / n as f64);
-            let c = 1.0 - a - b;
-            (
-                projection.unproject([
-                    corners[0][0] * c + corners[1][0] * a + corners[2][0] * b,
-                    corners[0][1] * c + corners[1][1] * a + corners[2][1] * b,
-                ]),
-                heights[0] * c + heights[1] * a + heights[2] * b,
-            )
-        };
-        for i in 0..n {
-            for j in 0..n - i {
-                out.push([at(i, j), at(i + 1, j), at(i, j + 1)]);
-                if i + j + 1 < n {
-                    out.push([at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]);
-                }
-            }
+    let mut pending: Vec<[Flat; 3]> = flat;
+    while let Some(triangle) = pending.pop() {
+        let lengths = [0, 1, 2].map(|k| length(triangle[k].0, triangle[(k + 1) % 3].0));
+        let (longest, &most) = lengths
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap_or((0, &0.0));
+        if most <= edge {
+            out.push(triangle.map(|(at, alt)| (projection.unproject(at), alt)));
+            continue;
         }
+        let (a, b, c) = (
+            triangle[longest],
+            triangle[(longest + 1) % 3],
+            triangle[(longest + 2) % 3],
+        );
+        let middle = (
+            [(a.0[0] + b.0[0]) / 2.0, (a.0[1] + b.0[1]) / 2.0],
+            (a.1 + b.1) / 2.0,
+        );
+        pending.push([a, middle, c]);
+        pending.push([middle, b, c]);
     }
     Ok(out)
 }
 
-/// The great circle from `a` to `b` cut into parts of at most [`MAX_EDGE_M`]: the points
+/// The great circle from `a` to `b` cut into parts of at most `edge` radians: the points
 /// from `a` to `b`, both included.
-pub fn arc(a: DVec3, b: DVec3) -> Vec<DVec3> {
+pub fn arc(a: DVec3, b: DVec3, edge: f64) -> Vec<DVec3> {
     let total = angle(a, b);
-    let n = parts(total);
+    let n = parts(total, edge);
     if total < 1e-12 {
         return vec![a, b];
     }
@@ -330,10 +381,11 @@ pub fn ground_segment(mesh: &mut GroundMesh, anchor: DVec3, a: DVec3, b: DVec3) 
     );
 }
 
-/// A line on the ground through `points`, unit directions, as boxes from the anchor.
-pub fn ground_line(mesh: &mut GroundMesh, anchor: DVec3, points: &[DVec3]) {
+/// A line on the ground through `points`, unit directions, as boxes from the anchor, cut
+/// into parts of at most `edge` radians.
+pub fn ground_line(mesh: &mut GroundMesh, anchor: DVec3, points: &[DVec3], edge: f64) {
     for pair in points.windows(2) {
-        let cut = arc(pair[0], pair[1]);
+        let cut = arc(pair[0], pair[1], edge);
         for part in cut.windows(2) {
             ground_segment(mesh, anchor, part[0], part[1]);
         }
@@ -381,11 +433,11 @@ impl LineMesh {
     }
 
     /// A line through `points`, each edge cut along its great circle into parts of at most
-    /// [`MAX_EDGE_M`], its altitude changing evenly along it.
-    pub fn line(&mut self, anchor: DVec3, points: &[Corner]) {
+    /// `edge` radians, its altitude changing evenly along it.
+    pub fn line(&mut self, anchor: DVec3, points: &[Corner], edge: f64) {
         for pair in points.windows(2) {
             let ((a, a_alt), (b, b_alt)) = (pair[0], pair[1]);
-            let cut = arc(a, b);
+            let cut = arc(a, b, edge);
             let last = (cut.len() - 1).max(1) as f64;
             let at: Vec<DVec3> = cut
                 .iter()
@@ -426,11 +478,11 @@ impl FillMesh {
     }
 
     /// The wall along a ring, closed, from `floor` to `ceiling`, each edge cut along its
-    /// great circle.
-    pub fn wall(&mut self, anchor: DVec3, ring: &[DVec3], floor: f64, ceiling: f64) {
+    /// great circle into parts of at most `edge` radians.
+    pub fn wall(&mut self, anchor: DVec3, ring: &[DVec3], floor: f64, ceiling: f64, edge: f64) {
         for k in 0..ring.len() {
             let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
-            for part in arc(a, b).windows(2) {
+            for part in arc(a, b, edge).windows(2) {
                 let (p, q) = (part[0], part[1]);
                 let corners = [
                     self.vertex(anchor, at_altitude(p, floor), p),
@@ -508,6 +560,9 @@ pub fn footprint(shape: &earth_scene::Shape) -> Footprint {
 pub struct ShapeMeshes {
     pub anchor: DVec3,
     pub footprint: Footprint,
+    /// How far, metres, its longest chords sag below their arcs: a ground shape's columns
+    /// reach that much above the tiles.
+    pub sag_m: f64,
     pub fill: FillMesh,
     pub lines: LineMesh,
     pub ground_fill: GroundMesh,
@@ -572,12 +627,31 @@ pub fn build(shape: &earth_scene::Shape) -> Result<(ShapeMeshes, ShapePoint), Sh
         _ => Vec::new(),
     };
     let anchor = meshes.anchor;
+    // One edge length for the whole shape, from its size.
+    let length_of = |points: &[Corner], closed: bool| -> f64 {
+        let open: f64 = points
+            .windows(2)
+            .map(|pair| angle(pair[0].0, pair[1].0))
+            .sum();
+        match (closed, points.first(), points.last()) {
+            (true, Some(first), Some(last)) => open + angle(last.0, first.0),
+            _ => open,
+        }
+    };
+    let mut area = 0.0;
+    let mut length: f64 = lines.iter().map(|line| length_of(line, false)).sum();
+    for rings in &areas {
+        area += area_of(rings)?;
+        length += rings.iter().map(|ring| length_of(ring, true)).sum::<f64>();
+    }
+    let edge = edge_for(area, length);
+    meshes.sag_m = sag_m(edge);
     for line in &lines {
         if ground {
             let dirs: Vec<DVec3> = line.iter().map(|corner| corner.0).collect();
-            ground_line(&mut meshes.ground_lines, anchor, &dirs);
+            ground_line(&mut meshes.ground_lines, anchor, &dirs, edge);
         } else {
-            meshes.lines.line(anchor, line);
+            meshes.lines.line(anchor, line, edge);
         }
     }
     for rings in &areas {
@@ -591,12 +665,12 @@ pub fn build(shape: &earth_scene::Shape) -> Result<(ShapeMeshes, ShapePoint), Sh
         };
         match (ground, shape.volume) {
             (true, _) => {
-                for triangle in triangles(rings)? {
+                for triangle in triangles(rings, edge)? {
                     ground_triangle(&mut meshes.ground_fill, anchor, triangle.map(|c| c.0));
                 }
                 for ring in rings {
                     let dirs: Vec<DVec3> = closed(ring, None).iter().map(|c| c.0).collect();
-                    ground_line(&mut meshes.ground_lines, anchor, &dirs);
+                    ground_line(&mut meshes.ground_lines, anchor, &dirs, edge);
                 }
             }
             (false, Some((floor, ceiling))) => {
@@ -605,20 +679,20 @@ pub fn build(shape: &earth_scene::Shape) -> Result<(ShapeMeshes, ShapePoint), Sh
                         .iter()
                         .map(|ring| ring.iter().map(|&(dir, _)| (dir, height)).collect())
                         .collect();
-                    meshes.fill.area(anchor, &triangles(&level)?);
+                    meshes.fill.area(anchor, &triangles(&level, edge)?);
                 }
                 for ring in rings {
                     let dirs: Vec<DVec3> = ring.iter().map(|c| c.0).collect();
-                    meshes.fill.wall(anchor, &dirs, floor, ceiling);
+                    meshes.fill.wall(anchor, &dirs, floor, ceiling, edge);
                     for height in [floor, ceiling] {
-                        meshes.lines.line(anchor, &closed(ring, Some(height)));
+                        meshes.lines.line(anchor, &closed(ring, Some(height)), edge);
                     }
                 }
             }
             (false, None) => {
-                meshes.fill.area(anchor, &triangles(rings)?);
+                meshes.fill.area(anchor, &triangles(rings, edge)?);
                 for ring in rings {
-                    meshes.lines.line(anchor, &closed(ring, None));
+                    meshes.lines.line(anchor, &closed(ring, None), edge);
                 }
             }
         }
@@ -639,6 +713,71 @@ fn open_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_country_on_the_ground_draws_in_bounded_parts_with_columns_tall_enough() {
+        let text =
+            include_str!("../../earth-scene/tests/data/countries-fiji-russia-sweden.geojson");
+        let countries: serde_json::Value = serde_json::from_str(text).unwrap();
+        for feature in countries["features"].as_array().unwrap() {
+            let mut geometry = feature["geometry"].clone();
+            geometry["altitudeMode"] = serde_json::Value::from("clampToGround");
+            let shape = earth_scene::Shape::read(&geometry).unwrap();
+            let started = std::time::Instant::now();
+            let (meshes, _) = build(&shape).unwrap();
+            let columns = meshes.ground_fill.positions.len() / 6;
+            let boxes = meshes.ground_lines.positions.len() / 8;
+            let name = &feature["properties"]["ADMIN"];
+            assert!(
+                columns as f64 <= 2.0 * MAX_TRIANGLES,
+                "{name}: {columns} columns"
+            );
+            assert!(boxes as f64 <= 2.0 * MAX_PARTS, "{name}: {boxes} boxes");
+            assert!(
+                started.elapsed().as_secs_f64() < 5.0,
+                "{name}: {:?}",
+                started.elapsed()
+            );
+            // Longer edges than 10 km only where the shape is too large for them, and its
+            // columns reach as far above the tiles as its chords sag.
+            assert!(meshes.sag_m >= sag_m(MAX_EDGE_M / geo::A) - 1e-9, "{name}");
+            eprintln!(
+                "{name}: {columns} columns, {boxes} boxes, chords sag {:.0} m",
+                meshes.sag_m
+            );
+        }
+        // A county keeps its 10 km edges.
+        let county = include_str!("../../earth-scene/tests/data/stockholm-county.geojson");
+        let county: serde_json::Value = serde_json::from_str(county).unwrap();
+        let mut geometry = county["features"][0]["geometry"].clone();
+        geometry["altitudeMode"] = serde_json::Value::from("clampToGround");
+        let (meshes, _) = build(&earth_scene::Shape::read(&geometry).unwrap()).unwrap();
+        assert!((meshes.sag_m - sag_m(MAX_EDGE_M / geo::A)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn halving_keeps_every_edge_within_its_length_and_the_area_whole() {
+        let ring: Vec<Corner> = [(59.0, 11.0), (59.0, 24.0), (69.0, 24.0), (69.0, 11.0)]
+            .iter()
+            .map(|&(lat, lon)| (direction(lat, lon), 0.0))
+            .collect();
+        let rings = vec![ring];
+        let whole = area_of(&rings).unwrap();
+        for edge_km in [10.0, 50.0, 200.0] {
+            let edge = edge_km * 1000.0 / geo::A;
+            let cut = triangles(&rings, edge).unwrap();
+            for [a, b, c] in &cut {
+                for (p, q) in [(a, b), (b, c), (c, a)] {
+                    assert!(angle(p.0, q.0) <= edge * 1.0001, "{edge_km} km");
+                }
+            }
+            let sum: f64 = cut.iter().map(|t| spherical_area(t.map(|c| c.0))).sum();
+            assert!(
+                (sum - whole).abs() / whole < 1e-3,
+                "{edge_km} km: {sum} of {whole}"
+            );
+        }
+    }
 
     #[test]
     fn a_footprint_holds_its_shape_and_meets_only_caps_that_reach_it() {
@@ -707,7 +846,7 @@ mod tests {
     fn an_area_with_a_hole_leaves_the_hole_unpainted() {
         let outer = corners(&[(59.2, 17.9), (59.2, 18.2), (59.4, 18.2), (59.4, 17.9)]);
         let hole = corners(&[(59.28, 18.0), (59.32, 18.0), (59.32, 18.1), (59.28, 18.1)]);
-        let cut = triangles(&[outer, hole]).unwrap();
+        let cut = triangles(&[outer, hole], MAX_EDGE_M / geo::A).unwrap();
         let anchor = geo::ecef(59.2, 17.9, 0.0);
         let mut mesh = GroundMesh::default();
         for triangle in &cut {
@@ -734,7 +873,7 @@ mod tests {
     fn a_long_edge_follows_its_great_circle_and_does_not_cut_through_the_ground() {
         // Stockholm to Gothenburg, 400 km: the arc's middle stays at the surface.
         let (a, b) = (direction(59.33, 18.07), direction(57.71, 11.97));
-        let points = arc(a, b);
+        let points = arc(a, b, MAX_EDGE_M / geo::A);
         assert!(points.len() > 40);
         for pair in points.windows(2) {
             let chord_middle = (radial(pair[0], 0.0) + radial(pair[1], 0.0)) / 2.0;
@@ -746,7 +885,10 @@ mod tests {
     #[test]
     fn a_shape_wider_than_a_hemisphere_is_refused() {
         let ring = corners(&[(0.0, 0.0), (0.0, 120.0), (0.0, -120.0)]);
-        assert_eq!(triangles(&[ring]), Err(ShapeError::Spread));
+        assert_eq!(
+            triangles(&[ring], MAX_EDGE_M / geo::A),
+            Err(ShapeError::Spread)
+        );
     }
 
     #[test]

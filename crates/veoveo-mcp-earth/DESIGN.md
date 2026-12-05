@@ -312,7 +312,8 @@ A shape is GeoJSON's geometry, with Earth's fields for its height beside GeoJSON
   since the tiles hide what is beneath them: an airspace from the surface is a volume whose floor is below the ground.
 
 Every edge follows its great circle, at any length, with its altitude changing evenly along it; Earth draws an edge in
-parts of at most 10 km, whose chord sags 2 m below its arc. Each line and each area of a shape lies within 80° of its own
+parts of at most 10 km, whose chord sags 2 m below its arc. A shape too large for that within 40,000 triangles and 20,000
+parts, such as a country, is drawn with longer ones, so any shape draws in bounded memory: Russia's chords sag 67 m. Each line and each area of a shape lies within 80° of its own
 middle, so a country of islands across the antimeridian draws as it is. Either
 winding of a ring draws the same area, as RFC 7946 asks of a reader. A shape's positions are within the bounds of a pose
 at the Earth's level, and its `entity` message is at most 1 MiB.
@@ -441,7 +442,7 @@ An `absolute` shape is drawn where its positions are, and tiles and models in fr
 A `clampToGround` shape is drawn as columns: each triangle of its area, and each part of its lines, stands on the
 ellipsoid and reaches up the rays from the Earth's centre, so every side of a column lies in a plane through the centre.
 Every frame a shape's columns reach from the lowest to the highest corner of the tiles drawn that reach the shape's
-footprint, 10 m beyond: a tile's surface lies within its bounding box, so every pixel of tile a column could paint lies
+footprint, 10 m beyond, and higher by as much as its chords sag: a tile's surface lies within its bounding box, so every pixel of tile a column could paint lies
 within its height. Tiles elsewhere, such as the coarse ones at the horizon whose boxes stand kilometres above the ground,
 do not stretch it. The columns' back faces give
 one fragment for each pixel a column covers, wherever the camera is. That fragment reads the tiles' depth, rebuilds the
@@ -638,7 +639,9 @@ Its usage records live in core's usage ledger under core's retention. Nothing th
 | `crates/earth-viewer` camera tests | The built-in scripts, run in Rhai: each is offered for an entity with a mount and none without a selection; `follow` keeps its entity at the centre from behind and level; `mount` rides its entity, roll included, with the mount's field of view; `tower` stays put and turns to its entity, and hands the camera back when the entity leaves; `orbit` keeps north where it is; a script reads a `Scene`, `SeenEntity`s and an `Input` as Earth's types; a script that runs over, puts the camera out of bounds or returns anything but a `Camera` ends, and one that does not compile is refused |
 | `crates/earth-viewer` label tests | Labels apart all show; of two overlapping labels the nearer shows; the selected label always shows; a shown label stays while a nearer one passes it; a label left out returns at 6 pixels clear and not at 2, and once shown stays down to touching; eight labels a few pixels apart show the nearest's alone; a selected entity's larger dot moves its label's box right; with labels off only the selected entity's and the one under the pointer show, even overlapping |
 | `crates/earth-viewer` timing tests | A steady stream is shown the least delay behind; a stream with every sixth pose 90 ms late and two in fifteen lost, as measured through the deployed path, raises the delay until no frame waits for a pose, and the shown time never steps back; the delay comes back down once the stream steadies |
-| `crates/earth-viewer` shape tests | A ground column holds the surface inside its triangle and nothing outside it; an area with a hole leaves the hole unpainted and every part of it is at most 10 km on a side; a 400 km edge's chords stay within 2 m of the surface; a shape wider than a hemisphere is refused; a `Point` draws no mesh, only its point, at its altitude or on the ground; Stockholm County's footprint holds every position and meets tiles at its edge
+| `crates/earth-viewer` shape tests | A ground column holds the surface inside its triangle and nothing outside it; an area with a hole leaves the hole unpainted and every part of it is at most 10 km on a side; a 400 km edge's chords stay within 2 m of the surface; a shape wider than a hemisphere is refused; a `Point` draws no mesh, only its point, at its altitude or on the ground; Natural Earth's Fiji, Russia and Sweden on the
+ground draw within 40,000 triangles' worth of columns and 20,000 parts, Russia with longer edges and the county with 10 km
+ones; halving keeps every edge within its length and the area whole; Stockholm County's footprint holds every position and meets tiles at its edge
 and not Gothenburg's; a line's box holds the points within its width and between its ends; an absolute area, line and volume put their vertices at their altitudes, and a circle's ring at its radius |
 | `crates/earth-viewer` unit tests | Geodetic and ECEF round trips from the ground to orbit, the ellipsoid and sphere intersections, a view through the pose and back, and each control's invariant: a spin keeps the grabbed point under the pointer, a zoom stops short of its target and below the ceiling, a tilt keeps its distance and stays above the horizon, a look turns in place with the horizon level |
 | `examples/local_globe.rs` | Not a test: the app origin on `http://localhost:8809` behind the SDK's authentication with the test Hub's tokens, for a developer's own key on their own machine |
