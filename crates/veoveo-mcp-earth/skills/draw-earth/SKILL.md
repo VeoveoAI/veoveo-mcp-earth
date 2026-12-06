@@ -6,8 +6,8 @@ description: Draw on the Earth globe for a person - points, routes, areas, airsp
 # Draw on the Earth
 
 A scene is a named set of entities the globe shows: points, lines, areas and volumes, and aircraft or vehicles that
-programs drive. You change a scene with `earth__edit_scene`, giving its `scene` name and a Rhai `script`, and you show it
-to the person with `earth__open_view` and the same `scene`. Pages already showing the scene update at once, so you can
+programs drive. You change a scene with `edit_scene`, giving its `scene` name and a Rhai `script`, and you show it
+to the person with `open_view` and the same `scene`. Pages already showing the scene update at once, so you can
 edit it again while the person watches. You do not see the globe yourself.
 
 A script's changes apply together when it ends without an error, and not at all when it fails: the error names its line
@@ -22,7 +22,7 @@ Everything a script gets from Earth, and everything it gives, is one of these ty
 | `Position` | `lat`, `lon`, `alt` (metres above the WGS84 ellipsoid, or `()`) | `position(lat, lon)`, `position(lat, lon, alt)` |
 | `Shape` | `kind`, `positions`, `parts`, `altitude_mode`, `floor`, `ceiling`, `bytes`, `problem` | `point`, `line`, `polygon`, `circle`, `combine` (below) |
 | `Pose` | `position`, `heading`, `pitch`, `roll` (degrees), or `x`, `y`, `z` under a parent | `pose(position)`, `pose(position, heading, pitch, roll)`, `pose(x, y, z)` |
-| `Model` | `repository`, `branch`, `path` of a `.glb` file in Lore | `model(repository, branch, path)` |
+| `Model` | `url`, the URL of a glTF binary (`.glb`) file | `model(url)` |
 | `Entity` | `id`, `label`, `tint` (`"#rrggbb"`), `shape`, `pose`, `model`, `parent`, `props` (a map) | `entity(id)` |
 | `Feature` | `index`, `id`, `geometry` (a `Shape`), `problem`, `properties` (a map), `tint`, `title` | `geojson(text)` |
 
@@ -36,7 +36,7 @@ An id is 1–64 letters, digits, `.`, `_` or `-`; `slug(text)` makes one of any 
 | `remove(id)` | Removes your entity and its children |
 | `get(id)` | One `Entity`, or `()` |
 | `entities()` | Every `Entity` in the scene, including ones a program drives |
-| `fetch(url)` | The text at any `http` or `https` URL, such as a GeoJSON file; a URL on this installation's Hub is fetched as the person; 16 MiB per call in all |
+| `fetch(url)` | The text at any `http` or `https` URL, such as a GeoJSON file; a URL of the platform this server runs on is fetched as the person; 16 MiB per call in all |
 
 An entity is either a point with a `pose` (and optionally a `model`; without one it shows as a dot), or a `shape`, which
 its positions place and which has no pose. You can change only what your own edits put in.
@@ -129,6 +129,6 @@ let hall = get("city-hall"); hall.tint = "#e8423a"; put(hall); remove("route-a")
 ```
 
 Whether a URL can be reached is the installation's network policy; a refusal comes back as the script's error, with
-what answered. Then open it: `earth__open_view` with the `lat`, `lon` and `range` that take it in, and `"scene"`. A scene holds at most
+what answered. Then open it: `open_view` with the `lat`, `lon` and `range` that take it in, and `"scene"`. A scene holds at most
 256 entities; `combine` many features into one when there are more. What edits put in stays until removed or until the
 server restarts.

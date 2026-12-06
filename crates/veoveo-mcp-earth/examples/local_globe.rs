@@ -48,10 +48,11 @@ fn server(
     let app = app_document()?;
     let mcp_origin = Some(origin.clone());
     let geocoder = google.as_ref().map(|(_, geocoder)| geocoder.clone());
-    // Locally there is no Hub to read models through: scenes work, models answer 503, and
-    // an edit fetches any URL without a Hub token.
+    // Locally there is no Hub token exchange: scenes work, a model or a fetch reads any URL
+    // without a token, and a model on the Hub answers 503.
     let scenes = veoveo_mcp_earth::scenes::Scenes::default();
-    let lore = veoveo_mcp_earth::lore::LoreFiles::new(url::Url::parse("http://localhost/")?, None)?;
+    let models =
+        veoveo_mcp_earth::models::Models::new(url::Url::parse("http://localhost/")?, None)?;
     let fetcher =
         veoveo_mcp_earth::fetch::Fetcher::new(url::Url::parse("http://localhost/")?, None)?;
     let edits = scenes.clone();
@@ -73,7 +74,7 @@ fn server(
             forwarder,
             geocoder,
             scenes,
-            lore,
+            models,
         ));
     }
     Ok(builder.build())

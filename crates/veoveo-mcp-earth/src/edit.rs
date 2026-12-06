@@ -490,7 +490,13 @@ mod tests {
             .split(|c: char| !c.is_ascii_hexdigit())
             .any(|word| word.len() == 32);
         assert!(!id_like, "the skill names a repository's id");
-        assert!(!skill.contains("lore("), "the skill fetches URLs");
+        let words: Vec<String> = skill
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .map(str::to_ascii_lowercase)
+            .collect();
+        for word in ["lore", "hub"] {
+            assert!(!words.iter().any(|w| w == word), "the skill names {word}");
+        }
         let read = natural_earth();
         let scenes = Scenes::default();
         for example in examples {

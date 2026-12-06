@@ -7,6 +7,7 @@
 //! flights, cameras and scene edits share.
 use std::fmt;
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -49,7 +50,7 @@ pub enum SceneError {
     Scene,
     #[error("a camera's name is 1 to 64 lowercase letters, digits or `-`")]
     Camera,
-    #[error("a model is a `.glb` file named by its repository, branch and path in Lore")]
+    #[error("a model is the http or https URL of a glTF binary file, at most 2048 bytes")]
     Model,
     #[error("a label is 1 to 80 characters of text")]
     Label,
@@ -136,81 +137,56 @@ name!(
     |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'
 );
 
-/// A model: a glTF binary file in Lore, which every page reads as its own person.
+/// A model: the `http` or `https` URL of a glTF binary file, which every page reads as its
+/// own person through the app origin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModelRef {
-    pub repository: String,
-    pub branch: String,
-    pub path: String,
+#[serde(transparent)]
+pub struct Model {
+    url: String,
 }
 
-impl ModelRef {
-    /// A model of `repository`, as the Hub names it, on `branch`, at `path` from the
-    /// repository's top.
-    pub fn new(
-        repository: impl Into<String>,
-        branch: impl Into<String>,
-        path: impl Into<String>,
-    ) -> Result<Self, SceneError> {
-        let model = Self {
-            repository: repository.into(),
-            branch: branch.into(),
-            path: path.into(),
-        };
+impl Model {
+    /// The longest URL a model has, in bytes.
+    pub const MAX_URL: usize = 2048;
+
+    /// The model at `url`.
+    pub fn new(url: impl Into<String>) -> Result<Self, SceneError> {
+        let model = Self { url: url.into() };
         model.check()?;
         Ok(model)
     }
 
+    /// The model's URL, as it was given.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
     fn check(&self) -> Result<(), SceneError> {
-        let repository = (1..=128).contains(&self.repository.len())
-            && self
-                .repository
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
-        let branch =
-            (1..=255).contains(&self.branch.len()) && !self.branch.chars().any(char::is_control);
-        let path = (1..=1024).contains(&self.path.len())
-            && !self.path.chars().any(char::is_control)
-            && self
-                .path
-                .split('/')
-                .all(|segment| !matches!(segment, "" | "." | "..") && !segment.contains('\\'))
-            && self
-                .path
-                .rsplit_once('.')
-                .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("glb"));
-        if repository && branch && path {
+        let parsed = url::Url::parse(&self.url).map_err(|_| SceneError::Model)?;
+        if self.url.len() <= Self::MAX_URL
+            && matches!(parsed.scheme(), "http" | "https")
+            && parsed.host_str().is_some_and(|host| !host.is_empty())
+        {
             Ok(())
         } else {
             Err(SceneError::Model)
         }
     }
 
-    /// Where the app origin serves it: `/lore/{repository}/{branch}/{path}`, each part
-    /// percent-encoded, the branch as one segment.
+    /// Where the app origin serves it: `/models/{url}/model.glb`, the URL in unpadded
+    /// base64url, one segment no proxy rewrites. The globe picks a file's reader by its
+    /// name, so the name is `model.glb` whatever the URL's own path or query is.
     pub fn origin_path(&self) -> String {
-        let path: Vec<String> = self.path.split('/').map(encode).collect();
-        format!(
-            "/lore/{}/{}/{}",
-            encode(&self.repository),
-            encode(&self.branch),
-            path.join("/")
-        )
+        format!("/models/{}/model.glb", URL_SAFE_NO_PAD.encode(&self.url))
     }
-}
 
-/// A path segment with every byte outside RFC 3986's unreserved set percent-encoded.
-fn encode(segment: &str) -> String {
-    let mut encoded = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            encoded.push(char::from(byte));
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
+    /// The model whose URL the segment of [`Self::origin_path`] holds.
+    pub fn from_origin_segment(segment: &str) -> Result<Self, SceneError> {
+        let bytes = URL_SAFE_NO_PAD
+            .decode(segment)
+            .map_err(|_| SceneError::Model)?;
+        Self::new(String::from_utf8(bytes).map_err(|_| SceneError::Model)?)
     }
-    encoded
 }
 
 /// One message of a scene's channel; its `type` says which.
@@ -346,7 +322,7 @@ impl fmt::Display for Tint {
 pub struct Entity {
     pub id: EntityId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<ModelRef>,
+    pub model: Option<Model>,
     /// A line, an area or a volume, which its positions place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<Shape>,
@@ -522,7 +498,7 @@ mod tests {
     #[test]
     fn a_driver_s_messages_read_back_as_they_were_sent() {
         let entity = Message::parse(
-            r#"{"type":"entity","id":"rq180","model":{"repository":"earth-content","branch":"main","path":"models/rq-180.glb"},"label":"RQ-180","props":{"speed":70}}"#,
+            r#"{"type":"entity","id":"rq180","model":"https://models.example/rq-180.glb?v=1","label":"RQ-180","props":{"speed":70}}"#,
         )
         .unwrap();
         let Message::Entity(described) = &entity else {
@@ -586,9 +562,11 @@ mod tests {
             r##"{"type":"entity","id":"a","tint":"#12345"}"##,
             r##"{"type":"entity","id":"a","tint":"#12345g"}"##,
             r##"{"type":"entity","id":"a","tint":"#ff00001"}"##,
-            r#"{"type":"entity","id":"a","model":{"repository":"r","branch":"main","path":"m.usd"}}"#,
-            r#"{"type":"entity","id":"a","model":{"repository":"r","branch":"main","path":"../m.glb"}}"#,
-            r#"{"type":"entity","id":"a","model":{"repository":"r/s","branch":"main","path":"m.glb"}}"#,
+            r#"{"type":"entity","id":"a","model":{"repository":"r","branch":"main","path":"m.glb"}}"#,
+            r#"{"type":"entity","id":"a","model":"models/m.glb"}"#,
+            r#"{"type":"entity","id":"a","model":"file:///m.glb"}"#,
+            r#"{"type":"entity","id":"a","model":"ftp://models.example/m.glb"}"#,
+            r#"{"type":"entity","id":"a","model":""}"#,
             r#"{"type":"pose","id":"a","t":1,"lat":1,"lon":2,"x":3}"#,
             r#"{"type":"pose","id":"a","t":1,"lat":1}"#,
             r#"{"type":"pose","id":"a","t":1,"lat":91,"lon":0}"#,
@@ -675,7 +653,7 @@ mod tests {
         for text in [
             format!(r#"{{"type":"entity","id":"s","shape":{line},"parent":"p"}}"#),
             format!(
-                r#"{{"type":"entity","id":"s","shape":{line},"model":{{"repository":"r","branch":"main","path":"m.glb"}}}}"#
+                r#"{{"type":"entity","id":"s","shape":{line},"model":"https://models.example/m.glb"}}"#
             ),
         ] {
             assert_eq!(Message::parse(&text), Err(SceneError::ShapeAlone), "{text}");
@@ -715,11 +693,33 @@ mod tests {
     }
 
     #[test]
-    fn a_model_is_served_at_its_encoded_lore_path() {
-        let model = ModelRef::new("earth-content", "feature/x", "models/rq 180.glb").unwrap();
+    fn a_model_is_read_back_from_its_path_on_the_app_origin() {
+        // A query, a path without `.glb` and characters a path would otherwise escape.
+        for url in [
+            "https://models.example/rq-180.glb?v=1&size=large",
+            "http://localhost:8809/files/main/models/rq 180",
+            "https://hub.example/lore/repositories/0123/files/feature%2Fx/m.glb",
+        ] {
+            let model = Model::new(url).unwrap();
+            let path = model.origin_path();
+            let segment = path
+                .strip_prefix("/models/")
+                .and_then(|rest| rest.strip_suffix("/model.glb"))
+                .unwrap();
+            assert!(
+                segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
+                "{path}"
+            );
+            assert_eq!(Model::from_origin_segment(segment), Ok(model), "{path}");
+        }
         assert_eq!(
-            model.origin_path(),
-            "/lore/earth-content/feature%2Fx/models/rq%20180.glb"
+            Model::from_origin_segment("bm90IGEgVVJM"),
+            Err(SceneError::Model)
         );
+        assert_eq!(Model::from_origin_segment("*"), Err(SceneError::Model));
+        let long = format!("https://models.example/{}.glb", "m".repeat(Model::MAX_URL));
+        assert_eq!(Model::new(long), Err(SceneError::Model));
     }
 }

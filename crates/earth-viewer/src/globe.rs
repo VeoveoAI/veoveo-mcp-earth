@@ -103,7 +103,7 @@ pub fn run() {
     };
     App::new()
         .insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
-        // `origin://…` is this page's own origin: models come from its `/lore/` route.
+        // `origin://…` is this page's own origin: models come from its `/models/` route.
         .register_asset_source(
             "origin",
             AssetSourceBuilder::new(|| Box::new(HttpWasmAssetReader::new(""))),

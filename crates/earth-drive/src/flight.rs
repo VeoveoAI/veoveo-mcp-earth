@@ -4,7 +4,7 @@
 //! script flies in any installation. The script reads nothing and writes nothing but what
 //! it returns; each call may take a million operations.
 use anyhow::{Context, Result, anyhow};
-use earth_scene::{EntityId, Message, ModelRef, script};
+use earth_scene::{EntityId, Message, Model, script};
 use rhai::{AST, Dynamic, Engine, Scope};
 
 /// The most operations one call of a script may take.
@@ -19,7 +19,7 @@ pub struct Flight {
 
 /// The engine with Earth's Rhai and `model()`, which is `model` as a `Model`, or `()`
 /// without one.
-pub fn engine(model: Option<ModelRef>) -> Engine {
+pub fn engine(model: Option<Model>) -> Engine {
     let mut engine = Engine::new();
     engine.set_max_operations(MAX_OPERATIONS);
     engine.set_max_expr_depths(64, 32);
@@ -34,7 +34,7 @@ pub fn engine(model: Option<ModelRef>) -> Engine {
 
 impl Flight {
     /// The script in `source`, compiled, with `model` for `model()`.
-    pub fn new(source: &str, model: Option<ModelRef>) -> Result<Self> {
+    pub fn new(source: &str, model: Option<Model>) -> Result<Self> {
         let engine = engine(model);
         let ast = engine
             .compile(source)
@@ -100,12 +100,7 @@ mod tests {
 
     #[test]
     fn the_swarm_flies_two_tinted_sides_that_never_touch() {
-        let model = ModelRef::new(
-            "0123456789abcdef0123456789abcdef",
-            "main",
-            "models/rq-180.glb",
-        )
-        .unwrap();
+        let model = Model::new("https://models.example/rq-180.glb").unwrap();
         let mut flight = Flight::new(SWARM, Some(model)).unwrap();
         let entities: Vec<_> = flight
             .entities()
@@ -171,12 +166,7 @@ mod tests {
 
     #[test]
     fn the_example_flight_circles_its_centre_banked_into_the_turn() {
-        let model = ModelRef::new(
-            "0123456789abcdef0123456789abcdef",
-            "main",
-            "models/rq-180.glb",
-        )
-        .unwrap();
+        let model = Model::new("https://models.example/rq-180.glb").unwrap();
         let mut flight = Flight::new(CIRCLE, Some(model.clone())).unwrap();
         let entities = flight.entities().unwrap();
         let [Message::Entity(entity)] = entities.as_slice() else {

@@ -67,7 +67,7 @@ The server answers two questions for a caller: where is this place, and how do I
 | Tool | `edit_scene` | `earth.globe.view` | `SceneEdit`: what a Rhai script put into and removed from a [scene](#scenes), and what it returned; see [Editing a scene](#editing-a-scene) |
 | Tool | `find_place` | `earth.globe.view` | `FoundPlaces`: up to five places Google's Geocoding API finds for a name or an address, each with its address, its point and a view that frames it |
 | App | `ui://earth/globe` | `earth.globe.view` | The place a view shows and the button that opens the globe there |
-| App origin | `earth.{apps domain}` | `earth.globe.view` | The globe's page, its files, the Map Tiles forwarder, the page's place search, the [scenes](#scenes) and the models they name in Lore |
+| App origin | `earth.{apps domain}` | `earth.globe.view` | The globe's page, its files, the Map Tiles forwarder, the page's place search, the [scenes](#scenes) and the models they name |
 | Resource | `earth://docs`, `earth://docs/{doc_id}`, `earth://contract` | `earth.globe.view` | The embedded documents and the contract declaration |
 | Skill | `skill://earth/fly-earth/SKILL.md` | `earth.globe.view` | The skill's manifest from `skills/get` and its text from `resources/read` |
 
@@ -114,7 +114,7 @@ makes under `target/globe/`, at the root of its app origin, so the page and ever
 | `/tiles/v1/3dtiles/…` | The [Map Tiles forwarder](#map-tiles-forwarding) |
 | `/places?q=…` | The [place search](#place-search), for the page's search box |
 | `/scenes/{name}` | A [scene](#scenes)'s channel, a WebSocket |
-| `/lore/{repository}/{branch}/{path}` | A [model](#entities-on-the-globe) from Lore, read as the person |
+| `/models/{url}/model.glb` | A [model](#entities-on-the-globe) read from its URL as the person |
 
 The files say `Cache-Control: no-cache`, so the browser revalidates them. A CDN in front of the origin may still keep
 scripts for hours (Cloudflare turns a `.js` file's `no-cache` into `max-age=14400`, and leaves the page and the WASM
@@ -251,7 +251,8 @@ opens it with its session, and a driver with a Hub bearer. Each message is one o
 | `error` | `detail` | From the server: a message it refused, and why |
 
 - **`id`** is 1 to 64 letters, digits, `.`, `_` or `-`.
-- **`model`** is a glTF binary file in Lore, `{"repository", "branch", "path"}`, which every page reads as its own person.
+- **`model`** is the `http` or `https` URL of a glTF binary file, at most 2,048 bytes, which every page reads as its own
+  person.
   An entity with neither a model nor a shape is a point, shown by its dot, or an invisible frame a camera looks at.
 - **`shape`** is a line, an area or a volume on the Earth, [below](#shapes). An entity with a shape has no model, no parent
   and no pose: its positions place it.
@@ -342,8 +343,7 @@ script raised it.
 
 `fetch` takes any `http` or `https` URL, the standard way to name a file, and follows its redirects. A URL on the
 installation's Hub is sent with the caller's Hub token, which the SDK exchanges for the person's forwarded token as it
-does for models, and its redirects are not followed, so the token reaches the Hub alone; a file in Lore is read as the
-person through the Hub's files route like any other URL. What Earth's sandbox may reach is the installation's network
+does for models, and its redirects are not followed, so the token reaches the Hub alone. What Earth's sandbox may reach is the installation's network
 policy, which OpenShell enforces; Earth adds no rule and refuses no URL of its own, and a refusal, an unreachable host or
 an answer other than success comes back as the script's error, with the status and the start of the answer. A fetch
 waits 30 s at most, and an edit reads 16 MiB in all.
@@ -365,7 +365,7 @@ that holds nothing reads `()`. A value out of its bounds is refused where it is 
 | `Position` | `lat`, `lon`, `alt` (metres above the ellipsoid, or `()`) | `position(lat, lon)`, `position(lat, lon, alt)` |
 | `Shape` | `kind` (`"Point"`, `"LineString"`, `"MultiLineString"`, `"Polygon"`, `"MultiPolygon"`, `"Circle"`), `positions` (every `Position`), `parts`, `altitude_mode` (`"absolute"` or `"clampToGround"`), `floor`, `ceiling`, `bytes` (its description's size), `problem` (why Earth would refuse it, or `()`) | `point(p)`, `line(positions)`, `polygon(outline)`, `polygon(outline, holes)`, `circle(centre, radius)`, `combine(shapes)` |
 | `Feature` | `index` (its place in the file), `id` (GeoJSON's, or `()`), `geometry` (a `Shape`, or `()`), `problem` (why its geometry could not be read, or `()`), `properties` (a map), `tint` and `title` (the simplestyle properties `fill`, `stroke` or `marker-color`, and `title`, or `()`) | `geojson(text)` |
-| `Model` | `repository`, `branch`, `path` | `model(repository, branch, path)` |
+| `Model` | `url` | `model(url)` |
 | `Pose` | `position` (at the Earth's level) or `x`, `y`, `z` (under a parent), `heading`, `pitch`, `roll` | `pose(position)`, `pose(position, heading, pitch, roll)`, `pose(x, y, z)` |
 | `Entity` | `id`, `label`, `tint` (`"#rrggbb"`), `model` (a `Model`), `shape` (a `Shape`), `parent`, `pose` (a `Pose`), `props` (a map) | `entity(id)` |
 
@@ -412,12 +412,18 @@ multiplied by the tint in linear light, so textures and shading keep their detai
 console says why. Google's tiles carry their own light and are unlit, so the light the globe adds reaches only models: a sun
 50° above the horizon from the south-east of the floating origin, with ambient light and no shadows.
 
-`GET /lore/{repository}/{branch}/{path}` on the app origin reads a `.glb` file from Lore through the Hub's
-[files route](https://github.com/VeoveoAI/veoveo-hub/blob/main/crates/veoveo-hub/DESIGN.md#files-from-lore), with the bearer
-the SDK exchanges for the person's forwarded token. Lore's rules therefore decide each read, as they decide the USD server's.
-The route streams the file as `model/gltf-binary` with Lore's `ETag`, `Cache-Control: private, no-cache`,
-`X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, and passes a refusal's status on. It serves no
-other extension, so the origin that holds the person's session never serves a file a browser could run.
+`GET /models/{url}/model.glb` on the app origin reads a model from its URL, written in the path as unpadded base64url so
+that no proxy rewrites it. The globe picks a file's reader by its name, so every model is `model.glb` there, whatever its
+URL's own path or query. The model is read as `fetch` reads its URLs, as the person whose forwarded token came with the
+request. A URL on the installation's Hub goes with their Hub token and without following redirects, so a file the Hub
+serves, such as one in a repository, is read under that person's own rights. Any other URL is read without a token,
+following its redirects. A model's URL is therefore the same for everyone who sees the scene, and each page reads it as
+its own person. The route streams the file as `model/gltf-binary` with the source's `ETag`, `Cache-Control: private,
+no-cache`, `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, passes `If-None-Match` on and answers
+304 when the source does, and passes a refusal's status on. A failure, or a redirect from the Hub that the token does
+not follow, is 502, and a model on the Hub where this instance exchanges no tokens is 503. Whatever the file is, the origin that holds the person's
+session never serves it as something a browser could run. The installation's network policy decides which hosts Earth's
+sandbox reaches, as it does for `fetch`.
 
 A model's glTF cameras are its mounts, named by their nodes and with the cameras' own fields of view. A seat, a sensor or a
 mast is placed where it belongs in the model itself, in Blender or any glTF tool, and Earth needs no list of them. The globe
@@ -525,8 +531,7 @@ a second, each in its own frame without Nagle's algorithm, as the person who sig
 grant it renews as the CLI does. The script defines
 `entities()`, an array of `Entity`s, shapes among them, and `pose(id, t)`, the `Pose` of one, with `t` the driver's
 seconds. It has [Earth's Rhai](#earths-rhai) and `model()`, a `Model` or `()`, the model the driver was given with
-`--model {repository id}/{branch}/{path}`, so one script flies in any installation; the Hub names a repository in its files
-route by its id. Each call may take a million operations. The driver checks every message as the server would before
+`--model {url}`, so one script flies any model in any installation. Each call may take a million operations. The driver checks every message as the server would before
 sending it.
 
 A driver may feed a live simulation, so only Ctrl-C stops the reference driver. The Hub keeps its connection for as long
@@ -574,7 +579,7 @@ into a scene with `edit_scene`, and gives Earth's Rhai:
 | Feature | Holds | Depends on |
 |---|---|---|
 | `contract` | `View`, `ViewLink`, `OpenViewRequest`, `EditSceneRequest`, `SceneEdit`, `EarthResource`, `EarthPermission` | `veoveo-types`, the SDK's `contract` feature, Serde and Schemars |
-| `server` (default) | The hosted server, the App, the globe's files, the forwarder, the place search, the scenes and their edits, an edit's fetches, the models from Lore, the usage records, the embedded skills and the binary | The SDK's `server` feature, core's store, usage ledger and skills, `earth-scene` with its `script` feature, Rhai, axum with WebSockets, tower-http, reqwest and rmcp |
+| `server` (default) | The hosted server, the App, the globe's files, the forwarder, the place search, the scenes and their edits, an edit's fetches, the models, the usage records, the embedded skills and the binary | The SDK's `server` feature, core's store, usage ledger and skills, `earth-scene` with its `script` feature, Rhai, axum with WebSockets, tower-http, reqwest and rmcp |
 
 `crates/earth-viewer` is a binary for `wasm32-unknown-unknown` alone; on any other target it says so and exits.
 
@@ -589,8 +594,8 @@ into a scene with `edit_scene`, and gives Earth's Rhai:
 | `places` | The place search and its usage records |
 | `scenes` | The scenes' channels and what each scene keeps in memory |
 | `edit` | `edit_scene`: a script run against a copy of a scene, and its changes applied together |
-| `lore` | Models read from Lore as the person |
-| `fetch` | An edit's `fetch`: a GET of any URL, with the caller's Hub token on the Hub's own |
+| `models` | Models read from their URLs as the person |
+| `fetch` | An edit's `fetch`: a GET of any URL, and the rule both it and the models follow, the caller's Hub token on the Hub's own URLs |
 | `server` | Configuration, registration with the Hub, the database connection, the process instance and serving |
 
 ### Startup
@@ -640,13 +645,12 @@ Its usage records live in core's usage ledger under core's retention. Nothing th
 | `tests/mcp.rs` | Discovery, permission refusals, `open_view`'s link with and without a scene, the App's document and its tool link, the registration's app origin, and a skills manifest that names exactly the files under `skills/fly-earth/` and `skills/draw-earth/`, each with the size and SHA-256 of the text a read answers |
 | `tests/forwarder.rs` | The forwarder behind the SDK's authentication against a local stand-in for Google: the browser's `key` dropped and the placeholder added, `session` kept, the answer streamed back, one usage record, for the test user, for a session's opening request and none inside it, refusals that reach nothing, no forwarding without a token, and 503 without the provider. An in-memory ledger stands in for the database |
 | `src/fetch` unit tests | Only `http` and `https` URLs; any URL's body comes back, its redirects followed, and a refusal, a host that does not answer and a body over its bound come back as errors with what answered; only the Hub's own URLs carry the token, and the Hub's redirect elsewhere is not followed |
-| `src/edit` unit tests | Every example in the `draw-earth` skill runs as written, its URLs answered with the Natural Earth files, and the skill names no repository's id and no `lore`; a dataset's features put by their names and one that cannot draw left out; a script's puts and removals of `Entity`s applied together and read back as `Entity`s by `get` and `entities`; a map is not an `Entity`; a failing script, an edit of a driver's entity or a refused shape leaves the scene as it was; the error's line and column; another person's edit cannot change the caller's entities; a script over its operations is stopped; fetches counted against their bound, and a fetch's failure the script's |
+| `src/edit` unit tests | Every example in the `draw-earth` skill runs as written, its URLs answered with the Natural Earth files, and the skill names no repository's id, no `lore` and no Hub; a dataset's features put by their names and one that cannot draw left out; a script's puts and removals of `Entity`s applied together and read back as `Entity`s by `get` and `entities`; a map is not an `Entity`; a failing script, an edit of a driver's entity or a refused shape leaves the scene as it was; the error's line and column; another person's edit cannot change the caller's entities; a script over its operations is stopped; fetches counted against their bound, and a fetch's failure the script's |
 | `src/scenes` unit tests | An entity belongs to the connection or the person that placed it; a scene with an edit's entities outlives its connections; a description over the scene's bytes is refused; a pose's kind follows the entity's parent; a removal takes the children and their unsent poses; no entity becomes its own ancestor; poses that arrive together are kept up to a second's allowance, and the allowance refills; a joining page hears cameras, then parents before children |
-| `src/lore` unit tests | A model's read on the Hub's files route under the person's profile, each part encoded |
 | `tests/scenes.rs` | A scene's channel over real WebSockets behind the SDK's authentication: no token, no channel; a bad name refused; a driver's entity and newest pose reach a page that joins later and later poses follow; a page cannot move the driver's entity and hears why; a camera script reaches the others; another scene hears nothing; the driver's leaving removes its entity and the camera stays; an `edit_scene` call's shapes and points reach a page already joined and one that joins later, and stay after every connection closes |
-| `tests/lore.rs` | Models against the SDK's in-process Hub: the person's forwarded token exchanged for a Hub token, the files route read with it under their profile, the file served as `model/gltf-binary` with Lore's `ETag`, `nosniff` and `sandbox`; Lore's refusal passed on; any other extension and no token reach nothing |
+| `tests/models.rs` | Models against the SDK's in-process Hub and a local stand-in for another host: a model on the Hub read with the person's forwarded token exchanged for a Hub token, and the Hub's redirect not followed; a model elsewhere read without a token, its redirect followed and its query kept; each served as `model/gltf-binary` with the source's `ETag`, `nosniff` and `sandbox`, and 304 for an `If-None-Match` the source answers so; a refusal's status passed on; a path that names no URL and a request without a token reach nothing |
 | `crates/earth-drive` unit tests | The pauses between failed joins double from a second up to 30 seconds; the example flight circles its centre at its radius and speed, heading along the circle and banked into the turn, with the model it was given or none; the swarm flies sixteen aircraft on two tinted sides, every pose valid, each within 1.9 km of its side's centre and none within 60 m of another over five minutes; a script that does not compile, names a bad id, runs over its operations or places an entity out of bounds is refused with its cause |
-| `crates/earth-scene` unit tests | Every message read back as it was sent, a tint in lowercase, every bound refused, a model's encoded path on the app origin, and the measures along the Earth, all with `arbitrary_precision` on; every shape type read back; Natural Earth's Stockholm County read as it is on the ground, refused as an `absolute` area without heights and read as a volume; open and short rings, short lines, a volume on the ground, a line as a volume, a fourth number in a position, an unknown field or type and a shape beyond 80° refused; a shape with a model or a parent refused; only an `entity` with a shape longer than 64 KiB |
+| `crates/earth-scene` unit tests | Every message read back as it was sent, a tint in lowercase, every bound refused, a model's URL read back from its path on the app origin and only an `http` or `https` URL taken, and the measures along the Earth, all with `arbitrary_precision` on; every shape type read back; Natural Earth's Stockholm County read as it is on the ground, refused as an `absolute` area without heights and read as a volume; open and short rings, short lines, a volume on the ground, a line as a volume, a fourth number in a position, an unknown field or type and a shape beyond 80° refused; a shape with a model or a parent refused; only an `entity` with a shape longer than 64 KiB |
 | `crates/earth-scene` script tests | Earth's Rhai is typed: positions and the measures; each shape builder's `Shape`, its fields and `problem`, and only `Position`s making one; Natural Earth's Stockholm County as a typed `Feature` drawn on the ground and not in the air; Fiji across the antimeridian and Russia and Sweden saying whether they draw; Natural Earth's five Nordic capitals as `Point`s with slugs for ids; every form of GeoJSON as features, `MultiPoint` and `GeometryCollection` split, a null geometry, an open ring's `problem` and simplestyle's tint; `simplify` and `combine`; an `Entity` checked where each field is set; values that are not data refused |
 | `crates/earth-viewer` attitude tests | Heading turns an entity's front from north to east with its top up; pitch raises the front and roll drops the right side; heading, pitch and roll read back from their rotation; a camera looks where its heading and pitch say, as the globe's own look-at does; a child turns within its parent |
 | `crates/earth-viewer` camera tests | The built-in scripts, run in Rhai: each is offered for an entity with a mount and none without a selection; `follow` keeps its entity at the centre from behind and level; `mount` rides its entity, roll included, with the mount's field of view; `tower` stays put and turns to its entity, and hands the camera back when the entity leaves; `orbit` keeps north where it is; a script reads a `Scene`, `SeenEntity`s and an `Input` as Earth's types; a script that runs over, puts the camera out of bounds or returns anything but a `Camera` ends, and one that does not compile is refused |
@@ -657,4 +661,4 @@ ground draw within 40,000 triangles' worth of columns and 20,000 parts, Russia w
 ones; halving keeps every edge within its length and the area whole; Stockholm County's footprint holds every position and meets tiles at its edge
 and not Gothenburg's; a line's box holds the points within its width and between its ends; an absolute area, line and volume put their vertices at their altitudes, and a circle's ring at its radius |
 | `crates/earth-viewer` unit tests | Geodetic and ECEF round trips from the ground to orbit, the ellipsoid and sphere intersections, a view through the pose and back, and each control's invariant: a spin keeps the grabbed point under the pointer, a zoom stops short of its target and below the ceiling, a tilt keeps its distance and stays above the horizon, a look turns in place with the horizon level |
-| `examples/local_globe.rs` | Not a test: the app origin on `http://localhost:8809` behind the SDK's authentication with the test Hub's tokens, for a developer's own key on their own machine |
+| `examples/local_globe.rs` | Not a test: the app origin on `http://localhost:8809` behind the SDK's authentication with the test Hub's tokens, for a developer's own key on their own machine; it exchanges no tokens, so a model or a fetch reads any URL but the Hub's |

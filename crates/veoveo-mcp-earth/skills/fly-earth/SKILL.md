@@ -10,14 +10,14 @@ link; you do not see the globe yourself.
 
 ## Find a place
 
-When you know a place's name or address but not its coordinates, call `earth__find_place` with it as `query`, such as
+When you know a place's name or address but not its coordinates, call `find_place` with it as `query`, such as
 `"Eiffel Tower"` or `"Stortorget 2, Stockholm"`. It answers up to five places, the likeliest first, each with its
 `address`, `lat`, `lon` and a `view` that frames it. Pick the one the person means; if several fit, ask. Each search is
 billed to the installation, so search once for what you need.
 
 ## Send a person to a place
 
-Call `earth__open_view` with the `lat` and `lon` of the place to look at, in degrees, or with a found place's `view`. The globe puts that point at the
+Call `open_view` with the `lat` and `lon` of the place to look at, in degrees, or with a found place's `view`. The globe puts that point at the
 centre of the screen and finds the ground beneath it, so you do not need its elevation. Choose the rest by what they want
 to see:
 
@@ -30,7 +30,7 @@ to see:
 | `scene` | A scene for the globe to show, by name: 1–64 lowercase letters, digits or `-` | none | The scene you drew the places, routes or areas in |
 
 `open_view` only opens a view; it draws nothing. To show several places, routes or areas, put them in a scene with
-`earth__edit_scene` (the `draw-earth` skill says how), then open a view that names that scene: look at a point between
+`edit_scene` (the `draw-earth` skill says how), then open a view that names that scene: look at a point between
 them with a `range` that takes them all in, roughly twice the distance across them.
 
 The result's `url` opens the globe there for a signed-in person, and its `app`, `ui://earth/globe`, shows the place with

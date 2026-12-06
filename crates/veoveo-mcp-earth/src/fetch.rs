@@ -1,9 +1,9 @@
 //! An edit's `fetch(url)`: a GET of any `http` or `https` URL, its body as text. A URL on
 //! the installation's Hub is sent with the caller's Hub token, which the SDK exchanges for the
-//! person's forwarded token as it does for models, and its redirects are not followed, so the
-//! token reaches the Hub alone. What Earth's sandbox may reach is the installation's network
-//! policy, which OpenShell enforces: Earth refuses no URL of its own, and whatever answers,
-//! a refusal among them, comes back to the script.
+//! person's forwarded token, and its redirects are not followed, so the token reaches the Hub
+//! alone; [`AsPerson`] is that rule, which the models follow too. What Earth's sandbox may
+//! reach is the installation's network policy, which OpenShell enforces: Earth refuses no URL
+//! of its own, and whatever answers, a refusal among them, comes back to the script.
 use std::time::Duration;
 
 use url::Url;
@@ -26,15 +26,71 @@ fn checked(url: &str) -> Result<Url, String> {
     Ok(parsed)
 }
 
+/// Reading a URL as the person who asks: a URL on the installation's Hub goes with the
+/// person's Hub token, and any other with none.
+#[derive(Clone)]
+pub struct AsPerson {
+    hub: Url,
+    /// Absent when the server runs without the Hub's token exchange, as locally.
+    calls: Option<ServerCalls>,
+}
+
+/// Why a URL on the Hub has no token to go with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoToken {
+    /// This instance exchanges no tokens, or the request came without a forwarded token.
+    Absent,
+    /// The Hub gave none.
+    Refused,
+}
+
+impl AsPerson {
+    /// Reading as the person on the installation whose Hub is at `hub`.
+    pub fn new(hub: Url, calls: Option<ServerCalls>) -> Self {
+        Self { hub, calls }
+    }
+
+    /// Whether `url` is on the installation's Hub: its scheme, host and port.
+    pub fn on_hub(&self, url: &Url) -> bool {
+        url.scheme() == self.hub.scheme()
+            && url.host_str() == self.hub.host_str()
+            && url.port_or_known_default() == self.hub.port_or_known_default()
+    }
+
+    /// The bearer a GET of `url` goes with: the Hub token the SDK exchanges for the person's
+    /// forwarded token when `url` is on the Hub, and none otherwise. A request with a token
+    /// must not follow redirects, so the token reaches the Hub alone.
+    pub async fn token(
+        &self,
+        url: &Url,
+        identity: &HubInternalIdentity,
+        bearer: Option<&ForwardedBearer>,
+    ) -> Result<Option<String>, NoToken> {
+        if !self.on_hub(url) {
+            return Ok(None);
+        }
+        let (Some(calls), Some(bearer)) = (&self.calls, bearer) else {
+            return Err(NoToken::Absent);
+        };
+        match calls.for_request(identity, bearer) {
+            Ok(client) => client.hub_bearer().await,
+            Err(error) => Err(error),
+        }
+        .map(|token| Some(token.expose().to_owned()))
+        .map_err(|error| {
+            tracing::warn!(%error, "no Hub token for a read as the person");
+            NoToken::Refused
+        })
+    }
+}
+
 /// GETs URLs for edits.
 #[derive(Clone)]
 pub struct Fetcher {
-    hub: Url,
+    person: AsPerson,
     http: reqwest::Client,
     /// For the Hub's own URLs: no redirect, so the caller's token goes nowhere else.
     hub_http: reqwest::Client,
-    /// Absent when the server runs without the Hub's token exchange, as locally.
-    calls: Option<ServerCalls>,
 }
 
 impl Fetcher {
@@ -50,18 +106,10 @@ impl Fetcher {
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         Ok(Self {
-            hub,
+            person: AsPerson::new(hub, calls),
             http,
             hub_http,
-            calls,
         })
-    }
-
-    /// Whether `url` is on the installation's Hub: its scheme, host and port.
-    pub fn on_hub(&self, url: &Url) -> bool {
-        url.scheme() == self.hub.scheme()
-            && url.host_str() == self.hub.host_str()
-            && url.port_or_known_default() == self.hub.port_or_known_default()
     }
 
     /// The body of a GET of `url` as text, at most `limit` bytes, as the person whose
@@ -74,24 +122,15 @@ impl Fetcher {
         limit: usize,
     ) -> Result<String, String> {
         let parsed = checked(url)?;
-        let token = if self.on_hub(&parsed) {
-            let (Some(calls), Some(bearer)) = (&self.calls, bearer) else {
-                return Err(format!(
-                    "`{url}` is on the Hub, and this instance has no Hub token for you"
-                ));
-            };
-            let token = match calls.for_request(identity, bearer) {
-                Ok(client) => client.hub_bearer().await,
-                Err(error) => Err(error),
-            }
-            .map_err(|error| {
-                tracing::warn!(%error, "no Hub token for an edit's fetch");
-                format!("the Hub gave no token to fetch `{url}` as you")
-            })?;
-            Some(token.expose().to_owned())
-        } else {
-            None
-        };
+        let token =
+            self.person.token(&parsed, identity, bearer).await.map_err(
+                |missing| match missing {
+                    NoToken::Absent => {
+                        format!("`{url}` is on the Hub, and this instance has no Hub token for you")
+                    }
+                    NoToken::Refused => format!("the Hub gave no token to fetch `{url}` as you"),
+                },
+            )?;
         self.get(parsed, token.as_deref(), limit).await
     }
 
@@ -239,16 +278,10 @@ mod tests {
         let (elsewhere, elsewhere_saw) = serve(None).await;
         let (hub, hub_saw) = serve(Some(elsewhere.join("text").unwrap().to_string())).await;
         let fetcher = Fetcher::new(hub.clone(), None).unwrap();
-        assert!(
-            fetcher.on_hub(
-                &hub.join("lore/p/repositories/r/files/main/a.geojson")
-                    .unwrap()
-            )
-        );
-        assert!(!fetcher.on_hub(&elsewhere.join("text").unwrap()));
-        assert!(
-            !fetcher.on_hub(&Url::parse(&hub.as_str().replace("http://", "https://")).unwrap())
-        );
+        let person = &fetcher.person;
+        assert!(person.on_hub(&hub.join("files/a.geojson").unwrap()));
+        assert!(!person.on_hub(&elsewhere.join("text").unwrap()));
+        assert!(!person.on_hub(&Url::parse(&hub.as_str().replace("http://", "https://")).unwrap()));
         let body = fetcher
             .get(hub.join("text").unwrap(), Some("hub-token"), 1_000)
             .await

@@ -49,7 +49,7 @@ recorded in a browser.</sub></p>
 
 ## Draw a scene with one script
 
-An agent calls `earth__edit_scene` with a scene's name and a script. Everything the script puts in reaches every page
+An agent calls `edit_scene` with a scene's name and a script. Everything the script puts in reaches every page
 showing the scene at once, and all of it applies together, or none of it when the script fails, with the line that did.
 
 ```rhai
@@ -92,7 +92,7 @@ for f in geojson(fetch(places)) {
 left_out
 ```
 
-Then `earth__open_view` gives the link that opens the globe there, showing the scene. The
+Then `open_view` gives the link that opens the globe there, showing the scene. The
 [draw-earth skill](crates/veoveo-mcp-earth/skills/draw-earth/SKILL.md) gives every type and function.
 
 ## Fly entities with a driver
@@ -125,7 +125,7 @@ fn pose(id, t) {
 
 ```sh
 earth-drive crates/earth-drive/flights/swarm.rhai --scene swarm-1 \
-    --origin https://earth.apps.example --hub https://hub.example --model <repository>/main/models/rq-180.glb
+    --origin https://earth.apps.example --hub https://hub.example --model https://models.example/rq-180.glb
 ```
 
 The driver flies as the person signed in with the SDK's command line, keeps its sign-in through renewals, and joins
@@ -163,9 +163,9 @@ fn frame(input, scene) {
 
 | Surface | What it does |
 |---|---|
-| `earth__open_view` | The link that opens the globe at a view: a point, a distance, a heading and a pitch, and the scene it shows |
-| `earth__edit_scene` | Runs a Rhai script against a scene: `put`, `get`, `entities`, `remove` and `fetch`, with Earth's types and shapes |
-| `earth__find_place` | Up to five places for a name or an address, each with a view that frames it |
+| `open_view` | The link that opens the globe at a view: a point, a distance, a heading and a pitch, and the scene it shows |
+| `edit_scene` | Runs a Rhai script against a scene: `put`, `get`, `entities`, `remove` and `fetch`, with Earth's types and shapes |
+| `find_place` | Up to five places for a name or an address, each with a view that frames it |
 | `ui://earth/globe` | The App: the place a view shows, and the button that opens the globe there |
 | [fly-earth](crates/veoveo-mcp-earth/skills/fly-earth/SKILL.md), [draw-earth](crates/veoveo-mcp-earth/skills/draw-earth/SKILL.md) | The skills: sending a person to a place, and drawing in a scene |
 

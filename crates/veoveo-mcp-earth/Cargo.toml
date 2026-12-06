@@ -124,5 +124,5 @@ name = "scenes"
 required-features = ["server"]
 
 [[test]]
-name = "lore"
+name = "models"
 required-features = ["server"]

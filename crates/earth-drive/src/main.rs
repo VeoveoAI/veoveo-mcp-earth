@@ -9,15 +9,15 @@
 //! ```text
 //! earth-drive flights/circle.rhai --scene flight-1 \
 //!     --origin https://earth.apps.example --hub https://hub.example \
-//!     --model 0123456789abcdef0123456789abcdef/main/models/rq-180.glb
+//!     --model https://models.example/rq-180.glb
 //! ```
 mod flight;
 
 use std::{fmt, path::PathBuf, time::Duration};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use clap::Parser;
-use earth_scene::{EntityId, Message, ModelRef, SceneName};
+use earth_scene::{EntityId, Message, Model, SceneName};
 use futures::{SinkExt as _, StreamExt as _};
 use tokio::{net::TcpStream, time::Instant};
 use tokio_tungstenite::{
@@ -58,7 +58,7 @@ struct Args {
     /// The profile of that sign-in.
     #[arg(long, default_value = "local")]
     profile: String,
-    /// The model `model()` names in the script: `{repository id}/{branch}/{path}` in Lore.
+    /// The model `model()` names in the script: the URL of a glTF binary file.
     #[arg(long)]
     model: Option<String>,
     /// Poses a second for each entity.
@@ -69,15 +69,9 @@ struct Args {
     grants: Option<PathBuf>,
 }
 
-/// `{repository}/{branch}/{path}`, with the branch one segment.
-fn model(value: &str) -> Result<ModelRef> {
-    let mut parts = value.splitn(3, '/');
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some(repository), Some(branch), Some(path)) => {
-            Ok(ModelRef::new(repository, branch, path)?)
-        }
-        _ => bail!("a model is `{{repository id}}/{{branch}}/{{path}}`"),
-    }
+/// The model at the URL `value`.
+fn model(value: &str) -> Result<Model> {
+    Ok(Model::new(value)?)
 }
 
 #[tokio::main]

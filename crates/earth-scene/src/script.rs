@@ -10,7 +10,7 @@ use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map};
 use serde_json::Value;
 
 use crate::{
-    AltitudeMode, Entity, EntityId, Geometry, ModelRef, Place, Pose, Position, SceneError, Shape,
+    AltitudeMode, Entity, EntityId, Geometry, Model, Place, Pose, Position, SceneError, Shape,
     Tint, geo,
 };
 
@@ -725,16 +725,13 @@ fn register_feature(engine: &mut Engine) {
 
 fn register_model(engine: &mut Engine) {
     engine
-        .register_type_with_name::<ModelRef>("Model")
-        .register_fn(
-            "model",
-            |repository: &str, branch: &str, path: &str| -> Fallible<ModelRef> {
-                ModelRef::new(repository, branch, path).map_err(fail)
-            },
-        )
-        .register_get("repository", |m: &mut ModelRef| m.repository.clone())
-        .register_get("branch", |m: &mut ModelRef| m.branch.clone())
-        .register_get("path", |m: &mut ModelRef| m.path.clone());
+        .register_type_with_name::<Model>("Model")
+        .register_fn("model", |url: &str| -> Fallible<Model> {
+            Model::new(url).map_err(fail)
+        })
+        .register_get("url", |m: &mut Model| m.url().to_owned())
+        .register_fn("to_string", |m: &mut Model| m.url().to_owned())
+        .register_fn("to_debug", |m: &mut Model| format!("Model({})", m.url()));
 }
 
 /// Set a pose's heading, pitch or roll, within its bounds.
@@ -906,7 +903,7 @@ fn register_entity(engine: &mut Engine) {
         .register_set(
             "model",
             |e: &mut ScriptEntity, model: Dynamic| -> Fallible<()> {
-                let model = typed::<ModelRef>(&model, "Model")?;
+                let model = typed::<Model>(&model, "Model")?;
                 set_entity(e, |entity| entity.model = model)
             },
         )
@@ -1045,7 +1042,7 @@ pub fn json(value: &Dynamic) -> Fallible<Value> {
     if let Some(feature) = value.read_lock::<Feature>() {
         return Ok(feature.value());
     }
-    if let Some(model) = value.read_lock::<ModelRef>() {
+    if let Some(model) = value.read_lock::<Model>() {
         return serde_json::to_value(&*model).map_err(fail);
     }
     if let Some(pose) = value.read_lock::<ScriptPose>() {
@@ -1365,7 +1362,7 @@ mod tests {
                 "a Pose or ()",
             ),
             (
-                r#"let e = entity("a"); e.model = model("r", "main", "m.glb"); e.shape = point(position(1, 2));"#,
+                r#"let e = entity("a"); e.model = model("https://models.example/m.glb"); e.shape = point(position(1, 2));"#,
                 "no model",
             ),
             (r#"pose(position(1, 2), 0, 95, 0)"#, "pitch"),
@@ -1389,5 +1386,25 @@ mod tests {
             "Stockholm-City-Hall"
         );
         assert!(slug("   ").is_err());
+    }
+
+    #[test]
+    fn a_model_is_its_url() {
+        let url = "https://models.example/rq-180.glb?v=1";
+        let read: String = engine().eval(&format!(r#"model("{url}").url"#)).unwrap();
+        assert_eq!(read, url);
+        let entity = engine()
+            .eval::<Dynamic>(&format!(
+                r#"let e = entity("a"); e.model = model("{url}"); e"#
+            ))
+            .unwrap();
+        assert_eq!(json(&entity).unwrap()["model"], url);
+        for source in [
+            r#"model("file:///m.glb")"#,
+            r#"model("models/m.glb")"#,
+            r#"model("r", "main", "m.glb")"#,
+        ] {
+            assert!(engine().eval::<Dynamic>(source).is_err(), "{source}");
+        }
     }
 }

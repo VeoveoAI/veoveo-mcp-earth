@@ -34,6 +34,8 @@ bevy = { version = "=0.20.1", default-features = false }
 earcut = "=0.4.12"
 
 anyhow = "=1.0.104"
+# A model's URL in the app origin's path, the release the tree already holds.
+base64 = { version = "=0.22.1", default-features = false, features = ["alloc"] }
 axum = { version = "0.8.9", default-features = false }
 chrono = { version = "0.4.44", default-features = false, features = ["clock"] }
 futures = "0.3.34"

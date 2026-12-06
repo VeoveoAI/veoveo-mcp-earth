@@ -19,8 +19,8 @@ use veoveo_usage::UsageStore;
 
 use crate::{
     globe,
-    lore::LoreFiles,
     mcp::{self, EarthMcp},
+    models::Models,
     places::Geocoder,
     scenes::Scenes,
     tiles::Forwarder,
@@ -130,7 +130,7 @@ async fn serve(
         args.google_maps_api_key.clone(),
         ledger,
     )?;
-    let lore = LoreFiles::new(
+    let models = Models::new(
         args.hub_issuer
             .clone()
             .context("serving requires a Hub issuer")?,
@@ -161,7 +161,7 @@ async fn serve(
             forwarder,
             geocoder,
             scenes,
-            lore,
+            models,
         ))
         .app_origin(origin)
         // The SDK's anonymous /readyz is installed only after native registration,

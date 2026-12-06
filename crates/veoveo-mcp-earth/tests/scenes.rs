@@ -30,11 +30,13 @@ fn server() -> HostedServer {
 /// A server whose `edit_scene` and scene channels share `scenes`, fetching without a Hub.
 fn editing(scenes: &Scenes) -> HostedServer {
     let app = veoveo_mcp_earth::mcp::app_document().unwrap();
-    let lore = Fetcher::new(url::Url::parse("http://localhost/").unwrap(), None).unwrap();
+    let fetcher = Fetcher::new(url::Url::parse("http://localhost/").unwrap(), None).unwrap();
     let edits = scenes.clone();
     testing::for_domain::<EarthMcp>()
         .handler(move || {
-            Hosted::new(EarthMcp::new(app.clone(), None).with_scenes(edits.clone(), lore.clone()))
+            Hosted::new(
+                EarthMcp::new(app.clone(), None).with_scenes(edits.clone(), fetcher.clone()),
+            )
         })
         .authenticated_routes(scenes.clone().router())
         .build()
@@ -125,7 +127,7 @@ async fn a_driver_feeds_a_scene_that_a_page_joins_later() {
         let mut driver = open(address, &flight, Some(&token)).await.unwrap();
         let entity = json!({
             "type": "entity", "id": "rq180", "label": "RQ-180",
-            "model": {"repository": "earth-content", "branch": "main", "path": "models/rq-180.glb"},
+            "model": "https://models.example/rq-180.glb",
             "props": {"speed": 70}
         });
         send(&mut driver, entity.clone()).await;
