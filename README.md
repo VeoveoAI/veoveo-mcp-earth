@@ -201,6 +201,10 @@ GOOGLE_MAPS_API_KEY=… cargo run -p veoveo-mcp-earth --example local_globe
 
 opens the app origin at `http://localhost:8809`, behind the SDK's own authentication with the test Hub's tokens.
 
+### Chrome on Linux with NVIDIA
+
+Open `chrome://flags/#enable-vulkan`, set **Vulkan** to **Enabled**, and restart Chrome.
+
 ## License
 
 Apache-2.0. `crates/earth-viewer/web/` holds copied browser files under their own licenses, listed in its

@@ -7,6 +7,7 @@ crate's own rules are in
 - The design is in [crates/veoveo-mcp-earth/DESIGN.md](crates/veoveo-mcp-earth/DESIGN.md). Change it in the
   same change as the code.
 - Use upstream runtimes unmodified. Adapt through supported configuration.
+- For globe checks on Linux with NVIDIA, follow [Chrome on Linux with NVIDIA](README.md#chrome-on-linux-with-nvidia).
 - Prefer strong types: typed structs, enums and domain identifiers over raw strings and
   JSON wherever the shape is known.
 - MCP comes from [veoveo-hub-sdk](https://github.com/VeoveoAI/veoveo-hub-sdk): hosting, registration with the Hub,
