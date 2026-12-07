@@ -11,31 +11,31 @@ repository = "https://github.com/VeoveoAI/veoveo-mcp-earth"
 publish = false
 
 [workspace.dependencies]
-tempfile = "=3.27.0"
+tempfile = "3.27.0"
 # veoveo-core, pinned to one revision for every core crate.
-veoveo-audit-contract = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-skills = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-store = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-types = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
-veoveo-usage = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "d8b0e6fc857649b2c2dba081fce08946a33b6d97" }
+veoveo-audit-contract = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863" }
+veoveo-skills = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863" }
+veoveo-store = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863" }
+veoveo-types = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863" }
+veoveo-usage = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "dfed5a8f76a969e73d23e28563f069a9811b4863" }
 # The Rust SDK for Veoveo MCP servers: the contract feature for declarations, the server
 # feature for hosting, registration and the forwarded identity.
-veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "81fa9ca791cdd2e5017c7f2e89afcaeba0a3fe21", default-features = false }
+veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "e29ed5ec30623f7ae5c175f0d1beea3b6dbd25bb", default-features = false }
 # The SDK's command line, for the person's own sign-in that drivers use.
-veoveo-hub-sdk-cli = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "81fa9ca791cdd2e5017c7f2e89afcaeba0a3fe21" }
+veoveo-hub-sdk-cli = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "e29ed5ec30623f7ae5c175f0d1beea3b6dbd25bb" }
 
 # The App's look and its bridge.
 veoveo-hub-ui = { git = "https://github.com/VeoveoAI/veoveo-hub-ui", rev = "04e6d21c475e1ac15c898af0e7ee0349b16e61f6" }
 
 # The globe: OGC 3D Tiles in Bevy, from the VeoveoAI fork (VEOVEO_FORK.md there).
 bevy_3d_tiles = { git = "https://github.com/VeoveoAI/bevy_3d_tiles", rev = "e2c5b84767aa5093ca880713ccd94991dfb8b228" }
-bevy = { version = "=0.20.1", default-features = false }
+bevy = { version = "0.20.1", default-features = false }
 # Triangles of a shape's area, holes included: the georust port of Mapbox's earcut.
-earcut = "=0.4.12"
+earcut = "0.4.12"
 
-anyhow = "=1.0.104"
+anyhow = "1.0.104"
 # A model's URL in the app origin's path, the release the tree already holds.
-base64 = { version = "=0.22.1", default-features = false, features = ["alloc"] }
+base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
 axum = { version = "0.8.9", default-features = false }
 chrono = { version = "0.4.44", default-features = false, features = ["clock"] }
 futures = "0.3.34"
@@ -44,24 +44,24 @@ tower-http = { version = "0.7.0", features = ["fs", "set-header"] }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 dotenvy = "0.15.7"
 # The SDK's HTTP client release; registration, the forwarder and the tests share it.
-reqwest = { version = "=0.13.5", default-features = false }
+reqwest = { version = "0.13.5", default-features = false }
 # The rmcp fork the SDK pins; the tool router uses its macros.
-rmcp = { version = "=3.11.0", git = "https://github.com/VeoveoAI/rust-sdk", rev = "1e7caf018db7eb3bed2e81023e10fc0ce58af8a5" }
+rmcp = { version = "3.12.1", git = "https://github.com/VeoveoAI/rust-sdk", rev = "8aef998adaaad529fe6445df22e2a7bb141fd5a9" }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 secrecy = "0.10.3"
 tracing = "0.1.44"
-url = "=2.5.9"
+url = "2.5.9"
 
 schemars = { version = "1.2.2", features = ["uuid1"] }
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.151"
-thiserror = "=2.0.21"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+thiserror = "2.0.21"
 tokio = "1.53.1"
 # The release axum's WebSocket support brings, so the tree holds one.
-tokio-tungstenite = { version = "=0.29.0", default-features = false }
+tokio-tungstenite = { version = "0.29.0", default-features = false }
 # Scripts, in the release and the shape Axionomy's packages use.
-rhai = { version = "=1.27.0", default-features = false, features = ["std", "sync", "no_time", "serde"] }
-uuid = { version = "=1.25.0", default-features = false, features = ["serde", "std", "v7"] }
+rhai = { version = "1.27.0", default-features = false, features = ["std", "sync", "no_time", "serde"] }
+uuid = { version = "1.25.0", default-features = false, features = ["serde", "std", "v7"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

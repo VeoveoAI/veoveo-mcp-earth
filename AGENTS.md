@@ -52,9 +52,15 @@ crate's own rules are in
   [database design](https://github.com/VeoveoAI/veoveo-core/blob/9a6b3ff95469ff19f9ccb513421a57ba6751aa9e/docs/DATABASE.md).
 - Keep test logic in Rust and tool behavior in each tool's own configuration. Do not add
   a task runner or shell scripts that hold test logic.
-- Pin exact versions and image digests. When changing a pin, verify the latest stable
-  release at its source.
-- Run `docker build --target check .` on macOS and on Linux before pushing. The `check`
+- `Cargo.toml` states the oldest compatible version of each dependency, such as
+  `serde_json = "1.0.157"`, and the committed `Cargo.lock` holds the exact version every
+  build uses, so a dependency moves only when its lockfile entry is updated. Libraries
+  and programs alike state minimums, so a repository takes a dependency's fix by updating
+  its own lockfile, whatever the libraries it uses require. Pin image digests. When raising a
+  minimum or updating a lockfile entry, verify the latest stable release at its source.
+- Run `docker build --target check .` on Linux before pushing, and on macOS too when a
+  change affects building or running there, such as the Dockerfile's development stage
+  or platform-specific code. The `check`
   stage keeps Cargo's registry, its Git checkouts and the workspace `target/`
   in BuildKit cache mounts, so consecutive checks reuse compiled crates. These caches
   live only in the build host's BuildKit, are built by the operator from our own
