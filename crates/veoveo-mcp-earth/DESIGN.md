@@ -148,7 +148,10 @@ from the ellipsoid where no tile is loaded:
 | Q and E | Turn the view around the point at the centre of the screen |
 
 A zoom stops 2 m short of the surface, and a tilt keeps the camera above the horizon of the point it turns around. A
-wheel notch and a double-click move the camera over a few frames rather than at once, so a zoom reads as motion.
+wheel notch and a double-click move the camera over a few frames rather than at once, so a zoom reads as motion. A zoom
+keeps north where it was: the camera keeps its heading, pitch and level horizon in the east-north-up frame where it
+arrives, and stands where the point zoomed toward stays under the pointer. From far out a step crosses enough of the
+globe that a camera whose turn stayed fixed in space would face north several degrees off after one notch.
 
 The page draws its controls over the globe: a compass whose needle points north, which turns the view north-up around
 the point at the centre of the screen when clicked; a button that tilts the view to look straight down at that point;
@@ -660,5 +663,5 @@ Its usage records live in core's usage ledger under core's retention. Nothing th
 ground draw within 40,000 triangles' worth of columns and 20,000 parts, Russia with longer edges and the county with 10 km
 ones; halving keeps every edge within its length and the area whole; Stockholm County's footprint holds every position and meets tiles at its edge
 and not Gothenburg's; a line's box holds the points within its width and between its ends; an absolute area, line and volume put their vertices at their altitudes, and a circle's ring at its radius |
-| `crates/earth-viewer` unit tests | Geodetic and ECEF round trips from the ground to orbit, the ellipsoid and sphere intersections, a view through the pose and back, and each control's invariant: a spin keeps the grabbed point under the pointer, a zoom stops short of its target and below the ceiling, a tilt keeps its distance and stays above the horizon, a look turns in place with the horizon level |
+| `crates/earth-viewer` unit tests | Geodetic and ECEF round trips from the ground to orbit, the ellipsoid and sphere intersections, a view through the pose and back, and each control's invariant: a spin keeps the grabbed point under the pointer, a zoom stops short of its target and below the ceiling, a zoom toward a point off centre keeps north, the pitch, the level horizon and the point under the pointer from 8,000 km, 100 km and 1 km, a tilt keeps its distance and stays above the horizon, a look turns in place with the horizon level |
 | `examples/local_globe.rs` | Not a test: the app origin on `http://localhost:8809` behind the SDK's authentication with the test Hub's tokens, for a developer's own key on their own machine; it exchanges no tokens, so a model or a fetch reads any URL but the Hub's |

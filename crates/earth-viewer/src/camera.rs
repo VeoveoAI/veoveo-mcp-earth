@@ -10,6 +10,8 @@ use crate::geo;
 pub const NEAREST_M: f64 = 2.0;
 /// The highest the camera goes, metres above the ellipsoid.
 pub const HIGHEST_M: f64 = 40_000_000.0;
+/// Passes that place a zoomed camera so the point it zooms toward stays under the pointer.
+const ZOOM_PASSES: usize = 20;
 /// The lowest a tilt takes the camera above the horizon of the point it turns around,
 /// and how close to straight down it goes, radians.
 const TILT_LOWEST: f64 = 0.02;
@@ -251,27 +253,40 @@ impl Pose {
     }
 
     /// Move toward `target` by `share` of the distance to it, stopping [`NEAREST_M`]
-    /// short; a negative share moves away, up to [`HIGHEST_M`].
+    /// short; a negative share moves away, up to [`HIGHEST_M`]. The camera keeps its
+    /// heading, pitch and level horizon in the east-north-up frame where it arrives, and
+    /// `target` stays where the camera saw it, so the point stays under the pointer.
     pub fn zoom_toward(&mut self, target: DVec3, share: f64) {
         let offset = target - self.pos;
         let distance = offset.length();
         let Some(dir) = offset.try_normalize() else {
             return;
         };
-        let step = (distance * share).min(distance - NEAREST_M);
-        self.move_by(dir * step);
+        let range = distance - (distance * share).min(distance - NEAREST_M);
+        // The target's direction in the camera's own axes, which the zoom keeps. Where the
+        // camera arrives decides how its turn is carried, and that turn where it arrives:
+        // each pass brings the two closer, by about the share of the camera's distance from
+        // the Earth's centre that it is from the target.
+        let seen = self.rot.inverse() * dir;
+        let mut pos = target - dir * range;
+        for _ in 0..ZOOM_PASSES {
+            pos = target - carried(self.pos, pos) * self.rot * seen * range;
+        }
+        self.arrive(pos);
     }
 
-    /// Move along `dir` by `distance`, as a zoom toward the sky does.
+    /// Move along `dir` by `distance`, as a zoom toward the sky does, keeping the camera's
+    /// heading, pitch and level horizon where it arrives.
     pub fn zoom_along(&mut self, dir: DVec3, distance: f64) {
-        self.move_by(dir * distance);
+        self.arrive(self.pos + dir * distance);
     }
 
-    fn move_by(&mut self, step: DVec3) {
-        let moved = self.pos + step;
-        let height = geo::geodetic(moved).2;
-        if (NEAREST_M..=HIGHEST_M).contains(&height) {
-            self.pos = moved;
+    /// Stand at `pos`, between [`NEAREST_M`] and [`HIGHEST_M`] above the ellipsoid, carrying
+    /// the camera's turn there; elsewhere stay.
+    fn arrive(&mut self, pos: DVec3) {
+        if (NEAREST_M..=HIGHEST_M).contains(&geo::geodetic(pos).2) {
+            self.rot = (carried(self.pos, pos) * self.rot).normalize();
+            self.pos = pos;
         }
     }
 
@@ -318,6 +333,18 @@ impl Pose {
         let camera_up = right.cross(forward);
         self.rot = DQuat::from_mat3(&DMat3::from_cols(right, camera_up, -forward)).normalize();
     }
+}
+
+/// The turn from the east-north-up frame over `from` to the one over `to`: a camera
+/// carried by it faces the same heading and pitch, with its horizon as level, where it
+/// arrives.
+fn carried(from: DVec3, to: DVec3) -> DQuat {
+    let frame = |p: DVec3| {
+        let (lat, lon, _) = geo::geodetic(p);
+        let (east, north, up) = geo::enu(lat, lon);
+        DMat3::from_cols(east, north, up)
+    };
+    DQuat::from_mat3(&(frame(to) * frame(from).transpose()))
 }
 
 #[cfg(test)]
@@ -516,6 +543,53 @@ mod tests {
         let before = high.pos;
         high.zoom_toward(target, -0.5);
         assert_eq!(high.pos, before, "no zoom out past the ceiling");
+    }
+
+    #[test]
+    fn a_zoom_toward_a_point_off_centre_keeps_north_and_the_point_under_the_pointer() {
+        // North up, looking almost straight down or ahead, the wheel zooms notch after
+        // notch toward a point well off the centre of the screen: over Asia from 8,000 km,
+        // over Yunnan from 100 km, over Stockholm from 1 km.
+        for (lat, lon, height, pitch, target) in [
+            (23.36, 101.86, 8_000_000.0, -77.0, (38.0, 126.0)),
+            (23.36, 101.86, 100_000.0, -60.0, (23.8, 102.2)),
+            (59.33, 18.07, 1_000.0, -40.0, (59.335, 18.08)),
+        ] {
+            let mut pose = standing(lat, lon, height, 0.0, pitch);
+            let target = geo::ecef(target.0, target.1, 0.0);
+            let seen = |pose: &Pose| (pose.rot.inverse() * (target - pose.pos)).normalize();
+            let pitch_of = |pose: &Pose| pose.forward().dot(geo::up(pose.pos)).asin().to_degrees();
+            let first = (target - pose.pos).length();
+            for _ in 0..12 {
+                let before = seen(&pose);
+                pose.zoom_toward(target, 0.15);
+                let heading = pose.heading();
+                assert!(
+                    heading.min(360.0 - heading) < 1e-6,
+                    "{height}: the heading turned to {heading}"
+                );
+                assert!(
+                    close(pitch_of(&pose), pitch, 1e-6),
+                    "{height}: the pitch became {}",
+                    pitch_of(&pose)
+                );
+                assert!(
+                    pose.right().dot(geo::up(pose.pos)).abs() < 1e-9,
+                    "{height}: the horizon rolled"
+                );
+                let drift = before.dot(seen(&pose)).clamp(-1.0, 1.0).acos().to_degrees();
+                // A hundredth of a degree: under a fifth of a pixel of a 60° view 1,000 px tall.
+                assert!(
+                    drift < 1e-2,
+                    "{height}: the point moved {drift} degrees from the pointer"
+                );
+            }
+            let last = (target - pose.pos).length();
+            assert!(
+                close(last, first * 0.85f64.powi(12), first * 1e-9),
+                "{height}: {last} of {first}"
+            );
+        }
     }
 
     #[test]
