@@ -250,7 +250,10 @@ impl Message {
         Ok(message)
     }
 
-    fn check(&self) -> Result<(), SceneError> {
+    /// Whether its fields are within their bounds: a description's fields and its shape, and
+    /// a pose's place and angles. A message parsed from text has passed it; one built in
+    /// memory passes it before a globe takes it.
+    pub fn check(&self) -> Result<(), SceneError> {
         match self {
             Self::Entity(entity) => entity.check(),
             Self::Pose(pose) => pose.place().map(|_| ()),

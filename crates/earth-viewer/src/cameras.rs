@@ -205,6 +205,8 @@ pub struct CameraHost {
     engine: Engine,
     scripts: BTreeMap<String, Script>,
     active: Option<Active>,
+    /// How many scripts were offered, so a menu knows when to list them again.
+    revision: u64,
 }
 
 fn number(value: &Dynamic) -> Result<f64, Box<EvalAltResult>> {
@@ -431,6 +433,7 @@ impl Default for CameraHost {
             engine: engine(),
             scripts: BTreeMap::new(),
             active: None,
+            revision: 0,
         };
         for (name, source) in BUILT_IN {
             host.offer(name, source)
@@ -454,6 +457,7 @@ impl CameraHost {
             .and_then(|title| title.into_string().ok())
             .unwrap_or_else(|| name.to_owned());
         self.scripts.insert(name.to_owned(), Script { title, ast });
+        self.revision += 1;
         if self
             .active
             .as_ref()
@@ -464,6 +468,11 @@ impl CameraHost {
         Ok(())
     }
 
+    /// How many scripts were offered so far.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     /// The camera running, if a script's.
     pub fn active(&self) -> Option<&Choice> {
         self.active.as_ref().map(|active| &active.choice)
@@ -471,6 +480,27 @@ impl CameraHost {
 
     pub fn stop(&mut self) {
         self.active = None;
+    }
+
+    /// After a cut in the scene: the running camera starts again with its target and option,
+    /// or, when its target left, hands the camera back. `None` when no script runs; why it
+    /// could not start again, when it could not, and then no script runs.
+    pub fn restart(
+        &mut self,
+        seen: &[Seen],
+        camera: &Pose,
+        fov_deg: f64,
+    ) -> Option<Result<(), String>> {
+        let choice = self.active.take()?.choice;
+        let stayed = choice
+            .target
+            .as_ref()
+            .is_none_or(|target| seen.iter().any(|entity| &entity.id == target));
+        Some(if stayed {
+            self.start(choice, seen, camera, fov_deg)
+        } else {
+            Ok(())
+        })
     }
 
     /// The scene as scripts see it this frame.

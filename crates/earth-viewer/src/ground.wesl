@@ -1,14 +1,14 @@
 // A shape on the ground: columns from the lowest to the highest point of the tiles drawn,
 // whose back faces cover every pixel where the tiles' surface could lie inside them. Each pixel
-// reads the tiles' depth from the depth prepass, which models stay out of, rebuilds the
+// reads the tiles' depth from the surface view, which draws the tiles alone, rebuilds the
 // surface point there, and is painted only when that point lies inside its column's
 // planes, every one through the Earth's centre. The pixel's depth is the surface's, tested
-// against the depth buffer the models wrote, so a model in front is never painted.
+// against the depth buffer the models and a host's meshes wrote, so nothing in front of the
+// surface is ever painted.
 
 import bevy_pbr::render::mesh_functions::{get_world_from_local, get_local_from_world};
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::{position_ndc_to_world, frag_coord_to_ndc, position_world_to_clip};
-import bevy_pbr::prepass::utils::prepass_depth;
 
 struct Ground {
     // Linear RGB and alpha.
@@ -22,6 +22,8 @@ struct Ground {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> ground: Ground;
+// The tiles' depth, as the surface view drew them this frame.
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var surface: texture_depth_2d;
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -81,7 +83,7 @@ fn side(plane: vec4<f32>, p: vec3<f32>) -> f32 {
 
 @fragment
 fn fragment(in: VertexOutput) -> FragmentOutput {
-    let depth = prepass_depth(in.position, 0u);
+    let depth = textureLoad(surface, vec2<i32>(in.position.xy), 0);
     // Reverse-Z: the far plane, the sky, is 0.
     if depth <= 0.0 {
         discard;

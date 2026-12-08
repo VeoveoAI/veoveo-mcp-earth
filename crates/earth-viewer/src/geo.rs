@@ -1,6 +1,7 @@
-//! WGS84 in `f64`: geodetic and ECEF positions, the east-north-up frame, the ellipsoid's
-//! normal, and where a ray meets the ellipsoid or a sphere about the Earth's centre.
-use bevy::math::DVec3;
+//! WGS84 in `f64`: geodetic and ECEF positions, the east-north-up frame and an anchor's
+//! frame in Bevy's axes, the ellipsoid's normal, and where a ray meets the ellipsoid or a
+//! sphere about the Earth's centre.
+use bevy::math::{DMat3, DQuat, DVec3};
 
 /// The semi-major axis `a`, metres.
 pub const A: f64 = 6_378_137.0;
@@ -60,6 +61,13 @@ pub fn enu(lat: f64, lon: f64) -> (DVec3, DVec3, DVec3) {
         DVec3::new(-sin_lat * cos_lon, -sin_lat * sin_lon, cos_lat),
         DVec3::new(cos_lat * cos_lon, cos_lat * sin_lon, sin_lat),
     )
+}
+
+/// The rotation from an anchor's axes at geodetic degrees to ECEF: Bevy's axes laid on the
+/// east-north-up frame, x east, y up and −z north, as the tiles' world frame is at its origin.
+pub fn anchor_to_ecef(lat: f64, lon: f64) -> DQuat {
+    let (east, north, up) = enu(lat, lon);
+    DQuat::from_mat3(&DMat3::from_cols(east, up, -north))
 }
 
 /// Local up at `p`: the ellipsoid's outward normal along which `p` stands, at any height.
@@ -130,6 +138,23 @@ mod tests {
         let (east, north, up_vector) = enu(59.3, 18.0);
         assert!((east.cross(north) - up_vector).length() < 1e-12);
         assert!((up(ecef(59.3, 18.0, 100.0)) - up_vector).length() < 1e-12);
+    }
+
+    #[test]
+    fn an_anchor_s_axes_are_east_up_and_south_and_its_plane_leaves_the_ground_by_d2_over_2r() {
+        let (lat, lon) = (59.3275, 18.0543);
+        let rotation = anchor_to_ecef(lat, lon);
+        let (east, north, up_vector) = enu(lat, lon);
+        assert!((rotation * DVec3::X - east).length() < 1e-12);
+        assert!((rotation * DVec3::Y - up_vector).length() < 1e-12);
+        assert!((rotation * DVec3::NEG_Z - north).length() < 1e-12);
+        // A point along the anchor's plane, east of it, stands above the ground by d²/2R,
+        // as the design says: 8 cm at 1 km, 7.8 m at 10 km.
+        let anchor = ecef(lat, lon, 0.0);
+        for (d, above) in [(1_000.0, 0.08), (10_000.0, 7.8)] {
+            let (_, _, height) = geodetic(anchor + rotation * DVec3::new(d, 0.0, 0.0));
+            assert!((height - above).abs() < 0.05 * above, "{d} m: {height}");
+        }
     }
 
     #[test]

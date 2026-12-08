@@ -469,12 +469,21 @@ area is painted once, and the planes, not the faces, decide what is painted, so 
 length. A fragment's depth is the surface's, tested against the depth buffer, so a model in front of the surface is not
 painted.
 
-The tiles' depth comes from Bevy's depth prepass (`DepthPrepass` on the camera), which copies the prepass's depth for the
-main pass to read. Models stay out of the prepass: a model's materials are copies of its own, with the base colour
-multiplied by its tint when it has one, in a material that takes no prepass. The prepass therefore holds the tiles alone, a
-ground shape reads the surface of the tiles behind a model, and the model, drawn in the main pass, covers it. The globe
-draws without MSAA and smooths edges with FXAA: with MSAA the prepass's depth is read for one sample of each pixel, and
-the shapes' edges and outlines break.
+The tiles' depth comes from the surface view, a second camera that sees the tiles alone:
+
+- **Placement.** Earth places it with the globe's camera every frame, with the same projection, and it draws to a
+  texture the window's size.
+- **What it sees.** The tiles are in its render layer as well as the globe's. Models, shapes, the sky and a host's
+  meshes are in the globe's alone.
+- **The depth.** After its main pass, Earth copies the depth that pass wrote into a texture of the window's size,
+  which ground shapes read.
+
+Nothing else is drawn into that depth, so a ground shape reads the surface of the tiles behind a model or a host's mesh.
+The model or mesh, drawn in the globe's main pass, covers it. The surface view draws the tiles a second time, and its
+colour is never shown.
+
+The globe draws without MSAA and smooths edges with FXAA. The surface's depth has one sample for each pixel, and with
+MSAA the shapes' edges and outlines break.
 
 ### Cameras
 
@@ -554,6 +563,119 @@ server and the globe do not depend on the driver.
 its struct from a JSON value, never through Serde's internally tagged enums, whose buffering of numbers a dependency that
 turns on `serde_json`'s `arbitrary_precision` breaks; its tests run with that feature on.
 
+### Embedding
+
+A browser app built on Bevy can show the globe inside its own scene. `crates/earth-viewer` is a library, and Earth's own
+page is one program built on it:
+
+```rust
+App::new()
+    .add_plugins(EarthSources::new(tiles, models)) // before Bevy's asset plugin
+    .add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: Some(Window { canvas, .. }), .. }))
+    .add_plugins(EarthPlugin { view })
+```
+
+**What the host owns.** The host builds the `App`: its window and canvas, `DefaultPlugins` with WebGPU, and everything
+it draws. Earth is built against Bevy 0.20.1, and the host uses the same release and pins Earth by Git revision. Earth
+moves to a new Bevy release when its tile crate does.
+
+**What Earth owns.** `EarthPlugin` adds:
+
+- the window's 3D camera, marked `EarthCamera`, with its projection, its placement over the floating origin and its
+  controls, and the [surface view](#shapes-on-the-globe), a second `Camera3d` that draws into a texture;
+- the tiles, the sky, the sun and ambient light that models see;
+- the scene's entities and shapes, and the camera scripts.
+
+The host adds no other 3D camera to the window, and finds the globe's camera by `EarthCamera`, not by `Camera3d`. A
+camera for its own interface draws after Earth's, with a higher `order`. Lights the host adds reach its own meshes and Earth's models. The tiles are unlit and take no light.
+
+**Input.** The `EarthInput` resource says whether the globe's controls and a camera script read the pointer, the wheel
+and the keys this frame. It is set by default. The host clears it while the person types in its controls or drags
+outside the globe. While it is clear, a drag in progress ends and the wheel and keys are ignored.
+
+**The page's own.** The standalone page is the library's `PagePlugin`, which `src/main.rs` runs with `index.html`. It
+adds what belongs to the page:
+
+- the view, scene and camera in the address;
+- the search, the compass and the buttons;
+- the dots, labels and camera menu over the canvas, and selecting an entity with a click;
+- the console's reports;
+- the scene's WebSocket, which `index.html` opens.
+
+A host gets none of these, and Earth opens no connection for it.
+
+**Sources.** `EarthSources::new(tiles, models)` names two URLs:
+
+- `tiles` is where `v1/3dtiles/root.json` and the tileset's absolute paths resolve: a forwarder that adds the key, as
+  the app origin's `/tiles` does.
+- `models` is where `models/{url}/model.glb` resolves, as the app origin's root does.
+
+The browser never holds a key. `EarthSources` registers the models' asset source, so it comes before `DefaultPlugins`.
+
+- **The first host,** `crates/earth-viewer/examples/embedded`, is served by the local example server beside Earth's page,
+  so both URLs are its own origin.
+- **Earth's deployed server** serves only Earth's page.
+- **A host on another origin** serves its own forwarder and model route with the same paths and answers them with CORS.
+
+**Geographic anchors.** An entity with `GeoAnchor { lat, lon, height }` is the east-north-up frame at that point:
+Bevy's axes there, x east, y up and −z north, in metres, the height above the WGS84 ellipsoid.
+
+- **Placement.** Earth sets the anchor's `Transform` every frame in `EarthSet::Anchors`, after it places the camera and
+  moves the floating origin and before Bevy propagates transforms. Its children, in local metres, stay where they are on
+  the Earth however far the origin moves.
+- **Host changes.** The host moves children anywhere in `Update`. A change to an anchor shows in the same frame when it
+  is made before `EarthSet::Anchors`.
+- **Curvature.** An anchor's frame is flat. A point `d` metres from it along its plane stands `d²/2R` above the ground:
+  8 cm at 1 km, 7.8 m at 10 km. Content spread wider takes more anchors, or is a scene's entities, which Earth places by
+  their own poses.
+
+**Draping.** Shapes on the ground paint the tiles alone, through the [surface view](#shapes-on-the-globe). A host's mesh
+is never painted, whatever its material, and the host does nothing for it.
+
+**Scene input.** The host writes `SceneInput` messages:
+
+- **`SceneInput::Message`** takes an `earth_scene::Message` along the same path as the WebSocket's text. It passes
+  `earth_scene`'s own checks: a pose's bounds, a description's fields and its shape. A message that fails them is
+  refused with a console warning.
+- **Channel rules.** Owners, 256 entities and 60 poses a second are the server's rules for a shared channel, and do not
+  apply to a host's own messages.
+- **One source.** A scene has one source, the page's WebSocket or the host's messages.
+
+**Display time.** The `SceneClock` resource:
+
+- **`SceneClock::Arrival`,** the default, shows a driver's stream as the page does, [above](#entities-on-the-globe), and
+  keeps an entity's poses up to 64 and 5 seconds.
+- **`SceneClock::At(t)`** shows every entity at `t`, in the seconds of its poses' `t`, between the poses around it, or
+  at the nearest. The host sets it each frame. Holding `t` holds every entity where it is, while the camera and its
+  controls keep working.
+- **Retention under `At`.** An entity keeps its last pose at or before `t` and every later pose, up to 1,024. A pose past
+  that is dropped with a console warning. A pose at a `t` already held replaces the one held.
+- **Which rule keeps a pose.** The clock in force when a pose is taken decides how it is kept, so a host sets `At` before
+  its first poses.
+
+**Seek.** `SceneInput::Replace { t, messages }` replaces the scene with a snapshot at `t`, earlier or later than the
+time shown:
+
+- Each entity the snapshot describes stays. It keeps its model when its model and tint are unchanged, and its shape
+  when its shape and tint are.
+- Every other entity leaves.
+- Every pose held is dropped, the snapshot's poses are taken, and the clock is `SceneClock::At(t)` from the next frame.
+- **Cameras.** The snapshot is a cut, so cameras snap. A scripted camera whose target stays starts again with its target
+  and option at `t`, so a follow camera stands behind its entity at once. One whose target left hands the camera back to
+  the free camera where it stands.
+
+**Cameras and reading.**
+
+- `CameraRequest::Start(Choice { name, target, option })` starts a camera, and `CameraRequest::Free` hands back to the
+  free camera.
+- `ActiveCamera` says which camera runs.
+- `Scene` gives each entity's `id` and its pose this frame, in ECEF.
+- `EarthStatus` gives the globe's state: started, streaming, ready or failed.
+- `WorldFrame` gives the floating origin, to read a world position as a place on the Earth.
+
+The scene's state is the library's `entities` module: descriptions, poses, the display clock, retention, replacement
+and poses resolved to ECEF. It builds and is tested on any target.
+
 ## Skills
 
 How an agent uses a server is in the server's skills, which a host loads when a task needs one, as the
@@ -584,7 +706,9 @@ into a scene with `edit_scene`, and gives Earth's Rhai:
 | `contract` | `View`, `ViewLink`, `OpenViewRequest`, `EditSceneRequest`, `SceneEdit`, `EarthResource`, `EarthPermission` | `veoveo-types`, the SDK's `contract` feature, Serde and Schemars |
 | `server` (default) | The hosted server, the App, the globe's files, the forwarder, the place search, the scenes and their edits, an edit's fetches, the models, the usage records, the embedded skills and the binary | The SDK's `server` feature, core's store, usage ledger and skills, `earth-scene` with its `script` feature, Rhai, axum with WebSockets, tower-http, reqwest and rmcp |
 
-`crates/earth-viewer` is a binary for `wasm32-unknown-unknown` alone; on any other target it says so and exits.
+`crates/earth-viewer` is a library and the page's binary. The scene's state, the cameras, the geodesy, the labels, the
+timing and the shapes' meshes build on any target and are tested there. The globe, the page and the `embedded` example
+are built for `wasm32-unknown-unknown`; on any other target the binary and the example say so and exit.
 
 ### Modules
 
@@ -663,5 +787,7 @@ Its usage records live in core's usage ledger under core's retention. Nothing th
 ground draw within 40,000 triangles' worth of columns and 20,000 parts, Russia with longer edges and the county with 10 km
 ones; halving keeps every edge within its length and the area whole; Stockholm County's footprint holds every position and meets tiles at its edge
 and not Gothenburg's; a line's box holds the points within its width and between its ends; an absolute area, line and volume put their vertices at their altitudes, and a circle's ring at its radius |
-| `crates/earth-viewer` unit tests | Geodetic and ECEF round trips from the ground to orbit, the ellipsoid and sphere intersections, a view through the pose and back, and each control's invariant: a spin keeps the grabbed point under the pointer, a zoom stops short of its target and below the ceiling, a zoom toward a point off centre keeps north, the pitch, the level horizon and the point under the pointer from 8,000 km, 100 km and 1 km, a tilt keeps its distance and stays above the horizon, a look turns in place with the horizon level |
+| `crates/earth-viewer` entities tests | A host's own feed under `SceneClock::At`: two entities with models fed 20 seconds of poses, one shown within 1 cm of where its producer put it between two poses, a follow camera on it 120 m behind, a held time that holds both while the wheel still zooms, a seek forward without the other that keeps the first's model, despawns the other's and starts the follow camera again behind its entity, a seek back that brings the other with a new model, and a seek without the followed entity that hands the camera back; 1,024 poses held and each one past them dropped with a warning, a pose out of order placed in order and one at a held `t` replacing it; a held time holding every entity and a moved time moving each by the distance its producer flew; a pose out of bounds and an entity that is its own parent refused with warnings when built in memory, and a replacement holding such a description keeping nothing of it; a replacement keeping a model only where the model and tint stay; under `Arrival`, 5 seconds kept and a pose back in time starting the entity over |
+| `crates/earth-viewer` unit tests | Geodetic and ECEF round trips from the ground to orbit, an anchor's axes east, up and south and its plane `d²/2R` off the ground at 1 and 10 km, the ellipsoid and sphere intersections, a view through the pose and back, and each control's invariant: a spin keeps the grabbed point under the pointer, a zoom stops short of its target and below the ceiling, a zoom toward a point off centre keeps north, the pitch, the level horizon and the point under the pointer from 8,000 km, 100 km and 1 km, a tilt keeps its distance and stays above the horizon, a look turns in place with the horizon level |
+| `crates/earth-viewer/examples/embedded` | Not a test: the first host, a Bevy app of its own with a marker on a `GeoAnchor`, two entities it feeds in memory on its own clock, play, pause, seek and follow, and a panel that clears `EarthInput`; built for the browser and served by `local_globe` beside Earth's page, it reports to the console what it shows twice a second |
 | `examples/local_globe.rs` | Not a test: the app origin on `http://localhost:8809` behind the SDK's authentication with the test Hub's tokens, for a developer's own key on their own machine; it exchanges no tokens, so a model or a fetch reads any URL but the Hub's |

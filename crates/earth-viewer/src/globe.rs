@@ -1,19 +1,15 @@
-//! The globe in the browser: Google's tileset through the server's forwarder on this
-//! origin, a camera in `f64` ECEF over a floating origin, CesiumJS's mouse controls with
-//! keys and gliding zooms, a sky behind the tiles, the search's mark and controls on the
-//! page, the view kept in the address bar, and the page's state reported to the console.
-use std::collections::BTreeSet;
-
+//! The globe: Google's tileset through a forwarder, a camera in `f64` ECEF over a floating
+//! origin, CesiumJS's mouse controls with keys and gliding zooms, a sky behind the tiles, and
+//! the camera scripts. What a host configures and reads is here: [`EarthSources`],
+//! [`EarthPlugin`], [`EarthSet`], [`EarthInput`], [`CameraRequest`], [`ActiveCamera`] and
+//! [`EarthStatus`]. The page around Earth's own canvas is `shell`'s.
 use bevy::{
     anti_alias::fxaa::Fxaa,
-    asset::{
-        AssetMetaCheck,
-        io::{AssetSourceBuilder, wasm::HttpWasmAssetReader},
-    },
+    asset::io::{AssetSourceBuilder, wasm::HttpWasmAssetReader},
     camera::primitives::{Aabb, Frustum},
-    core_pipeline::{prepass::DepthPrepass, tonemapping::Tonemapping},
+    core_pipeline::tonemapping::{DebandDither, Tonemapping},
     input::mouse::{MouseScrollUnit, MouseWheel},
-    math::{DMat3, DMat4, DQuat, DVec3},
+    math::{DMat4, DVec3},
     prelude::*,
     render::view::Msaa,
     window::PrimaryWindow,
@@ -22,18 +18,23 @@ use bevy_3d_tiles::{
     EcefOrigin, P3dtParams, TilePickMesh, Tiles3dAttach, Tiles3dCamera, Tiles3dPlugin, Tiles3dSet,
     Tiles3dSets, geodesy,
 };
-use wasm_bindgen::JsValue;
 
 use crate::{
+    anchor::{self, WorldFrame},
     camera::{Look, Pose, View, ease},
     cameras::{CameraHost, Choice, Input},
-    geo, labels, page,
-    scene::{self, Scene, ScenePlugin, WorldFrame},
+    entities::Scene,
+    geo,
+    scene::ScenePlugin,
+    shapes::ShapesPlugin,
     sky::{SkyPlugin, SkyView},
+    surface::{self, SurfacePlugin},
 };
 
+/// The asset source models load from: `EarthSources::models`.
+pub(crate) const MODELS: &str = "earth-models";
 /// The camera's vertical field of view.
-const FOV_DEG: f64 = 60.0;
+pub(crate) const FOV_DEG: f64 = 60.0;
 /// How far the floating origin may lag the ground under the camera before it moves:
 /// this, or a twentieth of the height, whichever is more.
 const REBASE_M: f64 = 2_000.0;
@@ -57,30 +58,16 @@ const KEY_PAN_HEIGHTS_PER_S: f64 = 0.9;
 /// Radians per pixel of a tilt and of a look.
 const TILT_PER_PX: f64 = 0.005;
 const LOOK_PER_PX: f64 = 0.002;
-/// How long the compass's and the top-down button's turns take, seconds.
-const TURN_S: f32 = 0.8;
-/// A flight to a place found takes this long, and a second more for every thousand
-/// kilometres, up to the longest.
-const FLIGHT_S: f32 = 1.5;
-const FLIGHT_LONGEST_S: f32 = 4.0;
-/// How often the address bar follows the view, seconds.
-const ADDRESS_EVERY_S: f32 = 0.5;
-/// How often the opening view's point, the search's mark and the points of shapes on the
-/// ground look for the surface beneath them.
-const SURFACE_EVERY_S: f32 = 0.25;
+/// How often the opening view's point and the points of shapes on the ground look for the
+/// surface beneath them.
+pub(crate) const SURFACE_EVERY_S: f32 = 0.25;
 /// Where a vertical pick for the surface starts, metres above the ellipsoid.
 const SURFACE_FROM_M: f64 = 12_000.0;
 /// A tile refines while its geometric error covers more than this on screen, in CSS
 /// pixels: CesiumJS's default.
 const DETAIL_CSS_PX: f64 = 16.0;
-/// How often the console reports progress while tiles stream, seconds.
-const PROGRESS_EVERY_S: f32 = 1.0;
-/// A press that moves less than this before its release is a click, CSS pixels.
-const CLICK_PX: f32 = 4.0;
-/// A click this close to an entity's point selects it, CSS pixels.
-const SELECT_PX: f32 = 24.0;
 
-type PickTiles<'w, 's> = Query<
+pub(crate) type PickTiles<'w, 's> = Query<
     'w,
     's,
     (
@@ -91,146 +78,219 @@ type PickTiles<'w, 's> = Query<
     ),
 >;
 
-/// The commands the page queued this frame, for the systems that take them.
-#[derive(Resource, Default)]
-struct PageCommands(Vec<String>);
+/// Where the globe's tiles and models come from: added before `DefaultPlugins`, whose asset
+/// plugin needs the models' source registered before it.
+#[derive(Resource, Clone, Debug, PartialEq, Eq)]
+pub struct EarthSources {
+    /// Where `v1/3dtiles/root.json` and the tileset's absolute paths resolve: a forwarder
+    /// that adds the key, such as `https://earth.example/tiles`.
+    pub tiles: String,
+    /// Where `models/{url}/model.glb` resolves, such as `https://earth.example`.
+    pub models: String,
+}
 
-pub fn run() {
-    let globe = Globe::new(page_view());
-    let frame = WorldFrame {
-        world_from_ecef: globe.world_from_ecef,
-        origin: globe.origin,
-    };
-    App::new()
-        .insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
-        // `origin://…` is this page's own origin: models come from its `/models/` route.
-        .register_asset_source(
-            "origin",
-            AssetSourceBuilder::new(|| Box::new(HttpWasmAssetReader::new(""))),
+impl EarthSources {
+    pub fn new(tiles: impl Into<String>, models: impl Into<String>) -> Self {
+        let trimmed = |url: String| url.trim_end_matches('/').to_owned();
+        Self {
+            tiles: trimmed(tiles.into()),
+            models: trimmed(models.into()),
+        }
+    }
+
+    /// The page's own origin: its `/tiles` forwarder and its `/models/` route.
+    pub fn this_origin() -> Self {
+        let origin = web_sys::window()
+            .and_then(|window| window.location().origin().ok())
+            .unwrap_or_default();
+        Self::new(format!("{origin}/tiles"), origin)
+    }
+}
+
+impl Plugin for EarthSources {
+    fn build(&self, app: &mut App) {
+        let models = self.models.clone();
+        app.register_asset_source(
+            MODELS,
+            AssetSourceBuilder::new(move || Box::new(HttpWasmAssetReader::new(models.clone()))),
         )
-        .add_plugins(
-            DefaultPlugins
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "Earth".into(),
-                        canvas: Some("#globe".into()),
-                        fit_canvas_to_parent: true,
-                        prevent_default_event_handling: true,
-                        ..default()
-                    }),
-                    ..default()
-                })
-                // A model is one file; the origin serves no `.meta` beside it.
-                .set(AssetPlugin {
-                    meta_check: AssetMetaCheck::Never,
-                    ..default()
-                }),
-        )
-        .add_plugins((
+        .insert_resource(self.clone());
+    }
+}
+
+/// The globe in the host's app: added after `DefaultPlugins`, with the view it opens on.
+pub struct EarthPlugin {
+    pub view: View,
+}
+
+/// Earth's work in `Update`, in this order, before the tile crate's.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EarthSet {
+    /// The free camera's controls.
+    Controls,
+    /// The scene's input taken and every entity's pose resolved for this frame.
+    Scene,
+    /// The camera script, and the camera placed over the floating origin.
+    Camera,
+    /// Anchors, models and shapes placed against this frame's origin.
+    Anchors,
+}
+
+/// The globe's camera, which renders the window. Earth has a second `Camera3d`, the surface
+/// view, which draws the tiles into a texture: a host finds the globe's camera by this.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct EarthCamera;
+
+/// Whether the globe's controls and a camera script read the pointer, the wheel and the keys
+/// this frame. The host clears it while the person types in its controls or drags outside
+/// the globe.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EarthInput {
+    pub enabled: bool,
+}
+
+impl Default for EarthInput {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// A camera to start, or the free camera.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub enum CameraRequest {
+    Free,
+    Start(Choice),
+}
+
+/// The camera script running, if any: none is the free camera.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActiveCamera(pub Option<Choice>);
+
+/// The globe's state: its tiles' root requested, its session opened, the first tiles on
+/// screen, or the root not opened.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EarthStatus {
+    #[default]
+    Started,
+    Opening,
+    Streaming,
+    Ready,
+    Failed,
+}
+
+impl Plugin for EarthPlugin {
+    fn build(&self, app: &mut App) {
+        assert!(
+            app.world().contains_resource::<EarthSources>(),
+            "add EarthSources before DefaultPlugins, and EarthPlugin after them"
+        );
+        let globe = Globe::new(self.view);
+        let frame = WorldFrame {
+            world_from_ecef: globe.world_from_ecef,
+            origin: globe.origin,
+        };
+        app.add_plugins((
             Tiles3dPlugin,
             SkyPlugin,
+            SurfacePlugin,
             ScenePlugin,
-            crate::shapes::ShapesPlugin,
+            ShapesPlugin,
         ))
         .insert_resource(globe)
         .insert_resource(frame)
-        .init_resource::<PageCommands>()
         .insert_resource(CameraHost::default())
-        .add_systems(Startup, setup)
+        .init_resource::<EarthInput>()
+        .init_resource::<ActiveCamera>()
+        .init_resource::<EarthStatus>()
+        .add_message::<CameraRequest>()
         // The camera is placed before the crate places and selects tiles in the same
-        // frame: see `place_camera`. The scene's entities are resolved for this frame before
-        // the camera's script reads them, and their models placed against the same origin.
-        .add_systems(
+        // frame: see `place_camera`. The scene's entities are resolved for this frame
+        // before the camera's script reads them, and placed against the same origin.
+        .configure_sets(
             Update,
             (
-                read_page,
-                control,
-                scene::resolve_poses,
-                drive_camera,
-                settle_on_surface,
-                place_camera,
-                scene::place,
-                crate::shapes::place,
-                overlay,
+                EarthSet::Controls,
+                EarthSet::Scene,
+                EarthSet::Camera,
+                EarthSet::Anchors,
             )
                 .chain()
                 .before(Tiles3dSet::Receive),
         )
+        .add_systems(Startup, setup)
+        .add_systems(Update, control.in_set(EarthSet::Controls))
         .add_systems(
             Update,
-            (report, follow_address, progress)
+            (
+                drive_camera,
+                settle_on_surface,
+                place_camera,
+                surface::follow,
+            )
                 .chain()
-                .after(Tiles3dSet::Drive),
+                .in_set(EarthSet::Camera),
         )
-        .run();
+        .add_systems(
+            Update,
+            (anchor::place, crate::shapes::place).in_set(EarthSet::Anchors),
+        )
+        .add_systems(Update, track_status.after(Tiles3dSet::Drive));
+    }
 }
 
-/// The camera's pose, the floating origin, the input in progress, the page's view, the
-/// search's mark, and the page's state.
+/// The camera's pose, the floating origin, the input in progress and the opening view.
 #[derive(Resource)]
-struct Globe {
-    pose: Pose,
-    world_from_ecef: DMat4,
+pub(crate) struct Globe {
+    pub(crate) pose: Pose,
+    pub(crate) world_from_ecef: DMat4,
     /// The ECEF point the origin stands on.
-    origin: DVec3,
+    pub(crate) origin: DVec3,
     drag: Option<Drag>,
     pointer: Option<Vec2>,
-    /// The page's view until the person first moves: its point goes on the surface found
+    /// The opening view until the person first moves: its point goes on the surface found
     /// beneath it.
-    opening: Option<Opening>,
-    /// The place the search box last flew to, marked with what the person typed: the
-    /// page's own, not in its address.
-    mark: Option<Marker>,
+    pub(crate) opening: Option<Opening>,
     /// A wheel or double-click zoom still gliding: where to, and the notches left.
-    zoom: Option<(ZoomTarget, f64)>,
-    /// A turn the compass or the top-down button began, or a flight to a place found.
-    turn: Option<Turn>,
+    pub(crate) zoom: Option<(ZoomTarget, f64)>,
+    /// A turn or a flight the page began.
+    pub(crate) turn: Option<Turn>,
     /// The last left press, for double-clicks: seconds since start and where.
     last_press: Option<(f64, Vec2)>,
     since_surface: f32,
-    anchor: Option<Entity>,
-    state: State,
-    shown: Option<String>,
-    since_address: f32,
+    /// The entity the tileset is attached to.
+    tileset: Option<Entity>,
     /// The camera's vertical field of view, degrees: the free camera's, or a script's.
-    fov_deg: f64,
+    pub(crate) fov_deg: f64,
 }
 
-struct Opening {
-    view: View,
+pub(crate) struct Opening {
+    pub(crate) view: View,
     /// The surface's height found under the point so far.
     found: Option<f64>,
 }
 
-struct Marker {
-    lat: f64,
-    lon: f64,
-    /// The surface's height found under it, metres above the ellipsoid.
-    alt: f64,
-}
-
-impl Marker {
-    fn point(&self) -> DVec3 {
-        geo::ecef(self.lat, self.lon, self.alt)
+impl Opening {
+    pub(crate) fn new(view: View) -> Self {
+        Self { view, found: None }
     }
 }
 
 #[derive(Clone, Copy)]
-enum ZoomTarget {
+pub(crate) enum ZoomTarget {
     /// Toward a point of the surface.
     Point(DVec3),
     /// Along a ray that meets no surface, by a share of the height.
     Along(DVec3),
 }
 
-/// A turn the compass or the top-down button began, or a flight to a place found.
-struct Turn {
-    from: Look,
-    to: Look,
-    elapsed: f32,
-    seconds: f32,
+/// A turn the page's buttons began, or a flight to a place found.
+pub(crate) struct Turn {
+    pub(crate) from: Look,
+    pub(crate) to: Look,
+    pub(crate) elapsed: f32,
+    pub(crate) seconds: f32,
     /// A flight's place: its point goes on the surface found beneath it on arrival.
-    then: Option<View>,
+    pub(crate) then: Option<View>,
 }
 
 #[derive(Clone, Copy)]
@@ -245,15 +305,6 @@ enum Drag {
     Look,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum State {
-    Started,
-    Opening,
-    Streaming,
-    Ready,
-    Failed,
-}
-
 impl Globe {
     fn new(view: View) -> Self {
         let pose = Pose::from_view(view, 0.0);
@@ -264,26 +315,22 @@ impl Globe {
             origin: geo::ecef(lat, lon, 0.0),
             drag: None,
             pointer: None,
-            opening: view.alt.is_none().then_some(Opening { view, found: None }),
-            mark: None,
+            opening: view.alt.is_none().then_some(Opening::new(view)),
             zoom: None,
             turn: None,
             last_press: None,
             since_surface: SURFACE_EVERY_S,
-            anchor: None,
-            state: State::Started,
-            shown: None,
-            since_address: 0.0,
+            tileset: None,
             fov_deg: FOV_DEG,
         }
     }
 
-    fn world_rotation(&self) -> DQuat {
-        DQuat::from_mat3(&DMat3::from_mat4(self.world_from_ecef))
+    fn world_rotation(&self) -> bevy::math::DQuat {
+        bevy::math::DQuat::from_mat3(&bevy::math::DMat3::from_mat4(self.world_from_ecef))
     }
 
     /// The ray through a point of the window, in ECEF.
-    fn ray(&self, pointer: Vec2, size: Vec2) -> (DVec3, DVec3) {
+    pub(crate) fn ray(&self, pointer: Vec2, size: Vec2) -> (DVec3, DVec3) {
         let half = (self.fov_deg.to_radians() / 2.0).tan();
         let aspect = f64::from(size.x / size.y.max(1.0));
         let x = (2.0 * f64::from(pointer.x / size.x.max(1.0)) - 1.0) * half * aspect;
@@ -294,7 +341,7 @@ impl Globe {
 
     /// Where an ECEF point falls in a window of `size` CSS pixels, if in front of the
     /// camera and on the camera's side of the Earth.
-    fn project(&self, point: DVec3, size: Vec2) -> Option<(f32, f32)> {
+    pub(crate) fn project(&self, point: DVec3, size: Vec2) -> Option<(f32, f32)> {
         // Beyond the horizon: the camera is below the point's tangent plane.
         if (self.pose.pos - point).dot(geo::up(point)) < -1.0 {
             return None;
@@ -317,7 +364,7 @@ impl Globe {
     }
 
     /// The person moved: the opening view and any turn give way.
-    fn interrupt(&mut self) {
+    pub(crate) fn interrupt(&mut self) {
         self.opening = None;
         self.turn = None;
     }
@@ -336,32 +383,6 @@ impl Globe {
     }
 }
 
-/// The view the page's query names, or the whole Earth.
-fn page_view() -> View {
-    let search = web_sys::window()
-        .and_then(|window| window.location().search().ok())
-        .unwrap_or_default();
-    let params = web_sys::UrlSearchParams::new_with_str(&search).ok();
-    let number = |key: &str| {
-        params
-            .as_ref()
-            .and_then(|params| params.get(key))
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite())
-    };
-    match (number("lat"), number("lon")) {
-        (Some(lat), Some(lon)) => View {
-            lat: lat.clamp(-90.0, 90.0),
-            lon: lon.clamp(-180.0, 180.0),
-            alt: number("alt").map(|alt| alt.clamp(-1_000.0, 100_000.0)),
-            range: number("range").unwrap_or(1_500.0).clamp(1.0, 40_000_000.0),
-            heading: number("heading").unwrap_or(0.0).rem_euclid(360.0),
-            pitch: number("pitch").unwrap_or(-45.0).clamp(-90.0, 0.0),
-        },
-        _ => View::WHOLE_EARTH,
-    }
-}
-
 fn device_pixel_ratio() -> f64 {
     web_sys::window()
         .map(|window| window.device_pixel_ratio())
@@ -369,15 +390,10 @@ fn device_pixel_ratio() -> f64 {
         .unwrap_or(1.0)
 }
 
-fn origin() -> String {
-    web_sys::window()
-        .and_then(|window| window.location().origin().ok())
-        .unwrap_or_default()
-}
-
 fn setup(
     mut commands: Commands,
     mut globe: ResMut<Globe>,
+    sources: Res<EarthSources>,
     mut attach: MessageWriter<Tiles3dAttach>,
 ) {
     commands.insert_resource(EcefOrigin {
@@ -387,6 +403,7 @@ fn setup(
         Camera3d::default(),
         // Google's tiles carry their own light; any tonemapping would shift their colors.
         Tonemapping::None,
+        DebandDither::Disabled,
         Projection::Perspective(PerspectiveProjection {
             fov: (FOV_DEG as f32).to_radians(),
             near: 0.5,
@@ -397,32 +414,30 @@ fn setup(
         }),
         Transform::IDENTITY,
         Tiles3dCamera,
-        // Shapes on the ground read the tiles' depth from the prepass. Read with MSAA, the
-        // prepass gives one sample of a pixel and their edges break, so FXAA smooths edges.
-        DepthPrepass,
+        EarthCamera,
+        // Shapes on the ground read the surface view's depth, one sample a pixel: with MSAA
+        // their edges break, so FXAA smooths edges.
         Msaa::Off,
         Fxaa::default(),
     ));
-    let anchor = commands
+    let tileset = commands
         .spawn((Transform::IDENTITY, Visibility::default()))
         .id();
-    let origin = origin();
     attach.write(Tiles3dAttach {
-        anchor,
-        url: format!("{origin}/tiles/v1/3dtiles/root.json"),
+        anchor: tileset,
+        url: format!("{}/v1/3dtiles/root.json", sources.tiles),
         label: "earth".into(),
         // The crate measures screen-space error in physical pixels.
         sse_threshold_px: Some(DETAIL_CSS_PX * device_pixel_ratio()),
-        // The server adds the key; the tileset's absolute paths resolve under its mount.
+        // The forwarder adds the key; the tileset's absolute paths resolve under its mount.
         p3dt: Some(P3dtParams {
             api_key: None,
-            base_url: Some(format!("{origin}/tiles")),
+            base_url: Some(sources.tiles.clone()),
             daily_request_cap: 0,
         }),
         ..default()
     });
-    globe.anchor = Some(anchor);
-    console("started", None);
+    globe.tileset = Some(tileset);
 }
 
 /// The nearest loaded tile a ray meets, in ECEF.
@@ -472,14 +487,19 @@ fn pick(globe: &Globe, tiles: &PickTiles<'_, '_>, origin: DVec3, dir: DVec3) -> 
 }
 
 /// The surface's height under a point, from the loaded tiles.
-fn surface_under(globe: &Globe, tiles: &PickTiles<'_, '_>, lat: f64, lon: f64) -> Option<f64> {
+pub(crate) fn surface_under(
+    globe: &Globe,
+    tiles: &PickTiles<'_, '_>,
+    lat: f64,
+    lon: f64,
+) -> Option<f64> {
     let above = geo::ecef(lat, lon, SURFACE_FROM_M);
     pick_tiles(globe, tiles, above, -geo::up(above)).map(|hit| geo::geodetic(hit).2)
 }
 
 /// The point at the centre of the screen: the surface there, or on the centre's ray as
 /// far away as the camera is high.
-fn centre_point(globe: &Globe, tiles: &PickTiles<'_, '_>, size: Vec2) -> (DVec3, bool) {
+pub(crate) fn centre_point(globe: &Globe, tiles: &PickTiles<'_, '_>, size: Vec2) -> (DVec3, bool) {
     let (origin, dir) = globe.ray(size / 2.0, size);
     match pick(globe, tiles, origin, dir) {
         Some(point) => (point, true),
@@ -487,15 +507,8 @@ fn centre_point(globe: &Globe, tiles: &PickTiles<'_, '_>, size: Vec2) -> (DVec3,
     }
 }
 
-fn read_page(mut commands: ResMut<PageCommands>) {
-    commands.0 = page::take_commands();
-}
-
-/// Whether a page command is the camera menu's, which `drive_camera` takes.
-fn camera_command(command: &str) -> bool {
-    command.starts_with("camera ")
-}
-
+/// The free camera's controls, while no script runs. With the host's input off, a drag
+/// ends and the wheel and keys are ignored; a zoom or a turn already begun glides on.
 #[allow(clippy::too_many_arguments)]
 fn control(
     mut globe: ResMut<Globe>,
@@ -505,32 +518,28 @@ fn control(
     mut wheel: MessageReader<MouseWheel>,
     time: Res<Time>,
     tiles: PickTiles<'_, '_>,
-    page_commands: Res<PageCommands>,
-    mut host: ResMut<CameraHost>,
+    host: Res<CameraHost>,
+    input: Res<EarthInput>,
 ) {
     let size = Vec2::new(window.width(), window.height());
     let dt = f64::from(time.delta_secs());
-    let pointer = window.cursor_position();
+    let pointer = window.cursor_position().filter(|_| input.enabled);
     let moved = match (pointer, globe.pointer) {
         (Some(now), Some(before)) => now - before,
         _ => Vec2::ZERO,
     };
     globe.pointer = pointer;
-    // The compass, the top-down button and the search box are the free camera's: they
-    // hand a scripted camera back. While a script runs, the input is its own.
-    if host.active().is_some()
-        && page_commands
-            .0
-            .iter()
-            .any(|command| !camera_command(command))
-    {
-        host.stop();
-        globe.fov_deg = FOV_DEG;
-    }
+    // While a script runs, the input is its own.
     if host.active().is_some() {
         globe.drag = None;
         globe.zoom = None;
         wheel.clear();
+        return;
+    }
+    if !input.enabled {
+        globe.drag = None;
+        wheel.clear();
+        glide(&mut globe, dt, time.delta_secs());
         return;
     }
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
@@ -666,64 +675,11 @@ fn control(
             }
         }
     }
+    glide(&mut globe, dt, time.delta_secs());
+}
 
-    // The page's buttons turn north up or straight down around the centre; its search box
-    // flies to the place chosen and marks it.
-    for command in page_commands
-        .0
-        .iter()
-        .filter(|command| !camera_command(command))
-    {
-        let (centre, _) = centre_point(&globe, &tiles, size);
-        let now = globe.pose.view_of(centre);
-        let from = Look {
-            target: centre,
-            range: now.range,
-            heading: now.heading,
-            pitch: now.pitch,
-        };
-        let (to, seconds, then) = match command.as_str() {
-            "north" => (
-                Look {
-                    heading: 0.0,
-                    ..from
-                },
-                TURN_S,
-                None,
-            ),
-            "down" => (
-                Look {
-                    pitch: -90.0,
-                    ..from
-                },
-                TURN_S,
-                None,
-            ),
-            command => {
-                let Some(flight) = page::flight(command) else {
-                    continue;
-                };
-                let view = flight.view;
-                let found = surface_under(&globe, &tiles, view.lat, view.lon);
-                let to = view.look(found.unwrap_or(0.0));
-                let apart_km = (to.target - from.target).length() / 1_000.0;
-                let seconds = (FLIGHT_S + apart_km as f32 / 1_000.0).min(FLIGHT_LONGEST_S);
-                mark(&mut globe, view.lat, view.lon, flight.label);
-                (to, seconds, view.alt.is_none().then_some(view))
-            }
-        };
-        globe.opening = None;
-        globe.zoom = None;
-        globe.turn = Some(Turn {
-            from,
-            to,
-            elapsed: 0.0,
-            seconds,
-            then,
-        });
-    }
-
-    // Glides: a zoom spreads its notches over frames, a turn eases to its look.
+/// Glides: a zoom spreads its notches over frames, a turn eases to its look.
+fn glide(globe: &mut Globe, dt: f64, delta_secs: f32) {
     if let Some((target, left)) = globe.zoom {
         let share = 1.0 - (-dt / ZOOM_GLIDE_S).exp();
         let step = if left.abs() < 0.01 {
@@ -741,181 +697,78 @@ fn control(
         globe.zoom = (left - step != 0.0).then_some((target, left - step));
     }
     if let Some(mut turn) = globe.turn.take() {
-        turn.elapsed += time.delta_secs();
+        turn.elapsed += delta_secs;
         let s = ease(f64::from(turn.elapsed / turn.seconds));
         globe.pose = Pose::look_at(&turn.from.toward(&turn.to, s));
         if s < 1.0 {
             globe.turn = Some(turn);
         } else if let Some(view) = turn.then {
-            globe.opening = Some(Opening { view, found: None });
+            globe.opening = Some(Opening::new(view));
         }
     }
     globe.pose.level();
 }
 
-/// The camera a script runs, the camera menu, and selecting an entity with a click. A
-/// menu entry queues `camera {"name":…,"option":…}` for the selected entity, or
-/// `camera {"name":"free"}`; Esc hands the camera back and C moves to the next camera.
+/// The camera a script runs: the scene's offered scripts, the host's requests, a cut in the
+/// scene, `Esc`, and the running script's frame. A script's end hands the camera back where
+/// it is.
 #[allow(clippy::too_many_arguments)]
 fn drive_camera(
     mut globe: ResMut<Globe>,
     mut host: ResMut<CameraHost>,
     mut scene: ResMut<Scene>,
-    page_commands: Res<PageCommands>,
+    mut requests: MessageReader<CameraRequest>,
+    mut active: ResMut<ActiveCamera>,
+    input: Res<EarthInput>,
     window: Single<&Window, With<PrimaryWindow>>,
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut wheel: MessageReader<MouseWheel>,
     time: Res<Time>,
-    mut state: Local<CameraState>,
+    mut last_pointer: Local<Option<Vec2>>,
 ) {
-    let size = Vec2::new(window.width(), window.height());
-    let pointer = window.cursor_position();
-    let drag = match (pointer, state.pointer) {
+    let pointer = window.cursor_position().filter(|_| input.enabled);
+    let drag = match (pointer, *last_pointer) {
         (Some(now), Some(before)) if buttons.pressed(MouseButton::Left) => now - before,
         _ => Vec2::ZERO,
     };
-    state.pointer = pointer;
+    *last_pointer = pointer;
     for (name, source) in std::mem::take(&mut scene.offered) {
         if let Err(error) = host.offer(&name, &source) {
-            web_sys::console::warn_1(&error.into());
+            warn!("{error}");
         }
-        state.menu = None;
     }
     let seen = scene.seen();
-    let selected = scene.selected.as_ref().map(|id| id.as_str().to_owned());
-    let start = |host: &mut CameraHost, globe: &mut Globe, choice: Choice| match host.start(
-        choice,
-        &seen,
-        &globe.pose,
-        globe.fov_deg,
-    ) {
-        Ok(()) => globe.interrupt(),
-        Err(error) => web_sys::console::warn_1(&error.into()),
-    };
-
-    // The camera the address names starts once its entity is in the scene.
-    if !state.read_address {
-        state.read_address = true;
-        state.pending = page::query("camera").map(|name| Choice {
-            name,
-            target: page::query("target"),
-            option: page::query("option"),
-        });
+    // A cut: the camera starts again at the new time, or is handed back.
+    if std::mem::take(&mut scene.replaced) {
+        if let Some(Err(error)) = host.restart(&seen, &globe.pose, globe.fov_deg) {
+            warn!("{error}");
+        }
+        if host.active().is_some() {
+            globe.interrupt();
+        } else {
+            globe.fov_deg = FOV_DEG;
+        }
     }
-    if let Some(choice) = state.pending.clone()
-        && choice
-            .target
-            .as_ref()
-            .is_none_or(|target| seen.iter().any(|entity| &entity.id == target))
-        && globe.state == State::Ready
-    {
-        state.pending = None;
-        start(&mut host, &mut globe, choice);
-    }
-
-    for command in page_commands
-        .0
-        .iter()
-        .filter_map(|command| command.strip_prefix("camera "))
-    {
-        let Ok(value) = js_sys::JSON::parse(command) else {
-            continue;
-        };
-        let text = |key: &str| {
-            js_sys::Reflect::get(&value, &key.into())
-                .ok()
-                .and_then(|value| value.as_string())
-        };
-        match text("name").as_deref() {
-            None => {}
-            Some("free") => {
+    for request in requests.read() {
+        match request {
+            CameraRequest::Free => {
                 host.stop();
                 globe.fov_deg = FOV_DEG;
             }
-            Some(name) => start(
-                &mut host,
-                &mut globe,
-                Choice {
-                    name: name.to_owned(),
-                    target: selected.clone(),
-                    option: text("option"),
-                },
-            ),
+            CameraRequest::Start(choice) => {
+                match host.start(choice.clone(), &seen, &globe.pose, globe.fov_deg) {
+                    Ok(()) => globe.interrupt(),
+                    Err(error) => warn!("{error}"),
+                }
+            }
         }
     }
-
-    // A click selects the entity nearest it, or none.
-    if buttons.just_pressed(MouseButton::Left) {
-        state.press = pointer;
-    }
-    if buttons.just_released(MouseButton::Left)
-        && let (Some(from), Some(at)) = (state.press.take(), pointer)
-        && from.distance(at) < CLICK_PX
-    {
-        let nearest = seen
-            .iter()
-            .filter_map(|entity| {
-                let (x, y) = globe.project(entity.pos, size)?;
-                Some((Vec2::new(x, y).distance(at), &entity.id))
-            })
-            .filter(|(distance, _)| *distance <= SELECT_PX)
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        scene.selected = nearest.and_then(|(_, id)| earth_scene::EntityId::parse(id.as_str()).ok());
-    }
-    // The entity under the pointer, which a click there would select, while no button is
-    // held: its label shows.
-    let hovered = pointer
-        .filter(|_| !buttons.pressed(MouseButton::Left) && !buttons.pressed(MouseButton::Right))
-        .and_then(|at| {
-            seen.iter()
-                .filter_map(|entity| {
-                    let (x, y) = globe.project(entity.pos, size)?;
-                    Some((Vec2::new(x, y).distance(at), &entity.id))
-                })
-                .filter(|(distance, _)| *distance <= SELECT_PX)
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-        })
-        .and_then(|(_, id)| earth_scene::EntityId::parse(id.as_str()).ok());
-    if scene.hovered != hovered {
-        scene.hovered = hovered;
-    }
-    // The labels button, or `L`, turns every label on or off.
-    let toggles = page_commands
-        .0
-        .iter()
-        .filter(|command| command.as_str() == "labels")
-        .count()
-        + usize::from(keys.just_pressed(KeyCode::KeyL));
-    if toggles % 2 == 1 {
-        scene.labels = !scene.labels;
-    }
-
-    let fov_deg = globe.fov_deg;
-    let target = scene.selected.as_ref().map(|id| id.as_str().to_owned());
-    if keys.just_pressed(KeyCode::Escape) && host.active().is_some() {
+    if input.enabled && keys.just_pressed(KeyCode::Escape) && host.active().is_some() {
         host.stop();
         globe.fov_deg = FOV_DEG;
     }
-    if keys.just_pressed(KeyCode::KeyC) {
-        let listed = host.choices(&seen, target.as_deref(), &globe.pose, fov_deg);
-        let next = match host.active() {
-            Some(active) => listed
-                .iter()
-                .position(|item| &item.choice == active)
-                .map_or(0, |index| index + 1),
-            None => 0,
-        };
-        match listed.get(next) {
-            Some(item) => start(&mut host, &mut globe, item.choice.clone()),
-            None => {
-                host.stop();
-                globe.fov_deg = FOV_DEG;
-            }
-        }
-    }
 
-    // The running script moves the camera; its end hands the camera back where it is.
     let notches: f64 = wheel
         .read()
         .map(|event| match event.unit {
@@ -926,8 +779,12 @@ fn drive_camera(
     let input = Input {
         dt: f64::from(time.delta_secs()),
         drag: (f64::from(drag.x), f64::from(drag.y)),
-        wheel: notches,
-        keys: keys.get_pressed().map(|key| format!("{key:?}")).collect(),
+        wheel: if input.enabled { notches } else { 0.0 },
+        keys: if input.enabled {
+            keys.get_pressed().map(|key| format!("{key:?}")).collect()
+        } else {
+            Vec::new()
+        },
     };
     match host.frame(
         &input,
@@ -942,88 +799,19 @@ fn drive_camera(
             globe.interrupt();
         }
         Some(Err(why)) => {
-            web_sys::console::warn_1(&why.into());
+            warn!("{why}");
             globe.fov_deg = FOV_DEG;
         }
         None => {}
     }
-
-    // The menu lists the cameras for the selected entity, refreshed when what it would
-    // list changes.
-    let key = format!(
-        "{target:?}|{:?}|{}",
-        host.active(),
-        seen.iter()
-            .map(|entity| format!("{}:{}", entity.id, entity.mounts.len()))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-    if state.menu.as_deref() != Some(key.as_str()) {
-        let listed = host.choices(&seen, target.as_deref(), &globe.pose, fov_deg);
-        let mut items = vec![page::MenuItem {
-            title: "Free".to_owned(),
-            command: r#"camera {"name":"free"}"#.to_owned(),
-            current: host.active().is_none(),
-        }];
-        items.extend(listed.into_iter().map(|item| {
-            let command = js_sys::JSON::stringify(&{
-                let object = js_sys::Object::new();
-                let _ = js_sys::Reflect::set(
-                    &object,
-                    &"name".into(),
-                    &item.choice.name.as_str().into(),
-                );
-                if let Some(option) = &item.choice.option {
-                    let _ =
-                        js_sys::Reflect::set(&object, &"option".into(), &option.as_str().into());
-                }
-                object.into()
-            })
-            .ok()
-            .and_then(|text| text.as_string())
-            .unwrap_or_default();
-            page::MenuItem {
-                current: host.active() == Some(&item.choice),
-                title: item.title,
-                command: format!("camera {command}"),
-            }
-        }));
-        let heading = match target.as_deref().and_then(|id| {
-            seen.iter()
-                .find(|entity| entity.id == id)
-                .map(|entity| entity.label.clone().unwrap_or_else(|| id.to_owned()))
-        }) {
-            Some(name) => format!("Cameras for {name}"),
-            None if seen.is_empty() => "Cameras".to_owned(),
-            None => "Cameras: click an entity to follow it".to_owned(),
-        };
-        page::set_cameras(&heading, &items);
-        state.menu = Some(key);
+    if active.0.as_ref() != host.active() {
+        active.0 = host.active().cloned();
     }
 }
 
-/// What `drive_camera` keeps between frames.
-#[derive(Default)]
-struct CameraState {
-    pointer: Option<Vec2>,
-    press: Option<Vec2>,
-    read_address: bool,
-    pending: Option<Choice>,
-    menu: Option<String>,
-}
-
-/// Mark a place the search found with what the person typed: the mark moves there.
-fn mark(globe: &mut Globe, lat: f64, lon: f64, label: String) {
-    if label.is_empty() {
-        return;
-    }
-    page::make_markers(std::slice::from_ref(&label));
-    globe.mark = Some(Marker { lat, lon, alt: 0.0 });
-}
-
-/// Until the person moves, the opening view's point sits on the surface found beneath
-/// it, from coarse tiles first and finer ones as they arrive; the search's mark and the
-/// points of shapes on the ground always do.
+/// Until the person moves, the opening view's point sits on the surface found beneath it,
+/// from coarse tiles first and finer ones as they arrive; the points of shapes on the ground
+/// always do.
 fn settle_on_surface(
     mut globe: ResMut<Globe>,
     mut scene: ResMut<Scene>,
@@ -1046,12 +834,6 @@ fn settle_on_surface(
                 opening.found = Some(alt);
             }
         }
-    }
-    if let Some((lat, lon)) = globe.mark.as_ref().map(|mark| (mark.lat, mark.lon))
-        && let Some(alt) = surface_under(&globe, &tiles, lat, lon)
-        && let Some(mark) = globe.mark.as_mut()
-    {
-        mark.alt = alt;
     }
     for tracked in scene.entities.values_mut() {
         if let Some(drawn) = tracked.drawn.as_mut()
@@ -1088,8 +870,10 @@ fn place_camera(
     if globe.rebase() {
         origin.world_from_ecef = Some(globe.world_from_ecef);
     }
-    frame.world_from_ecef = globe.world_from_ecef;
-    frame.origin = globe.origin;
+    frame.set_if_neq(WorldFrame {
+        world_from_ecef: globe.world_from_ecef,
+        origin: globe.origin,
+    });
     let position = globe.world_from_ecef.transform_point3(globe.pose.pos);
     let rotation = globe.world_rotation() * globe.pose.rot;
     let (mut transform, mut global, mut frustum, mut projection) = camera.into_inner();
@@ -1109,215 +893,27 @@ fn place_camera(
     });
 }
 
-/// The page over the canvas: the search's mark and the scene's entities where their points
-/// fall, the compass needle.
-fn overlay(
+/// The globe's state, once per change: the root requested, its session opened, the first
+/// tiles on screen, or the root not opened.
+fn track_status(
     globe: Res<Globe>,
-    scene: Res<Scene>,
-    window: Single<&Window, With<PrimaryWindow>>,
-    mut heading_shown: Local<Option<f64>>,
-    mut entities_shown: Local<BTreeSet<String>>,
-    mut labels_shown: Local<BTreeSet<String>>,
-    mut labels_button: Local<Option<bool>>,
-) {
-    let size = Vec2::new(window.width(), window.height());
-    if let Some(mark) = &globe.mark {
-        page::place_marker(0, globe.project(mark.point(), size));
-    }
-    // Each entity's point on the screen, then the labels that fit without covering another.
-    let placed: Vec<_> = scene
-        .entities
-        .iter()
-        .map(|(id, tracked)| {
-            let at = tracked.world.and_then(|(pos, _)| globe.project(pos, size));
-            (id, tracked, at, scene.selected.as_ref() == Some(id))
-        })
-        .collect();
-    let candidates: Vec<labels::Candidate> = placed
-        .iter()
-        .filter_map(|(id, tracked, at, selected)| {
-            let text = tracked.described.label.as_deref().unwrap_or(id.as_str());
-            Some(labels::Candidate {
-                id: id.as_str(),
-                at: (*at)?,
-                size: page::label_size(id.as_str(), text)?,
-                selected: *selected,
-                hovered: scene.hovered.as_ref() == Some(*id),
-                distance: tracked
-                    .world
-                    .map_or(f64::MAX, |(pos, _)| (pos - globe.pose.pos).length()),
-            })
-        })
-        .collect();
-    let fitting = labels::fitting(&candidates, &labels_shown, scene.labels);
-    if *labels_button != Some(scene.labels) {
-        page::set_labels_button(scene.labels);
-        *labels_button = Some(scene.labels);
-    }
-    let mut now_shown = BTreeSet::new();
-    for (id, tracked, at, selected) in &placed {
-        let tint = tracked.described.tint.map(|tint| tint.to_string());
-        page::place_entity(
-            id.as_str(),
-            tracked.described.label.as_deref(),
-            tint.as_deref(),
-            fitting.contains(id.as_str()),
-            *at,
-            *selected,
-        );
-        now_shown.insert(id.as_str().to_owned());
-    }
-    *labels_shown = fitting;
-    for gone in entities_shown.difference(&now_shown) {
-        page::remove_entity(gone);
-    }
-    *entities_shown = now_shown;
-    let heading = globe.pose.heading();
-    if heading_shown.is_none_or(|shown| (shown - heading).abs() > 0.1) {
-        page::set_compass(heading);
-        *heading_shown = Some(heading);
-    }
-}
-
-/// Report the page's state to the console once per change.
-fn report(
-    mut globe: ResMut<Globe>,
+    mut status: ResMut<EarthStatus>,
     sets: Res<Tiles3dSets>,
     tiles: Query<&InheritedVisibility, With<TilePickMesh>>,
 ) {
-    let Some(anchor) = globe.anchor else {
+    let Some(tileset) = globe.tileset else {
         return;
     };
-    let next = match globe.state {
-        State::Started if sets.has_anchor(anchor) => State::Opening,
-        State::Opening | State::Started if sets.set_id_for_anchor(anchor).is_some() => {
-            State::Streaming
+    let next = match *status {
+        EarthStatus::Started if sets.has_anchor(tileset) => EarthStatus::Opening,
+        EarthStatus::Opening | EarthStatus::Started
+            if sets.set_id_for_anchor(tileset).is_some() =>
+        {
+            EarthStatus::Streaming
         }
-        State::Opening if !sets.has_anchor(anchor) => State::Failed,
-        State::Streaming if tiles.iter().any(|visible| visible.get()) => State::Ready,
+        EarthStatus::Opening if !sets.has_anchor(tileset) => EarthStatus::Failed,
+        EarthStatus::Streaming if tiles.iter().any(|visible| visible.get()) => EarthStatus::Ready,
         state => state,
     };
-    if next == globe.state {
-        return;
-    }
-    globe.state = next;
-    match next {
-        State::Streaming => console("streaming", None),
-        State::Ready => {
-            page::set_state("ready");
-            console("ready", None);
-        }
-        State::Failed => {
-            page::set_state("failed");
-            console(
-                "failed",
-                Some("the Map Tiles root did not open; the server's log says why"),
-            );
-        }
-        State::Started | State::Opening => {}
-    }
-}
-
-/// Keep the address bar on the current view, so a copied address opens it: the point at
-/// the centre of the screen, or the page's own view until the person moves.
-fn follow_address(
-    mut globe: ResMut<Globe>,
-    time: Res<Time>,
-    window: Single<&Window, With<PrimaryWindow>>,
-    tiles: PickTiles<'_, '_>,
-    scene: Res<Scene>,
-    host: Res<CameraHost>,
-) {
-    globe.since_address += time.delta_secs();
-    if globe.since_address < ADDRESS_EVERY_S {
-        return;
-    }
-    globe.since_address = 0.0;
-    let view = match &globe.opening {
-        Some(opening) => opening.view,
-        None => {
-            let size = Vec2::new(window.width(), window.height());
-            let (point, _) = centre_point(&globe, &tiles, size);
-            globe.pose.view_of(point)
-        }
-    };
-    let encode = |value: &str| -> String {
-        js_sys::encode_uri_component(value)
-            .as_string()
-            .unwrap_or_default()
-    };
-    let mut query = view.query();
-    if let Some(name) = &scene.name {
-        query.push_str(&format!("&scene={}", encode(name)));
-    }
-    if let Some(choice) = host.active() {
-        query.push_str(&format!("&camera={}", encode(&choice.name)));
-        if let Some(target) = &choice.target {
-            query.push_str(&format!("&target={}", encode(target)));
-        }
-        if let Some(option) = &choice.option {
-            query.push_str(&format!("&option={}", encode(option)));
-        }
-    }
-    if scene.labels {
-        query.push_str("&labels=1");
-    }
-    if globe.shown.as_deref() == Some(query.as_str()) {
-        return;
-    }
-    if let Some(history) = web_sys::window().and_then(|window| window.history().ok()) {
-        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&format!("?{query}")));
-    }
-    globe.shown = Some(query);
-}
-
-/// Once a second while tiles stream, and once when streaming settles:
-/// `{"earthViewerProgress":{…}}` on the console, for measuring time to detail.
-fn progress(
-    sets: Res<Tiles3dSets>,
-    time: Res<Time>,
-    mut since: Local<f32>,
-    mut streaming: Local<bool>,
-) {
-    *since += time.delta_secs();
-    let stats = sets.load_stats();
-    let active = stats.in_flight > 0 || stats.waiting.iter().any(|&n| n > 0);
-    let settled = *streaming && !active;
-    if !(settled || active && *since >= PROGRESS_EVERY_S) {
-        return;
-    }
-    *since = 0.0;
-    *streaming = active;
-    let list = |values: &[u32]| {
-        values
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(",")
-    };
-    let message = format!(
-        r#"{{"earthViewerProgress":{{"t":{:.2},"rendered":[{}],"inFlight":{},"waiting":[{}],"covered":{},"gaps":{}}}}}"#,
-        time.elapsed_secs(),
-        list(&stats.rendered_by_depth),
-        stats.in_flight,
-        list(&stats.waiting),
-        stats.covered,
-        stats.gaps,
-    );
-    web_sys::console::log_1(&JsValue::from_str(&message));
-}
-
-/// `{"earthViewer":{"state":…}}` on the console, for a person and for probes.
-fn console(state: &str, error: Option<&str>) {
-    let message = match error {
-        Some(error) => format!(
-            r#"{{"earthViewer":{{"state":"{state}","error":{}}}}}"#,
-            js_sys::JSON::stringify(&JsValue::from_str(error))
-                .ok()
-                .and_then(|text| text.as_string())
-                .unwrap_or_else(|| "\"\"".to_owned())
-        ),
-        None => format!(r#"{{"earthViewer":{{"state":"{state}"}}}}"#),
-    };
-    web_sys::console::log_1(&JsValue::from_str(&message));
+    status.set_if_neq(next);
 }

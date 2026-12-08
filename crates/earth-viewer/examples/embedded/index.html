@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Earth embedded in a host app</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0d1117; color: #e6edf3;
+      font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main { display: grid; grid-template-columns: 1fr 300px; height: 100%; }
+    canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+    aside { padding: 16px; border-left: 1px solid #30363d; display: flex; flex-direction: column; gap: 12px; }
+    h1 { font-size: 16px; margin: 0; }
+    .row { display: flex; gap: 6px; flex-wrap: wrap; }
+    button { background: #21262d; color: inherit; border: 1px solid #30363d; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+    button:hover { background: #30363d; }
+    input[type=range] { width: 100%; }
+    input[type=text] { width: 100%; box-sizing: border-box; background: #0d1117; color: inherit; border: 1px solid #30363d; border-radius: 6px; padding: 6px; }
+    output { font-variant-numeric: tabular-nums; }
+    p { margin: 0; color: #8b949e; }
+  </style>
+  <!-- The tiles' decoders come from Earth's page beside this one, on the same origin. -->
+  <script>window.__tt_draco_base = "/draco/";</script>
+  <script src="/shims.js"></script>
+</head>
+<body>
+<main>
+  <canvas id="host-globe" tabindex="0" oncontextmenu="return false"></canvas>
+  <aside id="panel">
+    <h1>Host app</h1>
+    <p>A marker on an anchor at Stockholm City Hall, and two entities fed in memory: blue leaves at 60 s.</p>
+    <div class="row">
+      <button id="play" data-command="play">Play</button>
+      <button id="pause" data-command="pause">Pause</button>
+      <button id="back" data-command="back">−10 s</button>
+      <button id="forward" data-command="forward">+10 s</button>
+    </div>
+    <label>Time <output id="time">0.0 s</output>
+      <input id="seek" type="range" min="0" max="120" step="0.1" value="0">
+    </label>
+    <div class="row">
+      <button id="follow-red" data-command="follow red">Follow red</button>
+      <button id="follow-blue" data-command="follow blue">Follow blue</button>
+      <button id="free" data-command="free">Free camera</button>
+    </div>
+    <label>Notes, typed here and not by the globe <input id="notes" type="text"></label>
+    <p id="status"></p>
+  </aside>
+</main>
+<script type="module">
+  // The host's commands, which the app takes each frame, and whether the globe reads input:
+  // not while the pointer is over the panel or one of its fields, which take keys, has focus.
+  // A button keeps the focus it is clicked with, and leaves the globe its input.
+  window.hostCommands = [];
+  window.globeInput = true;
+  const panel = document.getElementById("panel");
+  let over = false, typing = false;
+  const gate = () => { window.globeInput = !over && !typing; };
+  panel.addEventListener("pointerenter", () => { over = true; gate(); });
+  panel.addEventListener("pointerleave", () => { over = false; gate(); });
+  panel.addEventListener("focusin", (event) => {
+    typing = event.target.matches("input, textarea, select, [contenteditable]");
+    gate();
+  });
+  panel.addEventListener("focusout", () => { typing = false; gate(); });
+  for (const button of panel.querySelectorAll("button[data-command]")) {
+    button.addEventListener("click", () => window.hostCommands.push(button.dataset.command));
+  }
+  document.getElementById("seek").addEventListener("input", (event) => {
+    window.hostCommands.push("seek " + event.target.value);
+  });
+  const adapter = navigator.gpu && (await navigator.gpu.requestAdapter().catch(() => null));
+  if (!adapter) {
+    document.getElementById("status").textContent = "This browser has no WebGPU adapter.";
+  } else {
+    const { default: init } = await import("./embedded.js");
+    // Bevy ends its start function with an exception so that the browser keeps the event loop.
+    init({ module_or_path: "./embedded_bg.wasm" }).catch((error) => {
+      if (!String(error).includes("Using exceptions for control flow")) {
+        document.getElementById("status").textContent = String(error);
+      }
+    });
+  }
+</script>
+</body>
+</html>

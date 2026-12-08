@@ -6,8 +6,8 @@
 //!
 //! An `absolute` shape is drawn where its positions are. A `clampToGround` shape is drawn as
 //! columns that paint the tiles' surface (`ground.wesl`): they read the tiles' depth from the
-//! depth prepass, which models stay out of, and reach every frame from the lowest to the
-//! highest corner of the tiles drawn.
+//! surface view (`surface`), which draws the tiles alone, and reach every frame from the
+//! lowest to the highest corner of the tiles drawn.
 use bevy::{
     asset::{RenderAssetUsages, uuid_handle},
     camera::{primitives::Aabb, visibility::NoFrustumCulling},
@@ -24,8 +24,9 @@ use bevy::{
 use earth_scene::{Shape, Tint};
 
 use crate::{
-    scene::WorldFrame,
+    anchor::WorldFrame,
     shape_mesh::{self, FillMesh, GroundMesh, LineMesh},
+    surface::SurfaceDepth,
 };
 
 const GROUND_SHADER: Handle<Shader> = uuid_handle!("8b1e4f0a-2c57-4d39-9a6e-71c3d5b2e804");
@@ -88,6 +89,9 @@ impl Plugin for ShapesPlugin {
 pub struct GroundMaterial {
     #[uniform(0)]
     ground: GroundUniform,
+    /// The tiles' depth, as the surface view drew them.
+    #[texture(1, sample_type = "depth")]
+    surface: Handle<Image>,
 }
 
 #[derive(ShaderType, Clone, Copy, Default, PartialEq)]
@@ -165,8 +169,7 @@ impl Material for LineMaterial {
         LINE_SHADER.into()
     }
 
-    // Its vertices are pushed on the screen, which the prepass's shader would not do, and a
-    // shape on the ground paints tiles, not lines.
+    // Its vertices are pushed on the screen, which a prepass's shader would not do.
     fn enable_prepass() -> bool {
         false
     }
@@ -254,6 +257,7 @@ pub struct ShapeAssets<'w> {
     ground: ResMut<'w, Assets<GroundMaterial>>,
     lines: ResMut<'w, Assets<LineMaterial>>,
     fills: ResMut<'w, Assets<StandardMaterial>>,
+    surface: Res<'w, SurfaceDepth>,
 }
 
 /// Spawn a shape's root at its anchor with its meshes beneath it, in `tint`; its point, or
@@ -323,6 +327,7 @@ pub fn spawn(
                 low_m: LOWEST_M,
                 high_m: HIGHEST_M,
             },
+            surface: assets.surface.depth.clone(),
         });
         children.push(
             commands
