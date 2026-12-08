@@ -3,7 +3,8 @@
 //! main pass. Ground shapes read the surface there, so nothing but the tiles is ever painted:
 //! not a model, and not a host's mesh, whatever its material. The tiles are in the surface
 //! view's render layer as well as the globe's; everything else is in the globe's alone. The
-//! surface view draws the tiles a second time, and its colour is never shown.
+//! surface view draws the tiles a second time, and its colour is never shown. It draws only
+//! in frames with a ground shape in the scene, the only reader of its depth.
 use bevy::{
     camera::{RenderTarget, primitives::Frustum, visibility::RenderLayers},
     core_pipeline::{
@@ -137,8 +138,8 @@ fn tile_in_layer(tile: On<Add<TilePickMesh>>, mut commands: Commands) {
         .try_insert(RenderLayers::from_layers(&[0, SURFACE_LAYER]));
 }
 
-/// The surface view placed as the globe's camera was this frame, and its textures the
-/// window's size. Runs after the globe's camera is placed.
+/// The surface view placed as the globe's camera was this frame, drawing only while a ground
+/// shape reads it, and its textures the window's size. Runs after the globe's camera is placed.
 #[allow(clippy::type_complexity)]
 pub(crate) fn follow(
     globe: Single<
@@ -147,6 +148,7 @@ pub(crate) fn follow(
     >,
     surface_view: Single<
         (
+            &mut Camera,
             &mut Transform,
             &mut GlobalTransform,
             &mut Frustum,
@@ -154,14 +156,19 @@ pub(crate) fn follow(
         ),
         With<SurfaceView>,
     >,
+    shapes: Query<(), With<MeshMaterial3d<GroundMaterial>>>,
     window: Single<&Window, With<PrimaryWindow>>,
     surface: Res<SurfaceDepth>,
     mut images: ResMut<Assets<Image>>,
     mut grounds: ResMut<Assets<GroundMaterial>>,
 ) {
     let (transform, global, frustum, projection) = globe.into_inner();
-    let (mut own_transform, mut own_global, mut own_frustum, mut own_projection) =
+    let (mut camera, mut own_transform, mut own_global, mut own_frustum, mut own_projection) =
         surface_view.into_inner();
+    let drawn = !shapes.is_empty();
+    if camera.is_active != drawn {
+        camera.is_active = drawn;
+    }
     *own_transform = *transform;
     *own_global = *global;
     *own_frustum = *frustum;

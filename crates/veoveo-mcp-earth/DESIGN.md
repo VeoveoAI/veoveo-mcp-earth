@@ -484,7 +484,8 @@ The tiles' depth comes from the surface view, a second camera that sees the tile
 
 Nothing else is drawn into that depth, so a ground shape reads the surface of the tiles behind a model or a host's mesh.
 The model or mesh, drawn in the globe's main pass, covers it. The surface view draws the tiles a second time, and its
-colour is never shown.
+colour is never shown. It draws only in frames with a ground shape in the scene: a scene without one, such as aircraft
+alone, costs the GPU no second drawing of the tiles.
 
 The globe draws without MSAA and smooths edges with FXAA. The surface's depth has one sample for each pixel, and with
 MSAA the shapes' edges and outlines break.
