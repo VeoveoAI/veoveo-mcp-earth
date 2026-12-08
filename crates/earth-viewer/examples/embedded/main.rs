@@ -92,13 +92,13 @@ mod host {
             .run();
     }
 
-    /// The host's own feed: the time shown, whether it moves, how far ahead poses are fed,
+    /// The host's own feed: the time shown, whether it moves, the index of the last pose fed,
     /// and whether blue is still in the scene.
     #[derive(Resource)]
     struct Producer {
         t: f64,
         playing: bool,
-        fed_to: f64,
+        fed: i64,
         blue_in: bool,
     }
 
@@ -107,7 +107,7 @@ mod host {
             Self {
                 t: 0.0,
                 playing: true,
-                fed_to: 0.0,
+                fed: 0,
                 blue_in: true,
             }
         }
@@ -163,10 +163,13 @@ mod host {
         }
     }
 
-    /// Poses of every entity present when each is taken, from `from` up to `to`.
-    fn poses(from: f64, to: f64) -> Vec<Message> {
-        let first = (from / EVERY_S).ceil() as i64;
-        let last = (to.min(LENGTH_S) / EVERY_S).floor() as i64;
+    /// The index of the last pose at or before `t`: poses are taken every `EVERY_S`.
+    fn step_at(t: f64) -> i64 {
+        (t.min(LENGTH_S) / EVERY_S + 1e-9).floor() as i64
+    }
+
+    /// Poses of every entity present when each is taken, for the indices `first..=last`.
+    fn poses(first: i64, last: i64) -> Vec<Message> {
         (first..=last)
             .map(|step| step as f64 * EVERY_S)
             .flat_map(|t| present(t).into_iter().map(move |name| (name, t)))
@@ -176,7 +179,6 @@ mod host {
 
     /// The scene at `t`, with poses from the last one at or before it to `AHEAD_S` after.
     fn snapshot(t: f64) -> SceneInput {
-        let from = (t / EVERY_S).floor() * EVERY_S;
         let mut messages: Vec<Message> = present(t)
             .into_iter()
             .map(|name| {
@@ -187,14 +189,14 @@ mod host {
                 }
             })
             .collect();
-        messages.extend(poses(from, t + AHEAD_S));
+        messages.extend(poses(step_at(t), step_at(t + AHEAD_S)));
         SceneInput::Replace { t, messages }
     }
 
     impl Producer {
         fn seek(&mut self, t: f64, inputs: &mut MessageWriter<SceneInput>) {
             self.t = t.clamp(0.0, LENGTH_S);
-            self.fed_to = self.t + AHEAD_S;
+            self.fed = step_at(self.t + AHEAD_S);
             self.blue_in = self.t < BLUE_LEAVES_S;
             inputs.write(snapshot(self.t));
         }
@@ -328,12 +330,13 @@ mod host {
         if producer.playing {
             producer.t = (producer.t + f64::from(time.delta_secs())).min(LENGTH_S);
         }
-        let ahead = producer.t + AHEAD_S;
-        if ahead > producer.fed_to {
-            for message in poses(producer.fed_to + EVERY_S / 2.0, ahead) {
+        // Each pose is fed once, in order, as it comes within `AHEAD_S` of the time shown.
+        let last = step_at(producer.t + AHEAD_S);
+        if last > producer.fed {
+            for message in poses(producer.fed + 1, last) {
                 inputs.write(SceneInput::Message(message));
             }
-            producer.fed_to = ahead;
+            producer.fed = last;
         }
         if producer.blue_in && producer.t >= BLUE_LEAVES_S {
             producer.blue_in = false;
