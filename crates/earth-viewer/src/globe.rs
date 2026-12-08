@@ -905,13 +905,15 @@ fn track_status(
         return;
     };
     let next = match *status {
+        EarthStatus::Started | EarthStatus::Opening if sets.has_failed(tileset) => {
+            EarthStatus::Failed
+        }
         EarthStatus::Started if sets.has_anchor(tileset) => EarthStatus::Opening,
         EarthStatus::Opening | EarthStatus::Started
             if sets.set_id_for_anchor(tileset).is_some() =>
         {
             EarthStatus::Streaming
         }
-        EarthStatus::Opening if !sets.has_anchor(tileset) => EarthStatus::Failed,
         EarthStatus::Streaming if tiles.iter().any(|visible| visible.get()) => EarthStatus::Ready,
         state => state,
     };

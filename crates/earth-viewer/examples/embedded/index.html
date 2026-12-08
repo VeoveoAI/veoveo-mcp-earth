@@ -21,14 +21,14 @@
   </style>
   <!-- The tiles' decoders come from Earth's page beside this one, on the same origin. -->
   <script>window.__tt_draco_base = "/draco/";</script>
-  <script src="/shims.js"></script>
+  <script src="/shims.js?v=__BUILD__"></script>
 </head>
 <body>
 <main>
   <canvas id="host-globe" tabindex="0" oncontextmenu="return false"></canvas>
   <aside id="panel">
     <h1>Host app</h1>
-    <p>A marker on an anchor at Stockholm City Hall, and two entities fed in memory: blue leaves at 60 s.</p>
+    <p>A marker on an anchor at Stockholm City Hall, and two aircraft fed in memory: blue leaves at 60 s.</p>
     <div class="row">
       <button id="play" data-command="play">Play</button>
       <button id="pause" data-command="pause">Pause</button>
@@ -73,9 +73,9 @@
   if (!adapter) {
     document.getElementById("status").textContent = "This browser has no WebGPU adapter.";
   } else {
-    const { default: init } = await import("./embedded.js");
+    const { default: init } = await import("./embedded.js?v=__BUILD__");
     // Bevy ends its start function with an exception so that the browser keeps the event loop.
-    init({ module_or_path: "./embedded_bg.wasm" }).catch((error) => {
+    init({ module_or_path: "./embedded_bg.wasm?v=__BUILD__" }).catch((error) => {
       if (!String(error).includes("Using exceptions for control flow")) {
         document.getElementById("status").textContent = String(error);
       }

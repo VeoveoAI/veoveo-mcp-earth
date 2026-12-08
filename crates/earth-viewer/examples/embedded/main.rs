@@ -1,25 +1,15 @@
 //! A host app that embeds the globe, as the design's "Embedding" describes: its own Bevy app
-//! and canvas, a marker it draws on a geographic anchor, and two entities it feeds in memory
-//! on its own clock, with play, pause, seek and a follow camera. Red circles Stockholm City
-//! Hall for the whole two minutes; blue circles the other way and leaves at 60 s. The host
-//! draws a sphere where Earth resolves each entity, and its panel turns the globe's input
-//! off while the pointer is over it or one of its fields has focus.
+//! and canvas, a marker it draws on a geographic anchor, and two RQ-180 aircraft it feeds in
+//! memory on its own clock, with play, pause, seek and a follow camera. Red circles Stockholm
+//! City Hall for the whole two minutes; blue circles the other way and leaves at 60 s. Its
+//! panel turns the globe's input off while the pointer is over it or one of its fields has
+//! focus.
 //!
-//! It runs in a browser. The local example server serves it beside Earth's page, so the
-//! tiles' forwarder and the models' route are its own origin:
-//!
-//! ```sh
-//! openshell/run's globe steps, or any build of target/globe, then:
-//! cargo build --profile wasm-release --target wasm32-unknown-unknown -p earth-viewer --example embedded
-//! wasm-bindgen --target web --no-typescript --out-dir target/globe/embedded --out-name embedded \
-//!     target/wasm32-unknown-unknown/wasm-release/examples/embedded.wasm
-//! cp crates/earth-viewer/examples/embedded/index.html target/globe/embedded/
-//! GOOGLE_MAPS_API_KEY=… cargo run -p veoveo-mcp-earth --example local_globe
-//! ```
-//!
-//! and open `http://localhost:8809/embedded/`. Each half second the console has
-//! `{"embedded":{…}}`: the time shown, each entity's place, the camera, the camera's own
-//! place, the floating origin's moves and how far the marker strayed from its anchor.
+//! It runs in a browser. `openshell/run` builds it with Earth's page and the app origin serves
+//! it at `/embedded/`, beside the tiles' forwarder and the models' route. Each half second the
+//! console has `{"embedded":{…}}`: the globe's status, the time shown, each entity's place,
+//! the camera, the camera's own place, the floating origin's moves and how far the marker
+//! strayed from its anchor.
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
@@ -34,16 +24,17 @@ fn main() {
 
 #[cfg(target_arch = "wasm32")]
 mod host {
-    use std::collections::BTreeMap;
-
     use bevy::{asset::AssetMetaCheck, math::DVec3, prelude::*};
-    use earth_scene::{Entity as Described, EntityId, Message, Pose, Remove, Tint};
+    use earth_scene::{Entity as Described, EntityId, Message, Model, Pose, Remove, Tint};
     use earth_viewer::{
         ActiveCamera, CameraRequest, Choice, EarthCamera, EarthInput, EarthPlugin, EarthSet,
-        EarthSources, GeoAnchor, Scene, SceneClock, SceneInput, View, WorldFrame, geo,
+        EarthSources, EarthStatus, GeoAnchor, Scene, SceneClock, SceneInput, View, WorldFrame, geo,
     };
     use wasm_bindgen::{JsCast as _, JsValue};
 
+    /// The aircraft both teams fly in the demos, in Lore, which the models' route reads as the
+    /// signed-in person.
+    const RQ_180: &str = "https://veoveo.bioma.ai/lore/repositories/4006d4132238ad92e9ed67da432937fc/files/main/models/rq-180.glb";
     /// The marker's anchor: Stockholm City Hall, metres above the ellipsoid.
     const CITY_HALL: (f64, f64, f64) = (59.3275, 18.0543, 30.0);
     /// The producer's timeline, and when blue leaves it, seconds.
@@ -97,7 +88,6 @@ mod host {
                     .chain()
                     .before(EarthSet::Scene),
             )
-            .add_systems(Update, place_dots.after(EarthSet::Anchors))
             .add_systems(Last, (watch, report).chain())
             .run();
     }
@@ -160,6 +150,7 @@ mod host {
         let mut entity = Described::new(id(name));
         entity.label = Some(name.to_owned());
         entity.tint = Tint::parse(tint).ok();
+        entity.model = Some(Model::new(RQ_180).expect("the RQ-180's URL is a valid model"));
         Message::Entity(entity)
     }
 
@@ -351,62 +342,18 @@ mod host {
             })));
         }
         clock.set_if_neq(SceneClock::At(producer.t));
-        if let Some(text) = web_sys::window()
-            .and_then(|window| window.document())
-            .and_then(|document| document.get_element_by_id("time"))
-        {
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            return;
+        };
+        if let Some(text) = document.get_element_by_id("time") {
             text.set_text_content(Some(&format!("{:.1} s", producer.t)));
         }
-    }
-
-    /// A sphere the host draws for each entity, where Earth resolves it this frame.
-    #[derive(Component)]
-    struct Dot(EntityId);
-
-    fn place_dots(
-        mut commands: Commands,
-        scene: Res<Scene>,
-        frame: Res<WorldFrame>,
-        mut dots: Query<(Entity, &Dot, &mut Transform)>,
-        mut meshes: ResMut<Assets<Mesh>>,
-        mut materials: ResMut<Assets<StandardMaterial>>,
-        mut sphere: Local<Option<Handle<Mesh>>>,
-    ) {
-        let mut drawn = BTreeMap::new();
-        for (entity, dot, mut transform) in &mut dots {
-            match scene
-                .entities()
-                .get(&dot.0)
-                .and_then(|tracked| tracked.world())
-            {
-                Some((pos, _)) => {
-                    transform.translation = frame.world(pos).as_vec3();
-                    drawn.insert(dot.0.clone(), entity);
-                }
-                None => commands.entity(entity).despawn(),
-            }
-        }
-        let sphere = sphere
-            .get_or_insert_with(|| meshes.add(Sphere::new(25.0)))
-            .clone();
-        for (id, tracked) in scene.entities() {
-            let Some((pos, _)) = tracked.world() else {
-                continue;
-            };
-            if drawn.contains_key(id) {
-                continue;
-            }
-            let [r, g, b] = tracked.described().tint.map_or([255, 255, 255], Tint::rgb);
-            commands.spawn((
-                Mesh3d(sphere.clone()),
-                MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: Color::srgb_u8(r, g, b),
-                    emissive: Color::srgb_u8(r, g, b).to_linear() * 0.5,
-                    ..default()
-                })),
-                Transform::from_translation(frame.world(pos).as_vec3()),
-                Dot(id.clone()),
-            ));
+        // The seek bar shows the time, but not while the person drags it.
+        if let Some(bar) = document.get_element_by_id("seek")
+            && document.active_element().as_ref() != Some(&bar)
+        {
+            let _ =
+                js_sys::Reflect::set(&bar, &"value".into(), &format!("{:.1}", producer.t).into());
         }
     }
 
@@ -451,6 +398,7 @@ mod host {
         input: Res<EarthInput>,
         frame: Res<WorldFrame>,
         camera: Single<&GlobalTransform, With<EarthCamera>>,
+        status: Res<EarthStatus>,
         time: Res<Time>,
     ) {
         watched.since += time.delta_secs();
@@ -477,6 +425,7 @@ mod host {
             SceneClock::Arrival => serde_json::Value::Null,
         };
         let line = serde_json::json!({ "embedded": {
+            "status": format!("{:?}", *status).to_lowercase(),
             "t": rounded(producer.t, 3),
             "playing": producer.playing,
             "shown": shown,

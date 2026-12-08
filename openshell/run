@@ -3,7 +3,8 @@
 set -e
 # The template's CPU limit, which cargo cannot read from inside the sandbox.
 export CARGO_BUILD_JOBS=4
-cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p earth-viewer
+cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p earth-viewer \
+    --bin earth-viewer --example embedded
 rm -rf target/globe
 mkdir -p target/globe
 wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section \
@@ -17,8 +18,18 @@ rm -f target/globe/README.md
 build=$(cat target/globe/earth_viewer.js target/globe/earth_viewer_bg.wasm target/globe/shims.js \
     | sha256sum | cut -c1-16)
 sed -i "s/__BUILD__/$build/g" target/globe/index.html
+# The first host, served at /embedded/ beside the page and named with its own build's digest.
+mkdir -p target/globe/embedded
+wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section \
+    --out-dir target/globe/embedded --out-name embedded \
+    target/wasm32-unknown-unknown/wasm-release/examples/embedded.wasm
+cp crates/earth-viewer/examples/embedded/index.html target/globe/embedded/
+build=$(cat target/globe/embedded/embedded.js target/globe/embedded/embedded_bg.wasm target/globe/shims.js \
+    | sha256sum | cut -c1-16)
+sed -i "s/__BUILD__/$build/g" target/globe/embedded/index.html
 gzip --best --keep --force target/globe/earth_viewer_bg.wasm target/globe/earth_viewer.js \
-    target/globe/libktx_read.wasm target/globe/libktx_read.js target/globe/draco/draco_decoder_gltf.wasm
+    target/globe/libktx_read.wasm target/globe/libktx_read.js target/globe/draco/draco_decoder_gltf.wasm \
+    target/globe/embedded/embedded_bg.wasm target/globe/embedded/embedded.js
 cargo build --locked --release --bin veoveo-mcp-earth
 export VEOVEO_KEY_DIRECTORY=/sandbox/state/keys
 export VEOVEO_GLOBE_DIRECTORY="$PWD/target/globe"

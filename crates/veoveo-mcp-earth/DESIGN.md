@@ -115,11 +115,12 @@ makes under `target/globe/`, at the root of its app origin, so the page and ever
 | `/places?q=…` | The [place search](#place-search), for the page's search box when its address has `search=1` |
 | `/scenes/{name}` | A [scene](#scenes)'s channel, a WebSocket |
 | `/models/{url}/model.glb` | A [model](#entities-on-the-globe) read from its URL as the person |
+| `/embedded/` | The [first host](#embedding): a Bevy app of its own with the globe in it |
 
 The files say `Cache-Control: no-cache`, so the browser revalidates them. A CDN in front of the origin may still keep
 scripts for hours (Cloudflare turns a `.js` file's `no-cache` into `max-age=14400`, and leaves the page and the WASM
-alone), so the page names `shims.js`, the glue and the WASM with the build's digest in a `v` query parameter, which
-`openshell/run` writes into it: a page always loads the glue and the WASM of one build. The page sets `window.__tt_draco_base` to
+alone), so the page and the first host name `shims.js`, the glue and the WASM with their build's digest in a `v` query
+parameter, which `openshell/run` writes into them: a page always loads the glue and the WASM of one build. The page sets `window.__tt_draco_base` to
 `/draco/` before the shims load. The globe attaches Google's root tileset at `/tiles/v1/3dtiles/root.json` on its own
 origin, with no key, and resolves the tileset's absolute paths under `/tiles`, so every request it makes reaches the
 forwarder.
@@ -181,7 +182,8 @@ on screen. The crate measures the error in physical pixels, so the globe passes 
 on a high-density screen the crate's own 10 physical pixels would ask for about ten times the tiles for the same view.
 
 The globe reports to the console as `{"earthViewer":{"state":...}}` messages: `started`, `streaming` (the root tileset's
-session opened), `ready` (the first tiles are on screen) and `failed`, with the cause. While tiles stream it also reports
+session opened), `ready` (the first tiles are on screen) and `failed` (the root tileset could not be opened: its
+request failed or it was not a tileset), with the cause. While tiles stream it also reports
 its progress once a second, and once when streaming settles, as
 `{"earthViewerProgress":{"t":...,"rendered":[...],"inFlight":...,"waiting":[...],"covered":...,"gaps":...}}`: seconds
 since it started, the tiles on screen by tree depth, the requests in flight, the wanted requests not yet started (urgent,
@@ -614,9 +616,9 @@ A host gets none of these, and Earth opens no connection for it.
 
 The browser never holds a key. `EarthSources` registers the models' asset source, so it comes before `DefaultPlugins`.
 
-- **The first host,** `crates/earth-viewer/examples/embedded`, is served by the local example server beside Earth's page,
-  so both URLs are its own origin.
-- **Earth's deployed server** serves only Earth's page.
+- **The first host,** `crates/earth-viewer/examples/embedded`, is served at `/embedded/` on the app origin, beside Earth's
+  page, so both URLs are its own origin: the forwarder that holds the key, and the model route that reads a model as the
+  signed-in person. `openshell/run` builds it with the page, and `local_globe` serves the same files.
 - **A host on another origin** serves its own forwarder and model route with the same paths and answers them with CORS.
 
 **Geographic anchors.** An entity with `GeoAnchor { lat, lon, height }` is the east-north-up frame at that point:
@@ -672,7 +674,8 @@ time shown:
   free camera.
 - `ActiveCamera` says which camera runs.
 - `Scene` gives each entity's `id` and its pose this frame, in ECEF.
-- `EarthStatus` gives the globe's state: started, streaming, ready or failed.
+- `EarthStatus` gives the globe's state: started, opening, streaming, ready or failed. It is failed when the root tileset
+  cannot be opened: its request failed or it was not a tileset.
 - `WorldFrame` gives the floating origin, to read a world position as a place on the Earth.
 
 The scene's state is the library's `entities` module: descriptions, poses, the display clock, retention, replacement
@@ -791,5 +794,5 @@ ones; halving keeps every edge within its length and the area whole; Stockholm C
 and not Gothenburg's; a line's box holds the points within its width and between its ends; an absolute area, line and volume put their vertices at their altitudes, and a circle's ring at its radius |
 | `crates/earth-viewer` entities tests | A host's own feed under `SceneClock::At`: two entities with models fed 20 seconds of poses, one shown within 1 cm of where its producer put it between two poses, a follow camera on it 120 m behind, a held time that holds both while the wheel still zooms, a seek forward without the other that keeps the first's model, despawns the other's and starts the follow camera again behind its entity, a seek back that brings the other with a new model, and a seek without the followed entity that hands the camera back; 1,024 poses held and each one past them dropped with a warning, a pose out of order placed in order and one at a held `t` replacing it; a held time holding every entity and a moved time moving each by the distance its producer flew; a pose out of bounds and an entity that is its own parent refused with warnings when built in memory, and a replacement holding such a description keeping nothing of it; a replacement keeping a model only where the model and tint stay; under `Arrival`, 5 seconds kept and a pose back in time starting the entity over |
 | `crates/earth-viewer` unit tests | Geodetic and ECEF round trips from the ground to orbit, an anchor's axes east, up and south and its plane `d²/2R` off the ground at 1 and 10 km, the ellipsoid and sphere intersections, a view through the pose and back, and each control's invariant: a spin keeps the grabbed point under the pointer, a zoom stops short of its target and below the ceiling, a zoom toward a point off centre keeps north, the pitch, the level horizon and the point under the pointer from 8,000 km, 100 km and 1 km, a tilt keeps its distance and stays above the horizon, a look turns in place with the horizon level |
-| `crates/earth-viewer/examples/embedded` | Not a test: the first host, a Bevy app of its own with a marker on a `GeoAnchor`, two entities it feeds in memory on its own clock, play, pause, seek and follow, and a panel that clears `EarthInput`; built for the browser and served by `local_globe` beside Earth's page, it reports to the console what it shows twice a second |
+| `crates/earth-viewer/examples/embedded` | Not a test: the first host, a Bevy app of its own with a marker on a `GeoAnchor`, two RQ-180 aircraft from Lore, red and blue, that it feeds in memory on its own clock, play, pause, seek and follow, and a panel that clears `EarthInput`; built for the browser with the page and served at `/embedded/` beside it, it reports to the console twice a second what it shows and `EarthStatus` |
 | `examples/local_globe.rs` | Not a test: the app origin on `http://localhost:8809` behind the SDK's authentication with the test Hub's tokens, for a developer's own key on their own machine; it exchanges no tokens, so a model or a fetch reads any URL but the Hub's |

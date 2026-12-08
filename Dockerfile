@@ -38,7 +38,7 @@ RUN --mount=type=cache,id=veoveo-mcp-earth-cargo-registry,target=/usr/local/carg
     --mount=type=cache,id=veoveo-mcp-earth-target,target=/home/sandbox/src/target,uid=1000,sharing=locked \
     cargo fmt --check \
     && cargo clippy --locked --all-targets --all-features -- -D warnings \
-    && cargo clippy --locked --target wasm32-unknown-unknown -p earth-viewer -- -D warnings \
+    && cargo clippy --locked --target wasm32-unknown-unknown -p earth-viewer --lib --bins --examples -- -D warnings \
     && cargo deny --locked check \
     && cargo hack check --each-feature --no-dev-deps \
     && cargo nextest run --locked --profile ci
