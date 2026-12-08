@@ -42,6 +42,9 @@ pub enum SceneInput {
     Message(Message),
     /// The scene replaced by a snapshot at `t`, in the seconds of its poses' `t`.
     Replace { t: f64, messages: Vec<Message> },
+    /// The feed paused, and of its poses meanwhile only each entity's newest follows: under
+    /// `Arrival`, each entity's clock starts over from its next pose.
+    Resume,
 }
 
 /// When the scene's entities are shown.
@@ -208,6 +211,11 @@ impl Scene {
             SceneInput::Message(message) => self.apply(message, now, *clock, applied),
             SceneInput::Replace { t, messages } => {
                 self.replace(t, messages, now, clock, applied);
+            }
+            SceneInput::Resume => {
+                for tracked in self.entities.values_mut() {
+                    tracked.timing.resume();
+                }
             }
         }
     }
@@ -556,8 +564,13 @@ mod tests {
         }
 
         fn take(&mut self, input: SceneInput) {
+            self.take_at(input, 0.0);
+        }
+
+        /// The input taken at page time `now`.
+        fn take_at(&mut self, input: SceneInput, now: f64) {
             let mut applied = Applied::default();
-            self.scene.take(input, 0.0, &mut self.clock, &mut applied);
+            self.scene.take(input, now, &mut self.clock, &mut applied);
             for id in applied.describe {
                 if let Some(tracked) = self.scene.entities.get_mut(&id)
                     && tracked.model.is_none()
@@ -851,5 +864,42 @@ mod tests {
         );
         fed.message(Message::Remove(Remove { id: id("a") }));
         assert!(fed.ids().is_empty());
+    }
+
+    /// A page hidden for 60 seconds keeps only the newest pose of each entity and, shown
+    /// again, resumes: the moving entity is shown at that pose at once and then at its live
+    /// poses, its model kept, and the still entity stays where it was put.
+    #[test]
+    fn under_arrival_a_resume_shows_the_newest_pose_at_once_and_keeps_models() {
+        let mut fed = Fed::new();
+        fed.message(entity("a", Some(MODEL)));
+        fed.message(entity("s", None));
+        fed.take_at(SceneInput::Message(pose("s", 0.0)), 0.05);
+        for message in poses("a", 0.0, 10.0) {
+            let Message::Pose(sample) = &message else {
+                unreachable!()
+            };
+            let at = sample.t + 0.05;
+            fed.take_at(SceneInput::Message(message), at);
+            fed.scene.resolve(at, SceneClock::Arrival);
+        }
+        let model = fed.model("a");
+        assert!(model.is_some());
+        fed.take_at(SceneInput::Resume, 70.0);
+        fed.take_at(SceneInput::Message(pose("a", 69.9)), 70.0);
+        fed.scene.resolve(70.0, SceneClock::Arrival);
+        assert!(fed.off("a", 69.9) < 0.01, "{}", fed.off("a", 69.9));
+        for message in poses("a", 70.0, 71.0) {
+            let Message::Pose(sample) = &message else {
+                unreachable!()
+            };
+            fed.take_at(SceneInput::Message(message.clone()), sample.t + 0.05);
+        }
+        // Shown the least delay behind the fastest arrival: 70.85 at page time 71.0.
+        fed.scene.resolve(71.0, SceneClock::Arrival);
+        assert!(fed.off("a", 70.85) < 0.01, "{}", fed.off("a", 70.85));
+        assert_eq!(fed.model("a"), model);
+        assert!(fed.despawned.is_empty());
+        assert!(fed.off("s", 0.0) < 1e-6);
     }
 }

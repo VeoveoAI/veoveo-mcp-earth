@@ -146,18 +146,36 @@
   });
 
   // The scene the address names: its entities arrive over the app origin's WebSocket,
-  // queued for the globe, which starts the scene over at each `reset`.
+  // queued for the globe, which starts the scene over at each `reset`. While the page is
+  // hidden the globe draws nothing: of the poses that arrive, only each entity's newest is
+  // kept, and when the page is shown again `resume` comes before them.
   window.earthScene = [];
+  const newest = new Map();
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    window.earthScene.push("resume", ...newest.values());
+    newest.clear();
+  });
   const sceneName = new URLSearchParams(location.search).get("scene");
   if (sceneName && /^[a-z0-9-]{1,64}$/.test(sceneName)) {
     const join = () => {
       const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/scenes/${sceneName}`);
       socket.addEventListener("open", () => {
+        newest.clear();
         window.earthScene.push("reset");
         console.log(JSON.stringify({ earthScene: { state: "joined", scene: sceneName } }));
       });
       socket.addEventListener("message", (event) => {
-        if (typeof event.data === "string") window.earthScene.push(event.data);
+        if (typeof event.data !== "string") return;
+        if (document.visibilityState !== "visible") {
+          let message = null;
+          try { message = JSON.parse(event.data); } catch {}
+          if (message && message.type === "pose") {
+            newest.set(message.id, event.data);
+            return;
+          }
+        }
+        window.earthScene.push(event.data);
       });
       socket.addEventListener("close", (event) => {
         console.log(JSON.stringify({ earthScene: { state: "closed", code: event.code } }));

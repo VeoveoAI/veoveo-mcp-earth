@@ -173,7 +173,7 @@ fn read_page(mut commands: ResMut<PageCommands>) {
 
 /// The messages the page's WebSocket queued since the last frame, oldest first, for the
 /// scene. `reset` says the page joined again, and the scene starts over from what it hears
-/// next.
+/// next. `resume` says the page was hidden and kept only each entity's newest pose.
 fn read_scene(mut inputs: MessageWriter<SceneInput>) {
     let Some(window) = web_sys::window() else {
         return;
@@ -189,6 +189,10 @@ fn read_scene(mut inputs: MessageWriter<SceneInput>) {
     for text in texts {
         if text == "reset" {
             inputs.write(SceneInput::Reset);
+            continue;
+        }
+        if text == "resume" {
+            inputs.write(SceneInput::Resume);
             continue;
         }
         match Message::parse(&text) {

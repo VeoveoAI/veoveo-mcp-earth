@@ -4,7 +4,9 @@
 //! smallest one, and the delay must cover that plus the time since the pose before it, or
 //! the entity would reach its newest pose and wait. The need holds for 10 seconds after a
 //! pose raised it and then halves every 10 seconds, and the shown delay follows it at a
-//! tenth of real time, so the shown time never steps back.
+//! tenth of real time, so the shown time never steps back. A feed that paused, as a hidden
+//! page's does, resumes: the clock starts over from its next pose, keeping the offset, so
+//! the pause is taken neither for lateness nor for the time between poses.
 
 /// The least an entity is shown behind its newest pose, seconds.
 pub const MIN_DELAY_S: f64 = 0.1;
@@ -48,6 +50,15 @@ impl Timing {
     fn need_at(&self, now: f64) -> f64 {
         let released = (now - self.need_at - HOLDS_S).max(0.0);
         self.need * 0.5f64.powf(released / HALVES_S)
+    }
+
+    /// The feed paused, and of its poses meanwhile only the newest follows: the clock starts
+    /// over from the next pose, keeping how the driver's times map onto the page's.
+    pub fn resume(&mut self) {
+        *self = Self {
+            offset: self.offset,
+            ..Self::default()
+        };
     }
 
     /// The driver time to show at page time `now`; none before the first pose. Called once
@@ -160,5 +171,47 @@ mod tests {
         let late = now - timing.shown(now).unwrap() - 0.05;
         assert!(first.unwrap() > 0.3, "{first:?}");
         assert!((late - MIN_DELAY_S).abs() < 1e-3, "{late}");
+    }
+
+    #[test]
+    fn a_resumed_feed_is_shown_the_least_behind_from_its_next_pose() {
+        // 30 poses a second, each 50 ms after its time, for 10 seconds; then 60 seconds in
+        // which the page drew nothing and kept only the newest pose; then the feed again.
+        let every = 1.0 / 30.0;
+        let arrives = |i: usize| i as f64 * every + 0.05;
+        let mut timing = Timing::default();
+        let mut next = 0;
+        for frame in 0..1200 {
+            let now = f64::from(frame) / 120.0;
+            while arrives(next) <= now {
+                timing.arrived(next as f64 * every, now);
+                next += 1;
+            }
+            timing.shown(now);
+        }
+        let back = 70.0;
+        while arrives(next + 1) <= back {
+            next += 1;
+        }
+        timing.resume();
+        timing.arrived(next as f64 * every, back);
+        next += 1;
+        let mut before = f64::MIN;
+        for frame in 0..1200 {
+            let now = back + f64::from(frame) / 120.0;
+            while arrives(next) <= now {
+                timing.arrived(next as f64 * every, now);
+                next += 1;
+            }
+            let at = timing.shown(now).unwrap();
+            let newest = (next - 1) as f64 * every;
+            assert!(at <= newest + 1e-9, "waits at {now}: {at} past {newest}");
+            assert!(
+                newest - at <= MIN_DELAY_S + 1e-9,
+                "behind at {now}: {at} of {newest}"
+            );
+            assert!(at >= before, "steps back at {now}");
+            before = at;
+        }
     }
 }
