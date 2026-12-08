@@ -112,7 +112,7 @@ makes under `target/globe/`, at the root of its app origin, so the page and ever
 | `/earth_viewer.js`, `/earth_viewer_bg.wasm` | The globe, and its gzip copies |
 | `/shims.js`, `/libktx_read.js`, `/libktx_read.wasm`, `/draco/…` | The KTX2 and Draco decoders |
 | `/tiles/v1/3dtiles/…` | The [Map Tiles forwarder](#map-tiles-forwarding) |
-| `/places?q=…` | The [place search](#place-search), for the page's search box |
+| `/places?q=…` | The [place search](#place-search), for the page's search box when its address has `search=1` |
 | `/scenes/{name}` | A [scene](#scenes)'s channel, a WebSocket |
 | `/models/{url}/model.glb` | A [model](#entities-on-the-globe) read from its URL as the person |
 
@@ -156,10 +156,12 @@ globe that a camera whose turn stayed fixed in space would face north several de
 The page draws its controls over the globe: a compass whose needle points north, which turns the view north-up around
 the point at the centre of the screen when clicked; a button that tilts the view to look straight down at that point;
 the camera button and the labels button of a [scene](#entities-on-the-globe); and a button that copies the page's address,
-which holds the current view. A search box at the top left asks the
-[place search](#place-search) for what the person types and lists what it finds; choosing a place flies the camera there
-along a great circle, rising on a long flight, marks it with a dot and what the person typed, and puts its point on the surface
-found beneath it. The mark is the page's own: the page's address does not carry it. Until the first tiles are on screen
+which holds the current view.
+
+The page has a search box only when its address has `search=1`, which the address keeps as the view changes. The box,
+at the top left, asks the [place search](#place-search) for what the person types and lists what it finds. Choosing a
+place flies the camera there along a great circle, rising on a long flight, marks it with a dot and what the person
+typed, and puts its point on the surface found beneath it. The mark is the page's own: the page's address does not carry it. Until the first tiles are on screen
 the page shows the sky's gradient and says the Earth is loading. The mark is drawn where its point falls on the screen,
 and not when the point is behind the camera or beyond the Earth's horizon. Any input stops a turn or tilt the buttons began.
 

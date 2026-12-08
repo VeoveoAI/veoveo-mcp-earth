@@ -621,6 +621,7 @@ fn follow_address(
     host: Res<CameraHost>,
     mut since: Local<f32>,
     mut written: Local<Option<String>>,
+    mut search: Local<Option<bool>>,
 ) {
     *since += time.delta_secs();
     if *since < ADDRESS_EVERY_S {
@@ -655,6 +656,10 @@ fn follow_address(
     }
     if shown.labels {
         query.push_str("&labels=1");
+    }
+    // The search box, shown when the page opened with it.
+    if *search.get_or_insert_with(|| page::query("search").as_deref() == Some("1")) {
+        query.push_str("&search=1");
     }
     if written.as_deref() == Some(query.as_str()) {
         return;

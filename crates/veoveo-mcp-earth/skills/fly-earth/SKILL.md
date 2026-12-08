@@ -47,7 +47,8 @@ The controls are CesiumJS's:
 - Drag with Shift and the left button to look around from where the camera is.
 - Arrow keys or W A S D move over the ground, + and − zoom, Q and E turn.
 - The compass turns the view north up, a button looks straight down, and another copies a link to the view.
-- The search box at the top left finds a place by name or address and flies there.
+- With `search=1` added to the view's address, a search box at the top left finds a place by name or address and
+  flies there. Without it the page has no search box.
 
 The globe needs WebGPU: a current Chrome, Edge, Safari or Firefox.
 
