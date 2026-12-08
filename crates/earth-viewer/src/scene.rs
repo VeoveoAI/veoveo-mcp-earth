@@ -31,6 +31,7 @@ use crate::{
     geo,
     globe::{EarthSet, MODELS},
     shapes::ShapeAssets,
+    timing::page_now,
 };
 
 /// The sun the models see: degrees above the horizon, and from where, clockwise from north.
@@ -93,7 +94,7 @@ fn receive(
     mut shapes: ShapeAssets,
     time: Res<Time<Real>>,
 ) {
-    let now = time.elapsed_secs_f64();
+    let now = page_now(&time);
     let mut applied = Applied::default();
     let mut at = *clock;
     for input in inputs.read() {
@@ -144,7 +145,7 @@ fn receive(
 /// Every entity's pose this frame, resolved to ECEF: before the camera's script runs, which
 /// reads it.
 fn resolve_poses(mut scene: ResMut<Scene>, clock: Res<SceneClock>, time: Res<Time<Real>>) {
-    scene.resolve(time.elapsed_secs_f64(), *clock);
+    scene.resolve(page_now(&time), *clock);
 }
 
 /// The entity whose model `node` is part of.

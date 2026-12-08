@@ -8,6 +8,16 @@
 //! page's does, resumes: the clock starts over from its next pose, keeping the offset, so
 //! the pause is taken neither for lateness nor for the time between poses.
 
+use bevy::time::{Real, Time};
+
+/// The page's real time as this frame runs, seconds since the app started. Not `Time<Real>`'s
+/// elapsed time, which is when the previous frame finished drawing: after the page was
+/// hidden, that is from before it was hidden, and a pose taken in the first frame back
+/// would seem to arrive before it was sent.
+pub fn page_now(time: &Time<Real>) -> f64 {
+    time.startup().elapsed().as_secs_f64()
+}
+
 /// The least an entity is shown behind its newest pose, seconds.
 pub const MIN_DELAY_S: f64 = 0.1;
 /// How long the delay poses need holds after a pose raised it, and then takes to halve,
@@ -213,5 +223,17 @@ mod tests {
             assert!(at >= before, "steps back at {now}");
             before = at;
         }
+    }
+
+    #[test]
+    fn the_page_s_time_is_now_and_not_when_the_last_frame_finished() {
+        // The last frame finished a second after start, and the page was then hidden for a
+        // minute: Bevy's real time still says one second.
+        let startup = bevy::platform::time::Instant::now() - std::time::Duration::from_secs(61);
+        let mut time = Time::<Real>::new(startup);
+        time.update_with_instant(startup);
+        time.update_with_instant(startup + std::time::Duration::from_secs(1));
+        assert!((time.elapsed_secs_f64() - 1.0).abs() < 1e-9);
+        assert!(page_now(&time) >= 61.0, "{}", page_now(&time));
     }
 }
