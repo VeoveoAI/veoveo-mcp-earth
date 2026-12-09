@@ -15,8 +15,9 @@ fork of [Arvikasoft/bevy_3d_tiles](https://github.com/Arvikasoft/bevy_3d_tiles),
 [VEOVEO_FORK.md](https://github.com/VeoveoAI/bevy_3d_tiles/blob/main/VEOVEO_FORK.md) records the upstream base and the
 changes the globe needs: a live session that holds no key and resolves the tileset's absolute paths under a forwarder's
 mount, a Draco decoder that the page serves itself, a live session renewed when Google ends it, no Google logo drawn
-by the crate, since the host presents attribution, the streaming progress the globe reports, and tiles that fill a gap on
-screen loaded before tiles that only add detail.
+by the crate, since the host presents attribution, the streaming progress the globe reports, tiles that fill a gap on
+screen loaded before tiles that only add detail, and a window for keeping tiles that leave the view measured in time
+rather than frames.
 
 `crates/earth-viewer/web/` holds copies of the fork's browser shims, `shims.js`, `libktx_read.js` and
 `libktx_read.wasm` (KTX-Software, Apache-2.0), and of Google's glTF Draco decoder 1.5.7,
@@ -182,14 +183,22 @@ The globe asks for the detail CesiumJS asks for: a tile refines while its geomet
 on screen. The crate measures the error in physical pixels, so the globe passes 16 times the page's device-pixel ratio;
 on a high-density screen the crate's own 10 physical pixels would ask for about ten times the tiles for the same view.
 
+A tile that leaves the view keeps its decoded meshes and textures for five minutes of the time the page draws, so turning
+back to it costs neither a fetch nor a decode. The five minutes do not run while the page is hidden. The globe keeps at
+most 1,024 tiles; past that, the least recently wanted go first. A tile evicted and wanted again within its session
+comes from the browser's cache: Google answers every tile and tileset with `Cache-Control: private, max-age=14400,
+must-revalidate` and an `ETag`, which the forwarder passes on. It is decoded again. Nothing outlives a session: each
+session names every file anew, and Google's terms forbid storing tiles beyond what their headers allow.
+
 The globe reports to the console as `{"earthViewer":{"state":...}}` messages: `started`, `streaming` (the root tileset's
 session opened), `ready` (the first tiles are on screen) and `failed` (the root tileset could not be opened: its
 request failed or it was not a tileset), with the cause. While tiles stream it also reports
 its progress once a second, and once when streaming settles, as
-`{"earthViewerProgress":{"t":...,"rendered":[...],"inFlight":...,"waiting":[...],"covered":...,"gaps":...}}`: seconds
-since it started, the tiles on screen by tree depth, the requests in flight, the wanted requests not yet started (urgent,
-frontier, in the cut, ancestors), whether the view has no hole, and the requests for tiles that fill a gap beside finer
-tiles on screen. The crate loads those first, before any tile that only adds detail. A browser without WebGPU gets a page
+`{"earthViewerProgress":{"t":...,"rendered":[...],"inFlight":...,"waiting":[...],"covered":...,"gaps":...,"resident":...,"residentMB":...,"cpuMB":...}}`:
+seconds since it started, the tiles on screen by tree depth, the requests in flight, the wanted requests not yet started
+(urgent, frontier, in the cut, ancestors), whether the view has no hole, the requests for tiles that fill a gap beside
+finer tiles on screen, the tiles kept, the megabytes of their decoded geometry, and the megabytes of it held in the page's
+memory rather than the GPU's. The crate loads those first, before any tile that only adds detail. A browser without WebGPU gets a page
 that says so.
 
 ### Map Tiles Forwarding
@@ -197,7 +206,7 @@ that says so.
 `GET /tiles/v1/3dtiles/{path}` on the app origin forwards to `https://tile.googleapis.com/v1/3dtiles/{path}`. The
 forwarder takes nothing else: another path or method answers 404 or 405. It keeps the browser's query except `key`, adds
 `key` with the placeholder in `GOOGLE_MAPS_API_KEY`, and streams Google's answer back with its status, `Content-Type`,
-`Content-Length`, `Content-Encoding` and `Cache-Control`. It stores nothing. Its log names the path of each session's opening request
+`Content-Length`, `Content-Encoding`, `Cache-Control` and `ETag`. It stores nothing. Its log names the path of each session's opening request
 and of each answer Google refuses, with the status, and never a query, which holds the key's placeholder and the session.
 
 The key itself is a credential of the installation's provider profile `vv-factory-map-tiles`, in OpenShell's custody. Its

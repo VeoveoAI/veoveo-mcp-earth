@@ -699,13 +699,16 @@ fn progress(
             .join(",")
     };
     let message = format!(
-        r#"{{"earthViewerProgress":{{"t":{:.2},"rendered":[{}],"inFlight":{},"waiting":[{}],"covered":{},"gaps":{}}}}}"#,
+        r#"{{"earthViewerProgress":{{"t":{:.2},"rendered":[{}],"inFlight":{},"waiting":[{}],"covered":{},"gaps":{},"resident":{},"residentMB":{:.1},"cpuMB":{:.1}}}}}"#,
         time.elapsed_secs(),
         list(&stats.rendered_by_depth),
         stats.in_flight,
         list(&stats.waiting),
         stats.covered,
         stats.gaps,
+        stats.resident,
+        sets.resident_content_bytes() as f64 / 1e6,
+        sets.resident_cpu_bytes() as f64 / 1e6,
     );
     web_sys::console::log_1(&JsValue::from_str(&message));
 }

@@ -3,6 +3,8 @@
 //! the camera scripts. What a host configures and reads is here: [`EarthSources`],
 //! [`EarthPlugin`], [`EarthSet`], [`EarthInput`], [`CameraRequest`], [`ActiveCamera`] and
 //! [`EarthStatus`]. The page around Earth's own canvas is `shell`'s.
+use std::time::Duration;
+
 use bevy::{
     anti_alias::fxaa::Fxaa,
     asset::io::{AssetSourceBuilder, wasm::HttpWasmAssetReader},
@@ -15,8 +17,8 @@ use bevy::{
     window::PrimaryWindow,
 };
 use bevy_3d_tiles::{
-    EcefOrigin, P3dtParams, TilePickMesh, Tiles3dAttach, Tiles3dCamera, Tiles3dPlugin, Tiles3dSet,
-    Tiles3dSets, geodesy,
+    EcefOrigin, P3dtParams, TilePickMesh, Tiles3dAttach, Tiles3dCamera, Tiles3dConfig,
+    Tiles3dPlugin, Tiles3dSet, Tiles3dSets, geodesy,
 };
 
 use crate::{
@@ -178,6 +180,22 @@ pub enum EarthStatus {
     Failed,
 }
 
+/// How long a tile that leaves the view keeps its decoded meshes and textures, in the
+/// time the page draws: turning back within it costs neither a fetch nor a decode.
+const TILE_GRACE: Duration = Duration::from_secs(300);
+
+/// The most tiles the globe keeps; past it the least recently wanted go first.
+const RESIDENT_TILES: usize = 1024;
+
+/// The crate's streaming settings with the globe's tile cache.
+fn tiles_config() -> Tiles3dConfig {
+    Tiles3dConfig {
+        grace: TILE_GRACE,
+        max_resident_tiles: RESIDENT_TILES,
+        ..Tiles3dConfig::default()
+    }
+}
+
 impl Plugin for EarthPlugin {
     fn build(&self, app: &mut App) {
         assert!(
@@ -189,52 +207,53 @@ impl Plugin for EarthPlugin {
             world_from_ecef: globe.world_from_ecef,
             origin: globe.origin,
         };
-        app.add_plugins((
-            Tiles3dPlugin,
-            SkyPlugin,
-            SurfacePlugin,
-            ScenePlugin,
-            ShapesPlugin,
-        ))
-        .insert_resource(globe)
-        .insert_resource(frame)
-        .insert_resource(CameraHost::default())
-        .init_resource::<EarthInput>()
-        .init_resource::<ActiveCamera>()
-        .init_resource::<EarthStatus>()
-        .add_message::<CameraRequest>()
-        // The camera is placed before the crate places and selects tiles in the same
-        // frame: see `place_camera`. The scene's entities are resolved for this frame
-        // before the camera's script reads them, and placed against the same origin.
-        .configure_sets(
-            Update,
-            (
-                EarthSet::Controls,
-                EarthSet::Scene,
-                EarthSet::Camera,
-                EarthSet::Anchors,
+        app.insert_resource(tiles_config())
+            .add_plugins((
+                Tiles3dPlugin,
+                SkyPlugin,
+                SurfacePlugin,
+                ScenePlugin,
+                ShapesPlugin,
+            ))
+            .insert_resource(globe)
+            .insert_resource(frame)
+            .insert_resource(CameraHost::default())
+            .init_resource::<EarthInput>()
+            .init_resource::<ActiveCamera>()
+            .init_resource::<EarthStatus>()
+            .add_message::<CameraRequest>()
+            // The camera is placed before the crate places and selects tiles in the same
+            // frame: see `place_camera`. The scene's entities are resolved for this frame
+            // before the camera's script reads them, and placed against the same origin.
+            .configure_sets(
+                Update,
+                (
+                    EarthSet::Controls,
+                    EarthSet::Scene,
+                    EarthSet::Camera,
+                    EarthSet::Anchors,
+                )
+                    .chain()
+                    .before(Tiles3dSet::Receive),
             )
-                .chain()
-                .before(Tiles3dSet::Receive),
-        )
-        .add_systems(Startup, setup)
-        .add_systems(Update, control.in_set(EarthSet::Controls))
-        .add_systems(
-            Update,
-            (
-                drive_camera,
-                settle_on_surface,
-                place_camera,
-                surface::follow,
+            .add_systems(Startup, setup)
+            .add_systems(Update, control.in_set(EarthSet::Controls))
+            .add_systems(
+                Update,
+                (
+                    drive_camera,
+                    settle_on_surface,
+                    place_camera,
+                    surface::follow,
+                )
+                    .chain()
+                    .in_set(EarthSet::Camera),
             )
-                .chain()
-                .in_set(EarthSet::Camera),
-        )
-        .add_systems(
-            Update,
-            (anchor::place, crate::shapes::place).in_set(EarthSet::Anchors),
-        )
-        .add_systems(Update, track_status.after(Tiles3dSet::Drive));
+            .add_systems(
+                Update,
+                (anchor::place, crate::shapes::place).in_set(EarthSet::Anchors),
+            )
+            .add_systems(Update, track_status.after(Tiles3dSet::Drive));
     }
 }
 
