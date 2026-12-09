@@ -39,8 +39,12 @@ const SELECT_PX: f32 = 24.0;
 
 /// Earth's page: the globe on `#globe`, over this origin's forwarder and models.
 pub fn run() {
-    App::new()
-        .insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
+    let simulation = crate::simulation::SimulationView::from_page();
+    let view = simulation
+        .as_ref()
+        .map_or_else(page_view, crate::simulation::SimulationView::view);
+    let mut app = App::new();
+    app.insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
         .add_plugins(EarthSources::this_origin())
         .add_plugins(
             DefaultPlugins
@@ -60,9 +64,12 @@ pub fn run() {
                     ..default()
                 }),
         )
-        .add_plugins(EarthPlugin { view: page_view() })
-        .add_plugins(PagePlugin)
-        .run();
+        .add_plugins(EarthPlugin { view })
+        .add_plugins(PagePlugin);
+    if let Some(simulation) = simulation {
+        simulation.install(&mut app);
+    }
+    app.run();
 }
 
 /// The page around Earth's canvas, as `web/index.html` lays it out.
@@ -626,7 +633,11 @@ fn follow_address(
     mut since: Local<f32>,
     mut written: Local<Option<String>>,
     mut search: Local<Option<bool>>,
+    simulation: Option<Res<crate::simulation::SimulationView>>,
 ) {
+    if simulation.is_some() {
+        return;
+    }
     *since += time.delta_secs();
     if *since < ADDRESS_EVERY_S {
         return;

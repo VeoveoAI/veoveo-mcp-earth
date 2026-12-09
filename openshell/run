@@ -15,7 +15,7 @@ rm -f target/globe/README.md
 # The page names its scripts and the WASM with the build's digest: a CDN in front of the
 # origin may keep scripts for hours whatever the origin says, and the glue and the WASM
 # must come from the same build.
-build=$(cat target/globe/earth_viewer.js target/globe/earth_viewer_bg.wasm target/globe/shims.js \
+build=$(cat target/globe/earth_viewer.js target/globe/earth_viewer_bg.wasm target/globe/shims.js target/globe/simulation.js \
     | sha256sum | cut -c1-16)
 sed -i "s/__BUILD__/$build/g" target/globe/index.html
 # The first host, served at /embedded/ beside the page and named with its own build's digest.

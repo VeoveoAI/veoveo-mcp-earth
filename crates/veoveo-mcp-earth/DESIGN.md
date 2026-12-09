@@ -687,6 +687,24 @@ time shown:
   and option at `t`, so a follow camera stands behind its entity at once. One whose target left hands the camera back to
   the free camera where it stands.
 
+#### Private simulation views
+
+A geographic Sim run can be followed or replayed on Earth's authenticated
+app origin. Open `/?run={task}` using the run UUID from the Sim live resource
+in `tasks/get`, or `/?recording={artifact}` using the pose recording's Artifact
+UUID. The same-origin
+route exchanges the current caller's credential through the SDK and reads the
+selected Sim resource or recording as that caller. Each source applies its
+own grants. Live updates arrive through a native Sim subscription and each
+observation is read as the caller. The app uses the latest window when it
+joins or reconnects. Signed storage requests stay inside the Earth server.
+
+The host attaches route and rover meshes to the recording's `GeoAnchor`.
+Playback uses Sim's metre-axis poses at one displayed tick. It uses the existing
+`SceneClock` and marks a seek with `SceneInput::Replace`. Tile, floating origin
+and camera behavior come from the existing Earth plugin. The private poses
+remain in the request and the viewer without entering a shared named scene.
+
 **Cameras and reading.**
 
 - `CameraRequest::Start(Choice { name, target, option })` starts a camera, and `CameraRequest::Free` hands back to the

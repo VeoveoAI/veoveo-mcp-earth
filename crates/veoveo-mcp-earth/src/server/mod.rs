@@ -150,19 +150,17 @@ async fn serve(
             )?,
         );
     let ready_instance = instance.clone();
+    let simulation = crate::simulation::Simulation::new(calls.clone(), http.clone());
     let hosted = HostedServer::for_domain::<EarthMcp>()
         .deployment(deployment, args.allow_loopback_hosts)?
         .allowed_hosts(args.allowed_hosts.iter().cloned())
         .internal_trust(registration.access_tokens(), http)?
         .handler(move || Hosted::new(domain.clone()))
         .calls(calls)
-        .authenticated_routes(globe::router(
-            &args.globe_directory,
-            forwarder,
-            geocoder,
-            scenes,
-            models,
-        ))
+        .authenticated_routes(
+            globe::router(&args.globe_directory, forwarder, geocoder, scenes, models)
+                .merge(simulation.router()),
+        )
         .app_origin(origin)
         // The SDK's anonymous /readyz is installed only after native registration,
         // the database connection and the usage declaration succeeded.

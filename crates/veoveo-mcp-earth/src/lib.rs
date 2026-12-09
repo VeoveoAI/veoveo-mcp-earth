@@ -26,6 +26,8 @@ pub mod scenes;
 #[cfg(feature = "server")]
 pub mod server;
 #[cfg(feature = "server")]
+mod simulation;
+#[cfg(feature = "server")]
 pub mod tiles;
 #[cfg(feature = "server")]
 pub mod usage;

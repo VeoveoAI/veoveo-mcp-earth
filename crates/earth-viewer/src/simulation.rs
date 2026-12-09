@@ -1,0 +1,362 @@
+//! Earth's host projection of one caller-authorized Sim view.
+use bevy::prelude::*;
+use veoveo_mcp_sim::api::{
+    live::{GeographicAnchor, ObservationFrame, ObservationState, RunObservations},
+    replay::Replay,
+};
+use wasm_bindgen::JsValue;
+
+use crate::{EarthInput, EarthSet, GeoAnchor, SceneClock, SceneInput, View};
+
+const TINTS: [Color; 4] = [
+    Color::srgb(0.16, 0.80, 0.71),
+    Color::srgb(0.98, 0.58, 0.22),
+    Color::srgb(0.55, 0.71, 1.0),
+    Color::srgb(0.94, 0.53, 0.73),
+];
+
+#[derive(Resource)]
+pub(crate) struct SimulationView {
+    source: Source,
+    sample: f64,
+    playing: bool,
+}
+
+enum Source {
+    Recording(Replay),
+    Live(RunObservations),
+}
+
+#[derive(Component)]
+enum Part {
+    Rover(usize),
+    Route(usize),
+    Destination(usize),
+}
+
+impl SimulationView {
+    pub(crate) fn from_page() -> Option<Self> {
+        let data = take_text("earthSimulationData")?;
+        let source = match read_text("earthSimulationMode")?.as_str() {
+            "replay" => Source::Recording(Replay::read(data.as_bytes()).ok()?),
+            "live" => Source::Live(serde_json::from_str(&data).ok()?),
+            _ => return None,
+        };
+        let simulation = Self {
+            source,
+            sample: 0.0,
+            playing: false,
+        };
+        simulation.anchor()?;
+        simulation.frame()?;
+        let vehicles = simulation.half_extents().len();
+        if !(1..=TINTS.len()).contains(&vehicles) {
+            return None;
+        }
+        Some(simulation)
+    }
+
+    pub(crate) fn view(&self) -> View {
+        let anchor = self.anchor().expect("initialized geographic simulation");
+        View {
+            lat: anchor.latitude,
+            lon: anchor.longitude,
+            alt: Some(anchor.ellipsoid_height_m),
+            range: 54.0,
+            heading: 0.0,
+            pitch: -52.0,
+        }
+    }
+
+    pub(crate) fn install(self, app: &mut App) {
+        app.insert_resource(self)
+            .add_systems(Startup, spawn)
+            .add_systems(
+                Update,
+                update.before(EarthSet::Controls).before(EarthSet::Scene),
+            );
+    }
+
+    fn anchor(&self) -> Option<&GeographicAnchor> {
+        match &self.source {
+            Source::Recording(replay) => replay.geographic_anchor.as_ref(),
+            Source::Live(observations) => observations.geographic_anchor.as_ref(),
+        }
+    }
+
+    fn frame(&self) -> Option<&ObservationFrame> {
+        match &self.source {
+            Source::Recording(replay) => Some(replay.frame(self.sample.floor() as u32)),
+            Source::Live(observations) => observations.frames.last(),
+        }
+    }
+
+    fn half_extents(&self) -> Vec<[f32; 3]> {
+        match &self.source {
+            Source::Recording(replay) => replay
+                .vehicles
+                .iter()
+                .map(|vehicle| vehicle.half_extents_m)
+                .collect(),
+            Source::Live(observations) => observations
+                .vehicles
+                .iter()
+                .map(|vehicle| vehicle.half_extents_m)
+                .collect(),
+        }
+    }
+
+    fn route(&self, index: usize, tick: u32) -> ([f32; 2], [f32; 2]) {
+        match &self.source {
+            Source::Recording(replay) => {
+                let vehicle = &replay.vehicles[index];
+                (vehicle.start_xz_m, replay.destination(vehicle, tick))
+            }
+            Source::Live(observations) => {
+                let vehicle = &observations.vehicles[index];
+                (vehicle.start_xz_m, vehicle.destination_xz_m)
+            }
+        }
+    }
+}
+
+fn spawn(
+    mut commands: Commands,
+    view: Res<SimulationView>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let anchor = view.anchor().expect("initialized geographic simulation");
+    commands
+        .spawn(GeoAnchor {
+            lat: anchor.latitude,
+            lon: anchor.longitude,
+            height: anchor.ellipsoid_height_m,
+        })
+        .with_children(|children| {
+            for (index, half) in view.half_extents().into_iter().enumerate() {
+                let material = materials.add(StandardMaterial {
+                    base_color: TINTS[index],
+                    unlit: true,
+                    ..default()
+                });
+                children.spawn((
+                    Part::Rover(index),
+                    Mesh3d(meshes.add(Cuboid::from_size(Vec3::from_array(half) * 2.0))),
+                    MeshMaterial3d(material.clone()),
+                    Transform::default(),
+                ));
+                children.spawn((
+                    Part::Route(index),
+                    Mesh3d(meshes.add(Cuboid::from_size(Vec3::ONE))),
+                    MeshMaterial3d(material.clone()),
+                    Transform::default(),
+                ));
+                children.spawn((
+                    Part::Destination(index),
+                    Mesh3d(meshes.add(Cuboid::new(0.14, 0.8, 0.14))),
+                    MeshMaterial3d(material),
+                    Transform::default(),
+                ));
+            }
+        });
+}
+
+fn update(
+    mut view: ResMut<SimulationView>,
+    time: Res<Time>,
+    mut input: ResMut<EarthInput>,
+    mut clock: ResMut<SceneClock>,
+    mut cuts: MessageWriter<SceneInput>,
+    mut parts: Query<(&Part, &mut Transform, &mut Visibility)>,
+) {
+    let view = view.as_mut();
+    let unavailable = read_value("earthSimulationUnavailable")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    if unavailable {
+        for (_, _, mut visibility) in &mut parts {
+            visibility.set_if_neq(Visibility::Hidden);
+        }
+        return;
+    }
+
+    input.enabled = !read_value("earthSimulationCapturing")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let command = take_text("earthSimulationCommand");
+    let mut cut = false;
+    let current_tick = view.sample.floor() as u32;
+    match &mut view.source {
+        Source::Recording(replay) => {
+            let last = replay.last_tick();
+            let rate = replay.ticks_per_second;
+            let seek = command.as_deref().and_then(|command| {
+                if command == "delivery" {
+                    replay
+                        .deliveries
+                        .iter()
+                        .find(|delivery| delivery.tick > current_tick)
+                        .or_else(|| replay.deliveries.first())
+                        .map(|delivery| delivery.tick)
+                } else {
+                    command.strip_prefix("seek:")?.parse::<u32>().ok()
+                }
+            });
+            if let Some(tick) = seek {
+                view.sample = f64::from(tick.min(last));
+                view.playing = false;
+                cut = true;
+            } else if command.as_deref() == Some("play") {
+                if current_tick == last {
+                    view.sample = 0.0;
+                    cut = true;
+                }
+                view.playing = !view.playing;
+            }
+            if view.playing {
+                view.sample += time.delta_secs_f64() * f64::from(rate);
+                if view.sample >= f64::from(last) {
+                    view.sample = f64::from(last);
+                    view.playing = false;
+                }
+            }
+        }
+        Source::Live(current) => {
+            if let Some(text) = take_text("earthSimulationData")
+                && let Ok(next) = serde_json::from_str::<RunObservations>(&text)
+                && next.run == current.run
+            {
+                if next.state == ObservationState::Stopped {
+                    current.state = next.state;
+                } else if next.geographic_anchor == current.geographic_anchor
+                    && next
+                        .vehicles
+                        .iter()
+                        .map(|vehicle| &vehicle.entity)
+                        .eq(current.vehicles.iter().map(|vehicle| &vehicle.entity))
+                    && next.last_tick >= current.last_tick
+                {
+                    *current = next;
+                }
+            }
+        }
+    }
+    let Some(frame) = view.frame() else {
+        return;
+    };
+    let tick = frame.tick;
+    let rate = match &view.source {
+        Source::Recording(replay) => replay.ticks_per_second,
+        Source::Live(observation) => observation.ticks_per_second,
+    };
+    let now = f64::from(tick) / f64::from(rate);
+    *clock = SceneClock::At(now);
+    if cut {
+        cuts.write(SceneInput::Replace {
+            t: now,
+            messages: Vec::new(),
+        });
+    }
+    for (part, mut transform, mut visibility) in &mut parts {
+        visibility.set_if_neq(Visibility::Inherited);
+        match *part {
+            Part::Rover(index) => {
+                let Some(pose) = frame.poses.get(index) else {
+                    continue;
+                };
+                transform.translation = Vec3::from_array(pose.translation_m);
+                transform.rotation = Quat::from_array(pose.rotation_xyzw);
+            }
+            Part::Route(index) => {
+                let (start, end) = view.route(index, tick);
+                let ahead = Vec2::from_array(end) - Vec2::from_array(start);
+                transform.translation =
+                    Vec3::new((start[0] + end[0]) * 0.5, 0.10, (start[1] + end[1]) * 0.5);
+                transform.rotation = Quat::from_rotation_y(-ahead.y.atan2(ahead.x));
+                transform.scale = Vec3::new(ahead.length(), 0.045, 0.12);
+            }
+            Part::Destination(index) => {
+                let (_, [x, z]) = view.route(index, tick);
+                transform.translation = Vec3::new(x, 0.4, z);
+            }
+        }
+    }
+    show_status(view, tick);
+}
+
+fn show_status(view: &SimulationView, tick: u32) {
+    match &view.source {
+        Source::Recording(replay) => {
+            text(
+                "simulation-play",
+                if view.playing { "Pause" } else { "Play" },
+            );
+            if let Some(slider) = element("simulation-seek") {
+                let _ = slider.set_attribute("max", &replay.last_tick().to_string());
+                let _ = js_sys::Reflect::set(&slider, &"value".into(), &tick.to_string().into());
+            }
+            let deliveries = replay
+                .deliveries
+                .iter()
+                .filter(|event| event.tick <= tick)
+                .map(|event| format!("{} delivered at {}", event.entity, event.tick))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            text(
+                "simulation-status",
+                &format!("Tick {tick} / {} {deliveries}", replay.last_tick()),
+            );
+        }
+        Source::Live(current) => {
+            let lifecycle = if current.state == ObservationState::Stopped {
+                "Stopped"
+            } else {
+                "Live"
+            };
+            let deliveries = current
+                .vehicles
+                .iter()
+                .filter_map(|vehicle| {
+                    vehicle
+                        .delivered_tick
+                        .map(|tick| format!("{} delivered at {tick}", vehicle.entity))
+                })
+                .collect::<Vec<_>>()
+                .join(" · ");
+            text(
+                "simulation-status",
+                &format!("{lifecycle} · Tick {tick} {deliveries}"),
+            );
+        }
+    }
+}
+
+fn element(id: &str) -> Option<web_sys::Element> {
+    web_sys::window()?.document()?.get_element_by_id(id)
+}
+
+fn text(id: &str, value: &str) {
+    if let Some(element) = element(id)
+        && element.text_content().as_deref() != Some(value)
+    {
+        element.set_text_content(Some(value));
+    }
+}
+
+fn read_value(key: &str) -> Option<JsValue> {
+    let window = web_sys::window()?;
+    js_sys::Reflect::get(&window, &key.into()).ok()
+}
+
+fn read_text(key: &str) -> Option<String> {
+    read_value(key)?.as_string()
+}
+
+fn take_text(key: &str) -> Option<String> {
+    let window = web_sys::window()?;
+    let key = JsValue::from_str(key);
+    let text = js_sys::Reflect::get(&window, &key).ok()?.as_string()?;
+    let _ = js_sys::Reflect::set(&window, &key, &JsValue::NULL);
+    Some(text)
+}

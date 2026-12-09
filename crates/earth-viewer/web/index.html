@@ -78,6 +78,11 @@
       color: #e8ecf2; font: inherit; text-align: left; cursor: pointer; }
     #camera-list button:hover, #camera-list button:focus-visible { background: rgba(127, 178, 255, 0.16); outline: none; }
     #camera-list button[aria-current="true"] { background: rgba(127, 178, 255, 0.28); }
+    #simulation { position: fixed; bottom: 16px; left: 16px; z-index: 3; padding: 12px;
+      border-radius: 10px; max-width: calc(100vw - 56px); background: rgba(12, 16, 24, 0.92); }
+    #simulation-controls:not([hidden]) { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+    #simulation button { border-radius: 6px; padding: 6px 9px; background: #243145; color: #f0f5fc; border: 1px solid #48586f; }
+    #simulation-seek { min-width: 72px; width: min(34vw, 240px); }
   </style>
   <!-- The Draco decoder comes from this origin; the shims must know before they load. -->
   <script>window.__tt_draco_base = "/draco/";</script>
@@ -113,6 +118,14 @@
 <div id="toast" role="status"></div>
 <div id="loading"><p><span class="loading">Loading the Earth…</span><span class="failed">The Earth could not be loaded.</span></p></div>
 <div id="no-webgpu" hidden><p><strong>The globe needs WebGPU.</strong><br>Use a current Chrome, Edge, Safari or Firefox.</p></div>
+<section id="simulation" aria-label="Simulation view" hidden>
+  <div id="simulation-status"></div>
+  <div id="simulation-controls" hidden>
+    <button id="simulation-play" type="button">Play</button>
+    <input id="simulation-seek" type="range" min="0" max="0" value="0" aria-label="Simulation tick">
+    <button id="simulation-delivery" type="button">Next delivery</button>
+  </div>
+</section>
 <script type="module">
   const report = (state, error) => {
     if (state === "failed") document.body.dataset.state = "failed";
@@ -157,7 +170,8 @@
     newest.clear();
   });
   const sceneName = new URLSearchParams(location.search).get("scene");
-  if (sceneName && /^[a-z0-9-]{1,64}$/.test(sceneName)) {
+  const simulation = new URLSearchParams(location.search);
+  if (!simulation.has("recording") && !simulation.has("run") && sceneName && /^[a-z0-9-]{1,64}$/.test(sceneName)) {
     const join = () => {
       const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/scenes/${sceneName}`);
       socket.addEventListener("open", () => {
@@ -253,6 +267,12 @@
     document.getElementById("no-webgpu").hidden = false;
     report("failed", "this browser has no WebGPU adapter");
   } else {
+    const { prepareSimulation } = await import("/simulation.js?v=__BUILD__");
+    try {
+      await prepareSimulation();
+    } catch (error) {
+      document.getElementById("simulation-status").textContent = error.message;
+    }
     const { default: init } = await import("/earth_viewer.js?v=__BUILD__");
     // Bevy ends its start function with an exception so that the browser keeps the event loop.
     init({ module_or_path: "/earth_viewer_bg.wasm?v=__BUILD__" }).catch((error) => {

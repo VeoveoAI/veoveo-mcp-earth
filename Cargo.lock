@@ -3015,6 +3015,7 @@ dependencies = [
  "js-sys",
  "rhai",
  "serde_json",
+ "veoveo-mcp-sim",
  "wasm-bindgen",
  "web-sys",
 ]
@@ -7783,7 +7784,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=32f1ed3ec21b04f3d90528c85e6e712515937c59#32f1ed3ec21b04f3d90528c85e6e712515937c59"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=ed2a4f420b88c1eef89ed3b2fc7f730efcb48316#ed2a4f420b88c1eef89ed3b2fc7f730efcb48316"
 dependencies = [
  "anyhow",
  "axum",
@@ -7836,7 +7837,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk-cli"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=32f1ed3ec21b04f3d90528c85e6e712515937c59#32f1ed3ec21b04f3d90528c85e6e712515937c59"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=ed2a4f420b88c1eef89ed3b2fc7f730efcb48316#ed2a4f420b88c1eef89ed3b2fc7f730efcb48316"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -7856,7 +7857,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk-macros"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=32f1ed3ec21b04f3d90528c85e6e712515937c59#32f1ed3ec21b04f3d90528c85e6e712515937c59"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=ed2a4f420b88c1eef89ed3b2fc7f730efcb48316#ed2a4f420b88c1eef89ed3b2fc7f730efcb48316"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7894,6 +7895,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "veoveo-mcp-artifact"
+version = "0.1.0"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-artifact?rev=b447fc93dc4c7cb4e1bb80b196b2d3bfa9b1fe06#b447fc93dc4c7cb4e1bb80b196b2d3bfa9b1fe06"
+dependencies = [
+ "bytes",
+ "chrono",
+ "futures",
+ "reqwest 0.13.5",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "uuid",
+ "veoveo-audit-contract",
+ "veoveo-hub-sdk",
+ "veoveo-skills",
+ "veoveo-types",
+]
+
+[[package]]
 name = "veoveo-mcp-earth"
 version = "0.1.0"
 dependencies = [
@@ -7923,10 +7946,29 @@ dependencies = [
  "veoveo-audit-contract",
  "veoveo-hub-sdk",
  "veoveo-hub-ui",
+ "veoveo-mcp-artifact",
+ "veoveo-mcp-sim",
  "veoveo-skills",
  "veoveo-store",
  "veoveo-types",
  "veoveo-usage",
+]
+
+[[package]]
+name = "veoveo-mcp-sim"
+version = "0.1.0"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-sim?rev=7f195f7dd12de8618b855a203f79c09a9efd159a#7f195f7dd12de8618b855a203f79c09a9efd159a"
+dependencies = [
+ "hex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+ "veoveo-hub-sdk",
+ "veoveo-mcp-artifact",
+ "veoveo-skills",
+ "veoveo-types",
 ]
 
 [[package]]
