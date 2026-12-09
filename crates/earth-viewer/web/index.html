@@ -83,6 +83,10 @@
     #simulation-controls:not([hidden]) { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
     #simulation button { border-radius: 6px; padding: 6px 9px; background: #243145; color: #f0f5fc; border: 1px solid #48586f; }
     #simulation-seek { min-width: 72px; width: min(34vw, 240px); }
+    #simulation-reroute:not([hidden]) { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 8px; }
+    #simulation-reroute label { display: grid; gap: 2px; }
+    #simulation-reroute input { width: 5rem; }
+    #simulation-control-status { margin: 8px 0 0; }
   </style>
   <!-- The Draco decoder comes from this origin; the shims must know before they load. -->
   <script>window.__tt_draco_base = "/draco/";</script>
@@ -125,6 +129,13 @@
     <input id="simulation-seek" type="range" min="0" max="0" value="0" aria-label="Simulation tick">
     <button id="simulation-delivery" type="button">Next delivery</button>
   </div>
+  <form id="simulation-reroute" hidden>
+    <label>Rover <select name="entity" required></select></label>
+    <label>East (m) <input name="x" type="number" min="-100" max="100" step="any" required></label>
+    <label>South (m) <input name="z" type="number" min="-100" max="100" step="any" required></label>
+    <button type="submit">Reroute</button>
+  </form>
+  <p id="simulation-control-status" role="status" hidden></p>
 </section>
 <script type="module">
   const report = (state, error) => {

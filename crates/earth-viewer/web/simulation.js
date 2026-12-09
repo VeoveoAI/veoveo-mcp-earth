@@ -38,11 +38,13 @@ export async function prepareSimulation() {
     });
     return;
   }
+  const control = rerouteControl(run);
   await new Promise((resolve, reject) => {
     const stream = new EventSource(`/simulation/runs/${run}`);
     let started = false;
     const unavailable = (message) => {
       stream.close();
+      control.stop();
       clearTimeout(timer);
       window.earthSimulationUnavailable = true;
       status.textContent = message;
@@ -54,6 +56,7 @@ export async function prepareSimulation() {
       const data = JSON.parse(event.data);
       if (data.state === "stopped") {
         stream.close();
+        control.stop();
         clearTimeout(timer);
         if (!started) {
           unavailable("The simulation has stopped. Open its retained recording to replay.");
@@ -61,6 +64,7 @@ export async function prepareSimulation() {
         }
       }
       if (!started && !data.geographicAnchor) return;
+      if (data.state === "advancing") control.observe(data.vehicles);
       window.earthSimulationMode = "live";
       window.earthSimulationData = event.data;
       if (!started) {
@@ -71,4 +75,57 @@ export async function prepareSimulation() {
     };
     window.addEventListener("pagehide", () => stream.close(), { once: true });
   });
+}
+
+function rerouteControl(run) {
+  const form = document.getElementById("simulation-reroute");
+  const status = document.getElementById("simulation-control-status");
+  const select = form.elements.namedItem("entity");
+  const button = form.querySelector("button");
+  let pending;
+  let shape;
+  let busy = false;
+  let stopped = false;
+  const update = () => { button.disabled = stopped || busy || !select.value; };
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (stopped || busy || !form.reportValidity()) return;
+    const values = new FormData(form);
+    const args = { run, entity: values.get("entity"), destinationXzM: [Number(values.get("x")), Number(values.get("z"))] };
+    const key = JSON.stringify(args);
+    if (pending?.key !== key) pending = { key, request: { ...args, commandId: crypto.randomUUID() } };
+    busy = true;
+    update();
+    status.hidden = false;
+    status.textContent = "Waiting for the solver…";
+    try {
+      const response = await fetch(`/simulation/runs/${run}`, {
+        method: "POST", cache: "no-store", headers: { "content-type": "application/json" }, body: JSON.stringify(pending.request),
+      });
+      if (!response.ok) throw new Error(response.status === 403 ? "Rerouting requires control access to this run." : await response.text());
+      const receipt = await response.json();
+      if (receipt.commandId !== pending.request.commandId) throw new Error("No matching solver confirmation arrived. Try again.");
+      status.textContent = `Rerouted ${receipt.entity} at tick ${receipt.effectiveTick}.`;
+      pending = undefined;
+    } catch (error) {
+      status.textContent = error.message || "No reroute confirmation arrived. Try again.";
+    } finally {
+      busy = false;
+      update();
+    }
+  });
+  return {
+    observe(vehicles) {
+      const open = vehicles.filter((vehicle) => vehicle.deliveredTick == null).map((vehicle) => vehicle.entity);
+      const next = JSON.stringify(open);
+      if (shape === next) return;
+      shape = next;
+      const previous = select.value;
+      select.replaceChildren(...open.map((entity) => new Option(entity, entity)));
+      if (open.includes(previous)) select.value = previous;
+      form.hidden = open.length === 0;
+      update();
+    },
+    stop() { stopped = true; form.hidden = true; update(); },
+  };
 }

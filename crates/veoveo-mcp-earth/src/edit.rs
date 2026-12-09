@@ -9,13 +9,16 @@ use earth_scene::{
     Entity, EntityId, Place, Pose, SceneName,
     script::{self, ScriptEntity, ScriptPose},
 };
-use rhai::{Dynamic, Engine};
+use rhai::{Dynamic, Engine, OptimizationLevel, module_resolvers::StaticModuleResolver};
 use serde_json::Value;
 use veoveo_hub_sdk::{HubInternalIdentity, hosting::ForwardedBearer};
 use veoveo_types::TenantId;
 
 use crate::{
-    contract::{MAX_SCRIPT_BYTES, SceneEdit},
+    contract::{
+        MAX_SCRIPT_BYTES, SceneEdit,
+        script::{Diagnostic, Effect, EntryPoint, RhaiContext, ScriptValidation},
+    },
     fetch::Fetcher,
     scenes::{Change, Placed, Scenes, now_s},
 };
@@ -90,6 +93,7 @@ fn put_of(value: &Dynamic, t: f64) -> script::Fallible<(Entity, Option<Pose>)> {
 /// The engine of one edit, with its draft and its fetch.
 fn engine(draft: &Arc<Mutex<Draft>>, fetch: Fetch) -> Engine {
     let mut engine = Engine::new();
+    engine.set_module_resolver(StaticModuleResolver::new());
     engine.set_max_operations(MAX_OPERATIONS);
     engine.set_max_expr_depths(64, 32);
     engine.set_max_call_levels(32);
@@ -196,6 +200,70 @@ fn engine(draft: &Arc<Mutex<Draft>>, fetch: Fetch) -> Engine {
     engine
 }
 
+fn inspection_engine() -> Engine {
+    let draft = Arc::default();
+    let mut engine = engine(
+        &draft,
+        Arc::new(|_, _| Err("data fetch is unavailable during validation".to_owned())),
+    );
+    engine.set_optimization_level(OptimizationLevel::None);
+    engine
+}
+
+pub(crate) fn context() -> serde_json::Result<RhaiContext> {
+    let effect = |operation: &str, description: &str| Effect {
+        phase: "sceneEdit".to_owned(),
+        operation: operation.to_owned(),
+        description: description.to_owned(),
+    };
+    Ok(RhaiContext {
+        convention: "ai.veoveo/rhai".to_owned(),
+        context: "earth.scene-edit".to_owned(),
+        entry_points: vec![EntryPoint {
+            name: "script".to_owned(),
+            parameters: Vec::new(),
+            result: "Dynamic".to_owned(),
+        }],
+        module_imports: "disabled".to_owned(),
+        effects: vec![
+            effect(
+                "fetch",
+                "Read data over bounded HTTP(S) with caller authority on the configured Hub origin.",
+            ),
+            effect("put", "Stage an authorized scene entity or shape."),
+            effect("remove", "Stage removal of an entity the caller owns."),
+        ],
+        bindings: serde_json::from_str(&inspection_engine().gen_fn_metadata_to_json(false)?)?,
+        validation_tool: "earth__validate_scene_script".to_owned(),
+    })
+}
+
+pub(crate) fn validate(source: &str) -> ScriptValidation {
+    let diagnostic = if source.len() > MAX_SCRIPT_BYTES {
+        Some((
+            "scene edit script exceeds 64 KiB".to_owned(),
+            rhai::Position::NONE,
+        ))
+    } else {
+        inspection_engine()
+            .compile(source)
+            .err()
+            .map(|error| (error.to_string(), error.position()))
+    };
+    ScriptValidation {
+        valid: diagnostic.is_none(),
+        diagnostics: diagnostic
+            .into_iter()
+            .map(|(message, position)| Diagnostic {
+                phase: "compile".to_owned(),
+                message,
+                line: position.line(),
+                column: position.position(),
+            })
+            .collect(),
+    }
+}
+
 /// Run `source` against `scene` as `person` of `tenant` and apply what it changed: the
 /// edit, or why nothing changed.
 pub fn run(
@@ -246,6 +314,35 @@ pub fn fetcher_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_lists_the_real_bindings_and_validation_does_not_apply_effects() {
+        let descriptor = context().unwrap();
+        let metadata = descriptor.bindings.to_string();
+        assert!(
+            metadata.contains("fetch") && metadata.contains("put") && metadata.contains("Entity")
+        );
+        assert!(
+            validate("fetch(\"https://unused.invalid/source\"); throw \"not executed\";").valid
+        );
+        let invalid = validate("let valid = 1;\nif (");
+        assert!(!invalid.valid);
+        assert!(invalid.diagnostics[0].line.is_some());
+    }
+
+    #[test]
+    fn scene_edits_cannot_import_an_inert_local_module() {
+        let directory = tempfile::tempdir().unwrap();
+        let fixture = directory.path().join("inert.rhai");
+        std::fs::write(&fixture, "export const harmless = 1;").unwrap();
+        let module = fixture.with_extension("");
+        let source = format!(
+            "import {:?} as inert; inert::harmless",
+            module.to_str().unwrap()
+        );
+        let result = engine(&Arc::default(), no_fetch()).eval::<Dynamic>(&source);
+        assert!(result.unwrap_err().to_string().contains("Module not found"));
+    }
 
     fn tenant() -> TenantId {
         TenantId::parse("tenant-a").unwrap()

@@ -54,6 +54,8 @@ pub enum EarthResource {
     Document(#[resource(variable = "doc_id", codec = EarthFieldCodec)] EarthDocument),
     #[resource(template = "earth://contract")]
     Contract,
+    #[resource(template = "earth://rhai/scene-edit")]
+    SceneEditScript,
 }
 
 fn route_error(error: ResourceRouteError) -> EarthResourceError {
@@ -99,6 +101,7 @@ mod tests {
             "earth://docs/agents",
             "earth://docs/design",
             "earth://contract",
+            "earth://rhai/scene-edit",
         ] {
             let address =
                 EarthResource::parse(uri).unwrap_or_else(|error| panic!("{uri}: {error}"));

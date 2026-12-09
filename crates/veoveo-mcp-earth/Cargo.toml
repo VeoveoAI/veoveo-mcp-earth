@@ -22,6 +22,8 @@ contract = [
     "dep:url",
     "dep:veoveo-hub-sdk",
     "dep:veoveo-types",
+    "dep:veoveo-mcp-sim",
+    "dep:veoveo-mcp-artifact",
 ]
 # The hosted server: MCP through the SDK, the App, the globe on the app origin, the Map
 # Tiles forwarder and its usage records, the scenes and their edits, and the binary.
@@ -49,8 +51,7 @@ server = [
     "dep:url",
     "dep:uuid",
     "dep:veoveo-hub-ui",
-    "dep:veoveo-mcp-sim",
-    "dep:veoveo-mcp-artifact",
+    "veoveo-mcp-artifact/client",
     "dep:veoveo-skills",
     "dep:veoveo-store",
     "dep:veoveo-usage",
@@ -68,7 +69,7 @@ veoveo-hub-sdk = { workspace = true, features = ["contract"], optional = true }
 veoveo-types = { workspace = true, optional = true }
 
 anyhow = { workspace = true, optional = true }
-axum = { workspace = true, features = ["http1", "tokio", "query", "ws"], optional = true }
+axum = { workspace = true, features = ["http1", "tokio", "query", "ws", "json"], optional = true }
 chrono = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }
 dotenvy = { workspace = true, optional = true }
@@ -87,7 +88,7 @@ url = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 veoveo-hub-ui = { workspace = true, optional = true }
 veoveo-mcp-sim = { workspace = true, optional = true }
-veoveo-mcp-artifact = { workspace = true, features = ["client"], optional = true }
+veoveo-mcp-artifact = { workspace = true, features = ["contract"], optional = true }
 veoveo-skills = { workspace = true, optional = true }
 veoveo-store = { workspace = true, optional = true }
 veoveo-usage = { workspace = true, optional = true }

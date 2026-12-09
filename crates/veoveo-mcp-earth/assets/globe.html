@@ -18,7 +18,10 @@
   #fields dd { margin: 0; font-variant-numeric: tabular-nums; }
   button { align-self: flex-start; font: inherit; padding: 7px 14px; border: 0; border-radius: 6px; background: var(--accent); color: var(--accent-fg); cursor: pointer; }
   button:disabled { opacity: .6; cursor: default; }
-  #status { margin: 0; color: var(--muted); min-height: 1.4em; }
+  #status, #command-status { margin: 0; color: var(--muted); min-height: 1.4em; }
+  #reroute:not([hidden]) { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+  #reroute label { display: grid; gap: 2px; }
+  #reroute input { width: 6em; font: inherit; }
 </style>
 </head>
 <body>
@@ -28,6 +31,13 @@
   <dl id="fields" hidden></dl>
   <button id="open" type="button">Open the globe</button>
   <p id="status" role="status"></p>
+  <form id="reroute" hidden>
+    <label>Rover <input name="entity" pattern="[a-z0-9-]{1,64}" required></label>
+    <label>East (m) <input name="x" type="number" min="-100" max="100" step="any" required></label>
+    <label>South (m) <input name="z" type="number" min="-100" max="100" step="any" required></label>
+    <button type="submit">Reroute</button>
+  </form>
+  <p id="command-status" role="status" hidden></p>
 </main>
 <script>
 /*APP_SCRIPT*/
@@ -37,6 +47,9 @@
   const WHOLE_EARTH = { lat: 20, lon: 0, range: 20000000, heading: 0, pitch: -90 };
   let asked = null;
   let link = null;
+  let simulationRun = null;
+  let pendingCommand;
+  let commandBusy = false;
   const $ = (id) => document.getElementById(id);
   const degrees = (value, positive, negative) =>
     `${Math.abs(value).toFixed(4)}° ${value >= 0 ? positive : negative}`;
@@ -84,6 +97,14 @@
       if (result && typeof result.url === "string" && result.view) {
         link = result;
         show(result.view, result.scene);
+      } else if (result && typeof result.url === "string" && result.source) {
+        link = result;
+        simulationRun = typeof result.source.run === "string" ? result.source.run : null;
+        pendingCommand = undefined;
+        $("place").textContent = simulationRun ? `Live simulation ${simulationRun}` : "Sim recording";
+        $("fields").hidden = true;
+        $("open").textContent = simulationRun ? "Follow in Earth" : "Replay in Earth";
+        $("reroute").hidden = !simulationRun;
       }
     }
   });
@@ -99,6 +120,34 @@
       $("status").textContent = String(error.message || error);
     } finally {
       $("open").disabled = false;
+    }
+  });
+  $("reroute").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!simulationRun || commandBusy || !event.currentTarget.reportValidity()) return;
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const base = { run: simulationRun, entity: values.get("entity"), destinationXzM: [Number(values.get("x")), Number(values.get("z"))] };
+    const key = JSON.stringify(base);
+    if (pendingCommand?.key !== key) pendingCommand = { key, args: { ...base, commandId: crypto.randomUUID() } };
+    const sent = pendingCommand;
+    const status = $("command-status");
+    status.hidden = false;
+    status.textContent = "Waiting for the solver…";
+    commandBusy = true;
+    form.querySelector("button").disabled = true;
+    try {
+      const receipt = await veoveoApp.tool("reroute_simulation", sent.args);
+      if (receipt.commandId !== sent.args.commandId) throw new Error("No matching solver confirmation arrived. Try again.");
+      if (pendingCommand === sent) {
+        status.textContent = `Rerouted ${receipt.entity} at tick ${receipt.effectiveTick}.`;
+        pendingCommand = undefined;
+      }
+    } catch (error) {
+      status.textContent = error.message || "This run could not be rerouted.";
+    } finally {
+      commandBusy = false;
+      form.querySelector("button").disabled = false;
     }
   });
   veoveoApp.connect("earth-globe").catch((error) => {

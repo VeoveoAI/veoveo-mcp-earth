@@ -63,7 +63,7 @@ tokio = "1.53.1"
 # The release axum's WebSocket support brings, so the tree holds one.
 tokio-tungstenite = { version = "0.29.0", default-features = false }
 # Scripts, in the release and the shape Axionomy's packages use.
-rhai = { version = "1.27.0", default-features = false, features = ["std", "sync", "no_time", "serde"] }
+rhai = { version = "1.27.0", default-features = false, features = ["std", "sync", "no_time", "serde", "metadata"] }
 uuid = { version = "1.25.0", default-features = false, features = ["serde", "std", "v7"] }
 
 [workspace.lints.rust]

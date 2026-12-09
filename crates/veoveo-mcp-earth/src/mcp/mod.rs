@@ -4,20 +4,24 @@ mod declarations;
 mod requirements;
 mod setup;
 
-use rmcp::{RoleServer, service::RequestContext};
+use rmcp::{ErrorData, RoleServer, service::RequestContext};
 use std::sync::LazyLock;
 use veoveo_hub_sdk::{
     apps::{AppHtml, AppUri, UiVisibility},
     calls::ToolCall,
-    hosting::{AppBuilder, DomainServer, RoutePolicy, Routes, ToolError},
+    hosting::{
+        AppBuilder, ClientContext, DomainServer, ReadCache, ResourceBuilder, RoutePolicy, Routes,
+        ToolError,
+    },
     registration::AppOrigin,
     server_contract::McpServerSetup,
 };
 
 use crate::{
     contract::{
-        EarthPermission, EditSceneRequest, FindPlaceRequest, FoundPlaces, OpenViewRequest,
-        SceneEdit, ViewLink,
+        EarthPermission, EditSceneRequest, FindPlaceRequest, FoundPlaces, OpenSimulation,
+        OpenViewRequest, RerouteSimulation, SceneEdit, SimulationLink, SimulationSource, ViewLink,
+        script::{ReadScriptContext, ValidateScript},
     },
     edit,
     fetch::Fetcher,
@@ -114,6 +118,22 @@ impl EarthMcp {
             .map_err(|error| ToolError::Rejected(error.to_string()))
     }
 
+    fn open_simulation(&self, request: OpenSimulation) -> Result<SimulationLink, ToolError> {
+        let origin = self
+            .origin
+            .as_ref()
+            .ok_or_else(|| ToolError::Rejected("Earth has no app origin".to_owned()))?;
+        let query = match &request.0 {
+            SimulationSource::Live { run } => format!("run={run}"),
+            SimulationSource::Recording { recording } => format!("recording={recording}"),
+        };
+        Ok(SimulationLink {
+            source: request.0,
+            url: format!("{origin}/?{query}"),
+            app: APP_URI.to_owned(),
+        })
+    }
+
     async fn open_view(
         &self,
         request: OpenViewRequest,
@@ -155,13 +175,42 @@ static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
         .calls_hub()
         .uses(veoveo_mcp_artifact::contract::ArtifactPermission::ArtifactsRead.name())
         .uses(veoveo_mcp_sim::api::SimPermission::RunsRead.name())
+        .uses(veoveo_mcp_sim::api::SimPermission::RunsControl.name())
+        .singleton(
+            ReadScriptContext,
+            ResourceBuilder::new("Earth scene-edit Rhai context")
+                .reader(|_: EarthMcp, _, _| async move {
+                    edit::context().map_err(|_| {
+                        ErrorData::internal_error("Rhai context is unavailable", None)
+                    })
+                })
+                .policy(policy())
+                .cache(ReadCache::Private),
+        )
+        .tool::<ValidateScript, _, _>(
+            "Compile an Earth scene-edit script without evaluating it. The bindings are at earth://rhai/scene-edit.",
+            policy(),
+            |_, request, _| async move { Ok(edit::validate(&request.script)) },
+        )
+        .tool::<OpenSimulation, _, _>(
+            "Open a geographic Sim run or its retained pose recording in the Earth app.",
+            policy(),
+            |domain, request, _| async move { domain.open_simulation(request) },
+        )
+        .tool::<RerouteSimulation, _, _>(
+            "Reroute a rover in your active Sim run and return the effective physics tick.",
+            RoutePolicy::permission(EarthPermission::GlobeControl).expect("Earth control permission"),
+            |_, request, context| async move {
+                Ok::<_, ToolError>(crate::simulation::command(context.client()?, request.0).await?)
+            },
+        )
         .tool::<OpenViewRequest, _, _>(
             "Make the link that opens the Earth globe of 3D tiles at a view: the camera looks at the point `lat`, `lon` (at `alt` metres above the ellipsoid, or on the surface when omitted) from `range` metres away, facing `heading` degrees from north and looking `pitch` degrees below the horizon, showing the `scene` it names, if any. It changes nothing in the scene. A signed-in person opens `url`; the App opens it for them.",
             policy(),
             |domain, request, context| async move { domain.open_view(request, context).await },
         )
         .tool::<EditSceneRequest, _, _>(
-            "Edit a scene, the entities and shapes the globe shows, with a Rhai `script`: Earth's types and shapes (`entity`, `position`, `point`, `line`, `polygon`, `circle`, `geojson`, ...) and `entities()`, `get(id)`, `put(entity)`, `remove(id)` and `fetch(url)`. The script's changes apply together when it ends without an error, and not at all otherwise; pages showing the scene see them at once. The skill `draw-earth` gives the functions.",
+            "Edit a scene's entities and shapes with a Rhai script. Changes apply together when the script succeeds, and pages showing the scene see the changes at once. The script context at earth://rhai/scene-edit lists the available bindings. The skill draw-earth provides examples.",
             policy(),
             |domain, request, context| async move { domain.edit_scene(request, context).await },
         )
@@ -177,7 +226,8 @@ static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
                 .policy(policy())
                 .reader(|domain: EarthMcp, _| async move { Ok(domain.app.clone()) }),
         )
-        .app_tools(&app(), &[OpenViewRequest::TOOL], &[UiVisibility::Model, UiVisibility::App])
+        .app_tools(&app(), &[OpenViewRequest::TOOL, OpenSimulation::TOOL], &[UiVisibility::Model, UiVisibility::App])
+        .app_tools(&app(), &[RerouteSimulation::TOOL], &[UiVisibility::App])
         .build()
 });
 

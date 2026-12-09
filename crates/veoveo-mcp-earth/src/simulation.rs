@@ -2,7 +2,7 @@
 use std::{convert::Infallible, time::Duration};
 
 use axum::{
-    Extension, Router,
+    Extension, Json, Router,
     extract::{Path, State},
     http::{StatusCode, header},
     response::{
@@ -16,12 +16,12 @@ use tokio::io::AsyncReadExt;
 use tower_http::set_header::SetResponseHeaderLayer;
 use veoveo_hub_sdk::{
     HubInternalIdentity,
-    client::HubClient,
+    client::{CallError, HubClient},
     hosting::{ForwardedBearer, ServerCalls},
 };
 use veoveo_mcp_artifact::{client::ArtifactClient, contract::ArtifactId};
 use veoveo_mcp_sim::api::{
-    live::ReadObservations,
+    live::{AppliedReroute, ReadObservations, RerouteVehicle},
     replay::{MAX_RECORDING_BYTES, Replay},
 };
 use veoveo_types::TaskId;
@@ -40,7 +40,7 @@ impl Simulation {
     pub(crate) fn router(self) -> Router {
         Router::new()
             .route("/simulation/recordings/{artifact}", get(recording))
-            .route("/simulation/runs/{run}", get(observations))
+            .route("/simulation/runs/{run}", get(observations).post(reroute))
             .layer(SetResponseHeaderLayer::overriding(
                 header::CACHE_CONTROL,
                 header::HeaderValue::from_static("private, no-store"),
@@ -123,6 +123,50 @@ async fn observations(
     Ok(Sse::new(updates)
         .keep_alive(KeepAlive::default())
         .into_response())
+}
+
+pub(crate) async fn command(
+    caller: HubClient,
+    request: RerouteVehicle,
+) -> Result<AppliedReroute, CallError> {
+    caller.call(request).timeout(Duration::from_secs(15)).await
+}
+
+async fn reroute(
+    State(source): State<Simulation>,
+    Path(run): Path<TaskId>,
+    Extension(identity): Extension<HubInternalIdentity>,
+    Extension(bearer): Extension<ForwardedBearer>,
+    Json(request): Json<RerouteVehicle>,
+) -> Response {
+    if !identity.grants(&crate::contract::EarthPermission::GlobeControl.name()) {
+        return (StatusCode::FORBIDDEN, "Rerouting requires control access.").into_response();
+    }
+    if request.run != run {
+        return (
+            StatusCode::BAD_REQUEST,
+            "The request names a different simulation run.",
+        )
+            .into_response();
+    }
+    let caller = match source.caller(&identity, &bearer) {
+        Ok(caller) => caller,
+        Err(status) => return status.into_response(),
+    };
+    match command(caller, request).await {
+        Ok(receipt) => Json(receipt).into_response(),
+        Err(CallError::Tool { message }) => (StatusCode::CONFLICT, message).into_response(),
+        Err(CallError::Refused { .. } | CallError::Rejected { .. }) => (
+            StatusCode::FORBIDDEN,
+            "Sim refused control of this run for the current caller.",
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::BAD_GATEWAY,
+            "No reroute confirmation arrived. You can retry the same command.",
+        )
+            .into_response(),
+    }
 }
 
 fn unavailable() -> Event {

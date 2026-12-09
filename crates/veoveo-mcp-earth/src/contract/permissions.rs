@@ -24,6 +24,9 @@ pub enum EarthPermission {
     /// place search, both billed to the installation, and read the server's documents.
     #[vocabulary(rename = "earth.globe.view")]
     GlobeView,
+    /// Send a reroute from the Earth App to an authorized active Sim Task.
+    #[vocabulary(rename = "earth.globe.control")]
+    GlobeControl,
 }
 
 impl EarthPermission {
@@ -39,13 +42,19 @@ impl PermissionDefinition for EarthPermission {
     }
 
     fn access(self) -> Access {
-        Access::Read
+        match self {
+            Self::GlobeView => Access::Read,
+            Self::GlobeControl => Access::Write,
+        }
     }
 
     /// Every session the globe opens is a root request the tiles source bills to the
     /// installation, and so is every place search.
     fn risks(self) -> &'static [Risk] {
-        &[Risk::Billed]
+        match self {
+            Self::GlobeView => &[Risk::Billed],
+            Self::GlobeControl => &[],
+        }
     }
 }
 

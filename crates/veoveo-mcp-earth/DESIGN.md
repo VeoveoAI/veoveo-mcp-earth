@@ -584,6 +584,20 @@ server and the globe do not depend on the driver.
 its struct from a JSON value, never through Serde's internally tagged enums, whose buffering of numbers a dependency that
 turns on `serde_json`'s `arbitrary_precision` breaks; its tests run with that feature on.
 
+### Rhai context discovery
+
+`earth://rhai/scene-edit` describes the actual scene-edit engine in the
+`ai.veoveo/rhai` pilot context shape. Rhai generates its registered types and
+functions. The resource names the scene-edit effects, its script entry point
+and `validate_scene_script`. Validation compiles bounded text without running
+it, applying a draft or fetching a URL. The hosted engine has an empty static
+module resolver. External data reads use the existing `fetch` capability.
+It uses the person's current Hub authority only on the configured Hub origin
+and sends no Hub credential to other HTTP(S) origins. Any package import
+capability needs its own caller-authorized, pinned source design. The tool's
+description names the ordinary resource in this release. The optional tool
+`_meta` link awaits a generic SDK route hook.
+
 ### Embedding
 
 A browser app built on Bevy can show the globe inside its own scene. `crates/earth-viewer` is a library, and Earth's own
@@ -704,6 +718,14 @@ Playback uses Sim's metre-axis poses at one displayed tick. It uses the existing
 `SceneClock` and marks a seek with `SceneInput::Replace`. Tile, floating origin
 and camera behavior come from the existing Earth plugin. The private poses
 remain in the request and the viewer without entering a shared named scene.
+
+`open_simulation` opens that view through the Earth App. Its live controls
+send a typed reroute through the App bridge or the authenticated full-web
+view. Both paths require `earth.globe.control` and use the same SDK call with
+the person's `sim.runs.control` authority. The response is Sim's receipt
+with the effective tick. The controls keep the command ID for a retry of
+the same request. A refused control leaves the observation view available.
+
 
 **Cameras and reading.**
 

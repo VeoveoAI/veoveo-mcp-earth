@@ -45,7 +45,13 @@ async fn the_tool_is_listed_with_its_permission() {
         let viewer = hub(&[GlobeView], Some(ORIGIN));
         assert_eq!(
             tool_names(&viewer.rpc("tools/list", json!({})).await),
-            ["edit_scene", "find_place", "open_view"]
+            [
+                "edit_scene",
+                "find_place",
+                "open_simulation",
+                "open_view",
+                "validate_scene_script"
+            ]
         );
 
         let nothing = hub(&[], Some(ORIGIN));
@@ -59,6 +65,41 @@ async fn the_tool_is_listed_with_its_permission() {
     })
     .await
     .expect("the test finished in time");
+}
+
+#[tokio::test]
+async fn scene_script_context_and_validation_are_caller_scoped() {
+    let uri = "earth://rhai/scene-edit";
+    let viewer = hub(&[GlobeView], Some(ORIGIN));
+    let listed = viewer.rpc("resources/list", json!({})).await;
+    assert!(
+        listed["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|resource| resource["uri"] == uri),
+        "{listed}"
+    );
+    let read = viewer.rpc("resources/read", json!({"uri": uri})).await;
+    let context: Value =
+        serde_json::from_str(read["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(context["convention"], "ai.veoveo/rhai");
+    assert_eq!(context["moduleImports"], "disabled");
+    assert!(context["bindings"].to_string().contains("fetch"));
+
+    let request = json!({"name": "validate_scene_script", "arguments": {
+        "script": "fetch(\"https://absent.invalid\"); throw \"never run\";"
+    }});
+    let validation = viewer.rpc("tools/call", request.clone()).await;
+    assert_eq!(
+        validation["result"]["structuredContent"]["valid"], true,
+        "{validation}"
+    );
+    let denied = hub(&[], Some(ORIGIN));
+    let refused = denied.rpc("resources/read", json!({"uri": uri})).await;
+    assert!(refused["error"].is_object(), "{refused}");
+    let refused = denied.rpc("tools/call", request).await;
+    assert!(refused["error"].is_object(), "{refused}");
 }
 
 #[tokio::test]
@@ -120,6 +161,43 @@ async fn open_view_links_the_app_origin_at_the_view() {
     })
     .await
     .expect("the test finished in time");
+}
+
+#[tokio::test]
+async fn simulation_view_is_readable_while_rerouting_needs_its_own_permission() {
+    let viewer = hub(&[GlobeView], Some(ORIGIN));
+    let run = veoveo_types::TaskId::new();
+    let opened = viewer
+        .rpc(
+            "tools/call",
+            json!({"name":"open_simulation", "arguments":{"run":run}}),
+        )
+        .await;
+    let link = &opened["result"]["structuredContent"];
+    assert_eq!(link["url"], format!("{ORIGIN}/?run={run}"), "{opened}");
+    assert_eq!(link["source"]["run"], run.to_string());
+    assert_eq!(link["app"], "ui://earth/globe");
+    let denied = viewer
+        .rpc(
+            "tools/call",
+            json!({"name":"reroute_simulation", "arguments":{
+                "run": run, "entity":"rover-east", "destinationXzM":[4.0,-1.5],
+                "commandId":"f3f7d27e-e439-4bfc-b71f-a8f701065c15"
+            }}),
+        )
+        .await;
+    assert!(denied["error"].is_object(), "{denied}");
+    assert!(
+        denied.to_string().contains("earth.globe.control"),
+        "{denied}"
+    );
+    assert!(!denied.to_string().contains("effectiveTick"));
+    let authorization = &*veoveo_mcp_earth::mcp::AUTHORIZATION;
+    assert!(
+        authorization
+            .uses
+            .contains(&veoveo_mcp_sim::api::SimPermission::RunsControl.name())
+    );
 }
 
 #[tokio::test]
