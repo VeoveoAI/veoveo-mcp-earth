@@ -82,7 +82,7 @@ fn server(
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    veoveo_hub_sdk::tls::install()?;
     let origin = AppOrigin::parse(&format!("http://localhost:{PORT}"))?;
     let key = std::env::var("GOOGLE_MAPS_API_KEY").ok();
     let forwarder = Forwarder::new(

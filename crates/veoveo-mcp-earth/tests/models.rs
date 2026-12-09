@@ -126,7 +126,7 @@ async fn elsewhere() -> (url::Url, Seen) {
 #[tokio::test]
 async fn a_model_is_read_from_its_url_as_the_person_and_served_as_gltf() {
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let (other, other_saw) = elsewhere().await;
         let mut mesh = TestMesh::bind().await;
         let calls = mesh.register((*veoveo_mcp_earth::mcp::AUTHORIZATION).clone());

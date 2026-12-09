@@ -76,7 +76,7 @@ fn model(value: &str) -> Result<Model> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    veoveo_hub_sdk::tls::install().context("installing the Veoveo TLS profile")?;
     let args = Args::parse();
     let scene = SceneName::parse(&args.scene)?;
     let model = args.model.as_deref().map(model).transpose()?;

@@ -232,7 +232,7 @@ mod tests {
     }
 
     fn forwarder() -> Forwarder {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         Forwarder::new(
             Url::parse(GOOGLE_TILES).unwrap(),
             Some("PLACEHOLDER".to_owned()),

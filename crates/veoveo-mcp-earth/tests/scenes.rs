@@ -107,7 +107,7 @@ async fn quiet(socket: &mut Socket) {
 #[tokio::test]
 async fn a_driver_feeds_a_scene_that_a_page_joins_later() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let hub = TestHub::new(server()).granting([EarthPermission::GlobeView.name()]);
         let token = hub.token();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -184,7 +184,7 @@ async fn a_driver_feeds_a_scene_that_a_page_joins_later() {
 #[tokio::test]
 async fn an_edit_s_shapes_and_points_reach_every_page_and_outlive_every_connection() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let scenes = Scenes::default();
         let hub = TestHub::new(editing(&scenes)).granting([EarthPermission::GlobeView.name()]);
         let token = hub.token();

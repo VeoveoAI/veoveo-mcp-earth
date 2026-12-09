@@ -30,7 +30,7 @@ use crate::{
 use config::Args;
 
 pub async fn run() -> Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    veoveo_hub_sdk::tls::install().context("installing the Veoveo TLS profile")?;
     let _ = dotenvy::dotenv();
     let args = Args::parse();
     let deployment = args.public_deployment()?;

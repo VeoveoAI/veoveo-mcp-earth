@@ -113,7 +113,7 @@ async fn search(hub: &TestHub, query: &str) -> (StatusCode, String) {
 #[tokio::test]
 async fn find_place_asks_google_with_the_key_and_frames_what_it_finds() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let (upstream, asked) = google().await;
         let recorded = Arc::new(Recorded::default());
         let geocoder =
@@ -201,7 +201,7 @@ async fn find_place_asks_google_with_the_key_and_frames_what_it_finds() {
 #[tokio::test]
 async fn a_search_the_ledger_refuses_or_without_the_provider_is_not_sent() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let (upstream, asked) = google().await;
         let refusing = Arc::new(Recorded {
             refuse: true,

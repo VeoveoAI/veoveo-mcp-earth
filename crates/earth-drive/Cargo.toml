@@ -19,10 +19,9 @@ clap.workspace = true
 futures.workspace = true
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 rhai.workspace = true
-rustls.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "signal", "net"] }
 tokio-tungstenite = { workspace = true, features = ["connect", "rustls-tls-webpki-roots"] }
 url.workspace = true
-veoveo-hub-sdk = { workspace = true, features = ["contract"] }
+veoveo-hub-sdk = { workspace = true, features = ["contract", "tls"] }
 veoveo-hub-sdk-cli.workspace = true

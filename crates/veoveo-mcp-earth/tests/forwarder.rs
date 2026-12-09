@@ -104,7 +104,7 @@ async fn get_tiles(hub: &TestHub, path: &str, method: &str) -> (StatusCode, Stri
 #[tokio::test]
 async fn the_forwarder_adds_the_key_and_records_only_a_sessions_opening() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let (upstream, asked) = google().await;
         let recorded = Arc::new(Recorded::default());
         let forwarder =
@@ -170,7 +170,7 @@ async fn the_forwarder_adds_the_key_and_records_only_a_sessions_opening() {
 #[tokio::test]
 async fn without_the_provider_the_forwarder_answers_503() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = veoveo_hub_sdk::tls::install();
         let (upstream, asked) = google().await;
         let recorded = Arc::new(Recorded::default());
         let hub = hub(Forwarder::new(upstream, None, recorded.clone()).unwrap());
