@@ -2,11 +2,12 @@
 
 This document is the design and operational contract for the `veoveo-mcp-earth` crate.
 
-The server shows the Earth to people and to agents. A person flies over Google's Photorealistic 3D Tiles in a WebGPU
-globe on the server's app origin. An agent sends a person to a place with a link that opens the globe there, and draws in
-a scene, the entities and shapes a globe shows, with a script. The
-server forwards the globe's Map Tiles requests to Google and adds the installation's key on the way, so the key never
-reaches a browser or the server's own process.
+The server shows the Earth to people and to agents. A person flies over the 3D tiles of one or more providers at once,
+such as Google's Photorealistic 3D Tiles, in a WebGPU globe on the server's app origin. An agent sends a person to a place
+with a link that opens the globe there, and draws in a scene, the entities, shapes and tilesets a globe shows, with a
+script. The server forwards each provider's requests and adds the installation's credential for it on the way, so no
+credential reaches a browser or the server's own process. Earth depends on no one provider: Google's is one entry of its
+[tile providers](#tile-providers).
 
 ## The Forked Crate
 
@@ -16,8 +17,11 @@ fork of [Arvikasoft/bevy_3d_tiles](https://github.com/Arvikasoft/bevy_3d_tiles),
 changes the globe needs: a live session that holds no key and resolves the tileset's absolute paths under a forwarder's
 mount, a Draco decoder that the page serves itself, a live session renewed when Google ends it, no Google logo drawn
 by the crate, since the host presents attribution, the streaming progress the globe reports, tiles that fill a gap on
-screen loaded before tiles that only add detail, and a window for keeping tiles that leave the view measured in time
-rather than frames.
+screen loaded before tiles that only add detail, a window for keeping tiles that leave the view measured in time
+rather than frames, and three changes for drawing several tilesets at once: every file a tileset names is resolved
+against the file that names it and handed to the host to map onto a route of its own, one budget of kept tiles holds
+across every tileset rather than one for each, and the crate's own store of content is left off for any tileset the host
+asks.
 
 `crates/earth-viewer/web/` holds copies of the fork's browser shims, `shims.js`, `libktx_read.js` and
 `libktx_read.wasm` (KTX-Software, Apache-2.0), and of Google's glTF Draco decoder 1.5.7,
@@ -52,7 +56,9 @@ port         8809
 | [Veoveo server registration](https://github.com/VeoveoAI/veoveo-hub-sdk) | The server initially registers through RFC7591, resumes native RFC7592 credentials on restart, and declares its permissions and its app origin in its registration. |
 | TLS 1.3 | The SDK's [TLS profile](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#tls-profile), which the server and `earth-drive` install first at startup: `TLS_AES_256_GCM_SHA384` with `MLKEM1024`, then `X25519MLKEM768`, then `secp384r1`, for the Hub, the map tiles and a driver's channel. |
 | [OGC 3D Tiles 1.1](https://docs.ogc.org/cs/22-025r4/22-025r4.html) | Read by `bevy_3d_tiles`: explicit tilesets, glTF 2.0 content with Draco meshes and JPEG or KTX2 textures, geometric-error refinement. |
-| [Google Map Tiles API: Photorealistic 3D Tiles](https://developers.google.com/maps/documentation/tile/3d-tiles) | The root tileset opens a session; every later request carries its `session`. The key travels as the `key` query parameter. |
+| [Google Map Tiles API: Photorealistic 3D Tiles](https://developers.google.com/maps/documentation/tile/3d-tiles) | The `google` [provider kind](#provider-kinds): the root tileset opens a session; every later request carries its `session`. The key travels as the `key` query parameter. |
+| [HTTP Semantics RFC 9110](https://www.rfc-editor.org/rfc/rfc9110) conditional requests and [HTTP Caching RFC 9111](https://www.rfc-editor.org/rfc/rfc9111) | The tile routes pass `If-None-Match` and `If-Modified-Since` on and answer 304 when the source does; each source's `Cache-Control` decides how long the browser keeps its files. |
+| [TOML 1.0](https://toml.io/en/v1.0.0) | The [tile providers](#tile-providers)' configuration. |
 | [WGS84](https://earth-info.nga.mil/) and ECEF (EPSG:4978) | The globe's camera state and the tiles' placement. |
 | [GeoJSON RFC 7946](https://www.rfc-editor.org/rfc/rfc7946) | A [shape](#shapes)'s geometry: `LineString`, `MultiLineString`, `Polygon` and `MultiPolygon`, positions `[lon, lat]` or `[lon, lat, alt]`, rings closed by repeating their first position. Earth adds `Circle` and the fields of a shape's height. |
 | [OGC KML 2.3](https://docs.ogc.org/is/12-007r2/12-007r2.html) `altitudeMode` | The names of a shape's two altitude modes, `absolute` and `clampToGround`. |
@@ -65,11 +71,11 @@ The server answers two questions for a caller: where is this place, and how do I
 
 | Surface | Name | Permission | Result |
 |---|---|---|---|
-| Tool | `open_view` | `earth.globe.view` | `ViewLink`: the view, the scene it shows if it names one, the app origin's URL that opens the globe there, and the App's URI |
+| Tool | `open_view` | `earth.globe.view` | `ViewLink`: the view, the scene it shows and the ground's providers if it names them, the app origin's URL that opens the globe there, and the App's URI |
 | Tool | `edit_scene` | `earth.globe.view` | `SceneEdit`: what a Rhai script put into and removed from a [scene](#scenes), and what it returned; see [Editing a scene](#editing-a-scene) |
 | Tool | `find_place` | `earth.globe.view` | `FoundPlaces`: up to five places Google's Geocoding API finds for a name or an address, each with its address, its point and a view that frames it |
 | App | `ui://earth/globe` | `earth.globe.view` | The place a view shows and the button that opens the globe there |
-| App origin | `earth.{apps domain}` | `earth.globe.view` | The globe's page, its files, the Map Tiles forwarder, the page's place search, the [scenes](#scenes) and the models they name |
+| App origin | `earth.{apps domain}` | `earth.globe.view` | The globe's page, its files, the tile providers' forwarder, the page's place search, the [scenes](#scenes) and the models and tilesets they name |
 | Resource | `earth://docs`, `earth://docs/{doc_id}`, `earth://contract` | `earth.globe.view` | The embedded documents and the contract declaration |
 | Skill | `skill://earth/fly-earth/SKILL.md` | `earth.globe.view` | The skill's manifest from `skills/get` and its text from `resources/read` |
 
@@ -89,16 +95,19 @@ measured in the point's own east-north-up frame. A caller who knows a place's co
 `alt` out, and the globe puts the point on the surface it finds beneath it, from the coarse tiles first and again as finer
 ones arrive, until the person moves.
 
-`open_view` opens a view and does nothing else. It may name a `scene`, which the link then shows; what is in a scene is
-[`edit_scene`](#editing-a-scene)'s and the drivers' business, and `open_view` changes nothing in it.
+`open_view` opens a view and does nothing else. It may name a `scene`, which the link then shows, and `tiles`, the
+providers whose tiles make the [ground](#tile-providers), which the link then draws in place of the server's default
+ground. What is in a scene is [`edit_scene`](#editing-a-scene)'s and the drivers' business, and `open_view` changes
+nothing in it.
 
 The globe's URL holds the view in the same fields as its query, `/?lat=…&lon=…&alt=…&range=…&heading=…&pitch=…`, with
-`alt` only when it is known, and `&scene=…` when the view names a scene. The globe keeps the query current as the person
+`alt` only when it is known, `&scene=…` when the view names a scene, and `&tiles=…` when it names the ground's
+providers. The globe keeps the query current as the person
 flies: the point is where the centre of the screen meets the surface, with its `alt`, so a copied address opens the same
 view. Where the centre of the screen meets no surface, as when looking at the sky, the point is on the centre's ray as
 far away as the camera is high, and the copied view is the nearest one with the camera looking at or below the horizon.
-A page with no view shows the whole Earth. The query may also name a [scene](#scenes) and a [camera](#cameras), which are
-not part of the view.
+A page with no view shows the whole Earth. The query may also name a [scene](#scenes), a [camera](#cameras) and `tiles`,
+the [ground's providers](#tile-providers), which are not part of the view.
 
 `open_view` needs the app origin, which the Hub names in the registration; a server registered without one answers the
 tool with an error that says so.
@@ -113,7 +122,9 @@ makes under `target/globe/`, at the root of its app origin, so the page and ever
 | `/` | The page |
 | `/earth_viewer.js`, `/earth_viewer_bg.wasm` | The globe, and its gzip copies |
 | `/shims.js`, `/libktx_read.js`, `/libktx_read.wasm`, `/draco/…` | The KTX2 and Draco decoders |
-| `/tiles/v1/3dtiles/…` | The [Map Tiles forwarder](#map-tiles-forwarding) |
+| `/tiles/` | The [tile providers](#tile-providers) this instance offers |
+| `/tiles/{provider}/…` | A provider's tiles, through the [forwarder](#tile-providers) |
+| `/tilesets/{url}/{name}` | A file of a [scene's tileset](#tilesets-in-a-scene), read from its URL as the person |
 | `/places?q=…` | The [place search](#place-search), for the page's search box when its address has `search=1` |
 | `/scenes/{name}` | A [scene](#scenes)'s channel, a WebSocket |
 | `/models/{url}/model.glb` | A [model](#entities-on-the-globe) read from its URL as the person |
@@ -123,8 +134,9 @@ The files say `Cache-Control: no-cache`, so the browser revalidates them. A CDN 
 scripts for hours (Cloudflare turns a `.js` file's `no-cache` into `max-age=14400`, and leaves the page and the WASM
 alone), so the page and the first host name `shims.js`, the glue and the WASM with their build's digest in a `v` query
 parameter, which `openshell/run` writes into them: a page always loads the glue and the WASM of one build. The page sets `window.__tt_draco_base` to
-`/draco/` before the shims load. The globe attaches Google's root tileset at `/tiles/v1/3dtiles/root.json` on its own
-origin, with no key, and resolves the tileset's absolute paths under `/tiles`, so every request it makes reaches the
+`/draco/` before the shims load. The globe attaches the root tileset of each provider of the ground at
+`/tiles/{provider}/{root}` on its own origin, with no credential, and maps every file a provider's tileset names, an
+address under the provider's `upstream`, to its path under `/tiles/{provider}/`, so every request it makes reaches the
 forwarder.
 
 The camera's state is its position and orientation in ECEF, in `f64`. The world the GPU draws is the east-north-up frame
@@ -168,10 +180,6 @@ typed, and puts its point on the surface found beneath it. The mark is the page'
 the page shows the sky's gradient and says the Earth is loading. The mark is drawn where its point falls on the screen,
 and not when the point is behind the camera or beyond the Earth's horizon. Any input stops a turn or tilt the buttons began.
 
-Google ends a Map Tiles session after some hours and answers `400 INVALID_ARGUMENT` to every request under it. The
-globe then opens a new session, once for all the requests that failed under the old one, and retries them, so a page left
-open keeps streaming. Each renewal is a session's opening request, which the forwarder records like the first.
-
 Behind the tiles the globe draws a sky, a gradient and not a model of scattering. For each pixel, the length of its ray
 inside a 100 km shell of air over a sphere of the Earth's mean radius sets the colour: deep blue straight up, paler
 toward the horizon, darker as the camera climbs, black in space, and a bright rim around the Earth seen from orbit.
@@ -185,14 +193,22 @@ on a high-density screen the crate's own 10 physical pixels would ask for about 
 
 A tile that leaves the view keeps its decoded meshes and textures for five minutes of the time the page draws, so turning
 back to it costs neither a fetch nor a decode. The five minutes do not run while the page is hidden. The globe keeps at
-most 1,024 tiles; past that, the least recently wanted go first. A tile evicted and wanted again within its session
-comes from the browser's cache: Google answers every tile and tileset with `Cache-Control: private, max-age=14400,
-must-revalidate` and an `ETag`, which the forwarder passes on. It is decoded again. Nothing outlives a session: each
-session names every file anew, and Google's terms forbid storing tiles beyond what their headers allow.
+most 1,024 tiles across every tileset it draws; past that, the least recently wanted go first, whichever tileset they
+belong to.
 
-The globe reports to the console as `{"earthViewer":{"state":...}}` messages: `started`, `streaming` (the root tileset's
-session opened), `ready` (the first tiles are on screen) and `failed` (the root tileset could not be opened: its
-request failed or it was not a tileset), with the cause. While tiles stream it also reports
+Beyond the tiles it keeps, the browser's HTTP cache is the one store, under each source's own headers. A tile evicted and wanted again
+comes from it while its headers allow, and is decoded again; once they no longer do, the browser asks again with
+`If-None-Match` or `If-Modified-Since`, and a source that answers 304 sends nothing more. Earth keeps no store of its
+own, and the globe keeps nothing in the browser beyond that cache, so each provider's headers and terms decide how long
+its tiles are kept: a tileset whose files keep their URLs is reused across sessions and reloads for as long as its
+headers allow. Google's tiles say `private, max-age=14400, must-revalidate`, and each Google session names every file
+anew, so they are fetched again in each session.
+
+The globe reports to the console as `{"earthViewer":{"state":...}}` messages: `started`, `streaming` (a root tileset of
+the ground opened), `ready` (the first tiles are on screen) and `failed` (no root tileset of the ground could be opened:
+each one's request failed or it was not a tileset), with each cause. A tileset that fails while others draw, of the
+ground or of a scene, is reported as `{"earthViewerTileset":{"name":...,"state":"failed","cause":...}}`, named by its
+provider or its entity's `id`, and the globe draws the rest. While tiles stream it also reports
 its progress once a second, and once when streaming settles, as
 `{"earthViewerProgress":{"t":...,"rendered":[...],"inFlight":...,"waiting":[...],"covered":...,"gaps":...,"resident":...,"residentMB":...,"cpuMB":...}}`:
 seconds since it started, the tiles on screen by tree depth, the requests in flight, the wanted requests not yet started
@@ -201,32 +217,80 @@ finer tiles on screen, the tiles kept, the megabytes of their decoded geometry, 
 memory rather than the GPU's. The crate loads those first, before any tile that only adds detail. A browser without WebGPU gets a page
 that says so.
 
-### Map Tiles Forwarding
+### Tile Providers
 
-`GET /tiles/v1/3dtiles/{path}` on the app origin forwards to `https://tile.googleapis.com/v1/3dtiles/{path}`. The
-forwarder takes nothing else: another path or method answers 404 or 405. It keeps the browser's query except `key`, adds
-`key` with the placeholder in `GOOGLE_MAPS_API_KEY`, and streams Google's answer back with its status, `Content-Type`,
-`Content-Length`, `Content-Encoding`, `Cache-Control` and `ETag`. It stores nothing. Its log names the path of each session's opening request
-and of each answer Google refuses, with the status, and never a query, which holds the key's placeholder and the session.
+A provider is a source of 3D tiles that the installation holds a credential for, or that needs none. Each one is an
+entry of the server's configuration, a TOML file that `--tile-providers` (`VEOVEO_EARTH_TILE_PROVIDERS`) names; the
+factory's is the branch's `openshell/tile-providers.toml`:
 
-The key itself is a credential of the installation's provider profile `vv-factory-map-tiles`, in OpenShell's custody. Its
-query-parameter binding at `tile.googleapis.com` lets OpenShell's proxy replace the placeholder in `key` on the way out, so
-the real key never enters the sandbox; a request that carried anything else there would be refused before it left. An
-instance the profile is not attached to has no `GOOGLE_MAPS_API_KEY`, and the forwarder answers 503 with a problem that
-names the missing provider.
+```toml
+[[provider]]
+name = "google"
+kind = "google"
+upstream = "https://tile.googleapis.com"
+root = "v1/3dtiles/root.json"
+credential = { variable = "GOOGLE_MAPS_API_KEY", query = "key" }
+ground = true
+```
 
-The same binding takes the Geocoding API's route for the [place search](#place-search).
+| Field | What it is |
+|---|---|
+| `name` | 1 to 32 lowercase letters, digits or `-`, unique: the provider's path under `/tiles/` and its name in a page's `tiles` |
+| `kind` | How the provider is asked, one of the [provider kinds](#provider-kinds) |
+| `upstream` | The `https` origin, with a path under it if any, that every request goes to |
+| `root` | The root tileset's path under `upstream` |
+| `credential` | Optional: `variable`, the environment variable that holds the credential's placeholder, and where the credential goes, `query` naming a query parameter or `header` naming a header, with `prefix`, such as `Bearer `, before it |
+| `ground` | Whether the provider is part of the default ground |
 
-A request without `session` opens a session, which Google bills as a root request. Before forwarding one, the server
-records one `earth.map_tiles_session` in the usage ledger for the person whose forwarded token came with it. Requests in a
-session are not billed and are not recorded. The SDK's `UsageLedger` is built from a Task runtime, which this server
-does not run, so the server declares its kind and appends its records through core's `UsageStore` with its own database
-login, the calls `UsageLedger` makes inside. A record the ledger refuses refuses the request.
+A provider whose credential's variable is absent from the instance is not offered, and the server's log says so at
+startup. `GET /tiles/` on the app origin answers the providers offered, in their order:
+`{"providers":[{"name":…,"root":…,"ground":…}]}`.
+
+**The ground** is what the globe draws under everything else. A page draws the providers its address names in `tiles`,
+comma-separated, or, when it names none, every offered provider with `ground` set, in their order. A name the server
+does not offer is left out, and the console says so. The providers of the ground draw together, each its own tileset,
+chosen tile by tile at the same screen-space error. Where two cover the same ground both draw, and the surface nearer
+the camera shows; a page that should show one provider's city and not another's names only that one. Cutting one
+provider's tiles away where another's replace them is not part of the globe yet.
+
+**Forwarding.** `GET /tiles/{provider}/{path}` on the app origin forwards to `{upstream}/{path}`. The forwarder takes
+nothing else: another method, a provider not offered, or a path with an empty, `.` or `..` segment answers 404 or 405.
+It keeps the browser's query, drops whatever the browser sent where the provider's credential goes, and puts the
+credential's placeholder there. It passes the browser's `If-None-Match` and `If-Modified-Since` on, and streams the
+answer back with its status, 304 included, `Content-Type`, `Content-Length`, `Content-Encoding`, `Cache-Control`,
+`ETag` and `Last-Modified`. It stores nothing. Its log names the provider and the path of each billed request and of each
+answer the provider refuses, with the status, and never a query or a credential's header.
+
+Each credential is a credential of one of the installation's provider profiles, in OpenShell's custody. The profile's
+binding at the provider's host, in the query parameter or the header the configuration names, lets OpenShell's proxy
+replace the placeholder on the way out, so the real credential never enters the sandbox; a request that carried
+anything else there would be refused before it left. An instance without a provider's profile has no variable for it,
+and the provider is not offered.
+
+#### Provider Kinds
+
+- **`google`** is Google's Map Tiles API. A request without `session` opens a session, which Google bills as a root
+  request. Before forwarding one, the server records one `earth.map_tiles_session` in the usage ledger for the person
+  whose forwarded token came with it; requests in a session are not billed and are not recorded. Google ends a session
+  after some hours and answers `400 INVALID_ARGUMENT` to every request under it. The globe then opens a new session,
+  once for all the requests that failed under the old one, and retries them, so a page left open keeps streaming. Each
+  renewal is a session's opening request, which the forwarder records like the first. The installation's profile for it
+  is `vv-factory-map-tiles`, whose credential goes in `key`.
+- **`static`** is any server of 3D Tiles files that names each file by a lasting URL, such as a city's open data or a scan
+  an installation hosts. Its requests are not billed, and nothing is recorded.
+
+A provider that is asked in another way, such as Cesium ion, which hands out each asset's URL and token from an endpoint
+of its own, is a new kind.
+
+The SDK's `UsageLedger` is built from a Task runtime, which this server does not run, so the server declares its kinds
+and appends its records through core's `UsageStore` with its own database login, the calls `UsageLedger` makes inside. A
+record the ledger refuses refuses the request.
 
 ### Place Search
 
 `find_place` and the app origin's `GET /places?q=…` find places by name or address with Google's Geocoding API,
-`GET https://maps.googleapis.com/maps/api/geocode/json?address=…`, which takes the same key as the tiles: the server
+`GET https://maps.googleapis.com/maps/api/geocode/json?address=…`, which takes the same key as the `google` provider's
+tiles: the server
 sends the placeholder in `GOOGLE_MAPS_API_KEY` as `key`, and the profile `vv-factory-map-tiles` binds it at that route
 as it does at the tiles'. A query is 1 to 200 characters. Google bills each request, so before sending one the server
 records one `earth.geocoding_request` in the usage ledger for the person whose forwarded token came with it; a record
@@ -261,7 +325,7 @@ opens it with its session, and a driver with a Hub bearer. Each message is one o
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `entity` | `id`, and optionally `model` or `shape`, `parent`, `label`, `tint`, `props` | An entity is in the scene, or its description changes |
+| `entity` | `id`, and optionally `model`, `shape` or `tileset`, `parent`, `label`, `tint`, `props` | An entity is in the scene, or its description changes |
 | `pose` | `id`, `t`, and the pose | Where the entity is at the driver's time `t`, in seconds |
 | `remove` | `id` | The entity has left, with its children |
 | `camera` | `name`, `script` | A camera script the scene offers, Rhai source, which replaces a built-in camera of the same name |
@@ -273,6 +337,9 @@ opens it with its session, and a driver with a Hub bearer. Each message is one o
   An entity with neither a model nor a shape is a point, shown by its dot, or an invisible frame a camera looks at.
 - **`shape`** is a line, an area or a volume on the Earth, [below](#shapes). An entity with a shape has no model, no parent
   and no pose: its positions place it.
+- **`tileset`** is the `http` or `https` URL of a 3D Tiles tileset's root file, at most 2,048 bytes, which every page reads
+  as its own person, as it reads a model; see [Tilesets in a scene](#tilesets-in-a-scene). An entity with a tileset has no
+  model, no shape, no parent and no pose: the tileset places itself.
 - **`parent`** is the Earth when it is absent, or another entity's `id`.
 - **`label`** is shown beside the entity's dot.
 - **`tint`** is a colour, `#rrggbb`, that multiplies every colour of the entity's model, colours its dot and is its
@@ -300,8 +367,8 @@ connection closes, its entities leave and the other connections are told. A scen
 placed is forgotten, and nothing is written to disk.
 
 A scene's name is 1 to 64 lowercase letters, digits or `-`, and belongs to the person's tenant: the same name in two tenants
-is two scenes. Joining, feeding or editing a scene takes `earth.globe.view`. A scene holds at most 256 entities and 16 MiB of
-their descriptions. A message is at most 64 KiB, except an `entity` with a shape, at most 1 MiB. A connection with more than
+is two scenes. Joining, feeding or editing a scene takes `earth.globe.view`. A scene holds at most 256 entities, of which at most 16
+are tilesets, and 16 MiB of their descriptions. A message is at most 64 KiB, except an `entity` with a shape, at most 1 MiB. A connection with more than
 1,024 messages or 32 MiB waiting is closed. The server keeps at most 60 poses a second of one entity. Its allowance refills at that rate up to one
 second's worth, so poses that a network delivers together are all kept, and a pose beyond the allowance is dropped.
 
@@ -349,8 +416,8 @@ The script has [Earth's Rhai](#earths-rhai) and these functions on the scene:
 | `remove(id)` | Removes the caller's entity, with its children |
 | `fetch(url)` | The body of a GET of `url`, as text |
 
-An `Entity` read from the scene holds its description and its newest `Pose`. An entity that is not a shape is put with a
-`Pose`; a shape's positions place it. A pose an edit sets carries the server's time.
+An `Entity` read from the scene holds its description and its newest `Pose`. An entity that is neither a shape nor a
+tileset is put with a `Pose`; a shape's positions place it, and a tileset places itself. A pose an edit sets carries the server's time.
 
 An edit is all or nothing. The script reads and changes its own copy of the scene. When it ends without an error the
 server checks every change as it checks a connection's messages, applies them together and tells every page; when the
@@ -432,7 +499,8 @@ A model is Bevy's glTF scene of the file, which the asset server reads from an `
 without the `.meta` file Bevy otherwise asks for first. The file is read once however many entities show it; each entity
 is its own instance of the scene. A tinted entity's instance takes its own copy of each material, with the base colour
 multiplied by the tint in linear light, so textures and shading keep their detail. Its animations do not play. A model the globe cannot read shows nothing, and the
-console says why. Google's tiles carry their own light and are unlit, so the light the globe adds reaches only models: a sun
+console says why. The tiles are drawn unlit, since photorealistic tiles carry their own light, so the light the globe adds reaches only
+models: a sun
 50° above the horizon from the south-east of the floating origin, with ambient light and no shadows.
 
 `GET /models/{url}/model.glb` on the app origin reads a model from its URL, written in the path as unpadded base64url so
@@ -464,6 +532,30 @@ labels shown the frame before, then the entities nearest the camera, so a label 
 left out returns once its box clears the others by 4 pixels, so it does not blink at the edge. A label's box is its drawn
 size, which the page measures when the label's text is first set or changes. An entity with its label draws above the
 dots shown alone, and the selected entity above all, so no dot covers a label.
+
+### Tilesets In A Scene
+
+A scene's tileset is drawn with the ground, by the same crate, at the same screen-space error and within the same budget
+of kept tiles, and it is in the surface view, so shapes on the ground paint it too. It places itself: its root's
+transform puts it on the Earth, as a georeferenced tileset's does. A tileset whose root does not reach the Earth's
+surface shows nothing, and the console says why. Its point, for its dot, its label, a click and the cameras, is the
+centre of its root's bounding volume. Its `tint` colours its dot alone. Removing the entity removes its tiles.
+
+The globe resolves every URI a tileset names against the URL of the file that names it, as 3D Tiles says, and asks for
+the result at `GET /tilesets/{url}/{name}` on the app origin. `{url}` is the file's absolute URL as unpadded base64url,
+and `{name}` is its path's last segment, which the route does not read, so a reader that goes by a file's name sees the
+right one. The route reads each file as [models](#entities-on-the-globe) are read, as the person whose forwarded token
+came with the request: a URL on the installation's Hub with their Hub token and without following redirects, any other
+URL without a token and following its redirects. Every file of the tileset is read that way wherever it is, so a tileset
+in a repository is drawn under each viewer's own rights.
+
+The route passes on the source's status, `Content-Type`, `Content-Length`, `Content-Encoding`, `ETag` and
+`Last-Modified`, and its `Cache-Control` with `private` in place of `public`, since each file was read as one person; an
+answer without one says `private, no-cache`. It passes `If-None-Match` and `If-Modified-Since` on and answers 304 when the
+source does, and it adds `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`. A refusal's status is
+passed on. A failure, or a redirect from the Hub that the token does not follow, is 502, and a file on the Hub where this
+instance exchanges no tokens is 503. The installation's network policy decides which hosts Earth's sandbox reaches, as it
+does for models.
 
 ### Shapes On The Globe
 
@@ -591,9 +683,9 @@ page is one program built on it:
 
 ```rust
 App::new()
-    .add_plugins(EarthSources::new(tiles, models)) // before Bevy's asset plugin
+    .add_plugins(EarthSources::new(tiles, content)) // before Bevy's asset plugin
     .add_plugins(DefaultPlugins.set(WindowPlugin { primary_window: Some(Window { canvas, .. }), .. }))
-    .add_plugins(EarthPlugin { view })
+    .add_plugins(EarthPlugin { view, ground })
 ```
 
 **What the host owns.** The host builds the `App`: its window and canvas, `DefaultPlugins` with WebGPU, and everything
@@ -604,7 +696,9 @@ moves to a new Bevy release when its tile crate does.
 
 - the window's 3D camera, marked `EarthCamera`, with its projection, its placement over the floating origin and its
   controls, and the [surface view](#shapes-on-the-globe), a second `Camera3d` that draws into a texture;
-- the tiles, the sky, the sun and ambient light that models see;
+- the tiles: the providers `ground` names, or every provider with `ground` set when it names none, and a scene's
+  tilesets;
+- the sky, the sun and ambient light that models see;
 - the scene's entities and shapes, and the camera scripts.
 
 The host adds no other 3D camera to the window, and finds the globe's camera by `EarthCamera`, not by `Camera3d`. A
@@ -625,18 +719,20 @@ adds what belongs to the page:
 
 A host gets none of these, and Earth opens no connection for it.
 
-**Sources.** `EarthSources::new(tiles, models)` names two URLs:
+**Sources.** `EarthSources::new(tiles, content)` names two URLs:
 
-- `tiles` is where `v1/3dtiles/root.json` and the tileset's absolute paths resolve: a forwarder that adds the key, as
+- `tiles` is where the providers' list and `{provider}/…` resolve: a forwarder that adds each provider's credential, as
   the app origin's `/tiles` does.
-- `models` is where `models/{url}/model.glb` resolves, as the app origin's root does.
+- `content` is where `models/{url}/model.glb` and `tilesets/{url}/{name}` resolve, as the app origin's root does.
 
-The browser never holds a key. `EarthSources` registers the models' asset source, so it comes before `DefaultPlugins`.
+The browser never holds a credential. `EarthSources` registers the models' asset source, so it comes before
+`DefaultPlugins`.
 
 - **The first host,** `crates/earth-viewer/examples/embedded`, is served at `/embedded/` on the app origin, beside Earth's
-  page, so both URLs are its own origin: the forwarder that holds the key, and the model route that reads a model as the
-  signed-in person. `openshell/run` builds it with the page, and `local_globe` serves the same files.
-- **A host on another origin** serves its own forwarder and model route with the same paths and answers them with CORS.
+  page, so both URLs are its own origin: the forwarder that holds the credentials, and the routes that read a model or a
+  tileset as the signed-in person. `openshell/run` builds it with the page, and `local_globe` serves the same files.
+- **A host on another origin** serves its own forwarder and its own model and tileset routes with the same paths and
+  answers them with CORS.
 
 **Geographic anchors.** An entity with `GeoAnchor { lat, lon, height }` is the east-north-up frame at that point:
 Bevy's axes there, x east, y up and −z north, in metres, the height above the WGS84 ellipsoid.
@@ -693,8 +789,8 @@ time shown:
   free camera.
 - `ActiveCamera` says which camera runs.
 - `Scene` gives each entity's `id` and its pose this frame, in ECEF.
-- `EarthStatus` gives the globe's state: started, opening, streaming, ready or failed. It is failed when the root tileset
-  cannot be opened: its request failed or it was not a tileset.
+- `EarthStatus` gives the globe's state: started, opening, streaming, ready or failed. It is failed when no root tileset
+  of the ground can be opened. `TilesetStatus` gives each tileset's own state, by its provider or its entity's `id`.
 - `WorldFrame` gives the floating origin, to read a world position as a place on the Earth.
 
 The scene's state is the library's `entities` module: descriptions, poses, the display clock, retention, replacement
@@ -728,7 +824,7 @@ into a scene with `edit_scene`, and gives Earth's Rhai:
 | Feature | Holds | Depends on |
 |---|---|---|
 | `contract` | `View`, `ViewLink`, `OpenViewRequest`, `EditSceneRequest`, `SceneEdit`, `EarthResource`, `EarthPermission` | `veoveo-types`, the SDK's `contract` feature, Serde and Schemars |
-| `server` (default) | The hosted server, the App, the globe's files, the forwarder, the place search, the scenes and their edits, an edit's fetches, the models, the usage records, the embedded skills and the binary | The SDK's `server` feature, core's store, usage ledger and skills, `earth-scene` with its `script` feature, Rhai, axum with WebSockets, tower-http, reqwest and rmcp |
+| `server` (default) | The hosted server, the App, the globe's files, the tile providers and their forwarder, a scene's tilesets, the place search, the scenes and their edits, an edit's fetches, the models, the usage records, the embedded skills and the binary | The SDK's `server` feature, core's store, usage ledger and skills, `earth-scene` with its `script` feature, Rhai, axum with WebSockets, tower-http, reqwest and rmcp |
 
 `crates/earth-viewer` is a library and the page's binary. The scene's state, the cameras, the geodesy, the labels, the
 timing and the shapes' meshes build on any target and are tested there. The globe, the page and the `embedded` example
@@ -741,7 +837,8 @@ are built for `wasm32-unknown-unknown`; on any other target the binary and the e
 | `contract` | The public types a consumer compiles against |
 | `mcp` | The typed ready routes, the App, checked setup and registration declaration |
 | `globe` | The app origin's router: the globe's files and the forwarder |
-| `tiles` | The forwarder and its usage records |
+| `tiles` | The tile providers: their configuration, the forwarder and its usage records |
+| `tilesets` | A scene's tilesets, each file read from its URL as the person |
 | `places` | The place search and its usage records |
 | `scenes` | The scenes' channels and what each scene keeps in memory |
 | `edit` | `edit_scene`: a script run against a copy of a scene, and its changes applied together |
@@ -761,7 +858,9 @@ deletes it, and the Hub's existing orphan grace applies.
 Required `VEOVEO_DEPLOYMENT_ID` (`--deployment-id`) is a trusted-allocated UUIDv7 shared by registration and forwarded-token
 trust. `--describe-registration` needs only that ID, `--public-base-url` and `--key-directory`, writes native public
 ClientMetadata and exits before telemetry, Hub or database startup. `VEOVEO_GLOBE_DIRECTORY` names the globe's built files;
-`GOOGLE_MAPS_API_KEY` is the placeholder the provider profile gives the sandbox.
+`VEOVEO_EARTH_TILE_PROVIDERS` names the [tile providers](#tile-providers)' configuration. Each provider's credential is
+the placeholder its profile gives the sandbox, in the variable the configuration names; `GOOGLE_MAPS_API_KEY` is also
+the place search's.
 
 ## Factory
 
@@ -773,9 +872,12 @@ and run it. The repository owns these paths, versioned with each branch:
 |---|---|
 | `openshell/image/` | The environment image: Rust with the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.129, the release the lock pins. It runs as UID 10001, and its caches live under `/sandbox` |
 | `openshell/run` | Builds the globe into `target/globe/` and the server, then `exec`s the server with the globe's directory and the key directory under `/sandbox/state` |
-| `openshell/providers.yaml` | Requests `vv-factory-map-tiles`, the installation's Map Tiles provider |
+| `openshell/providers.yaml` | Requests each tile provider's profile: `vv-factory-map-tiles` for `google`, which the place search shares |
+| `openshell/tile-providers.toml` | The [tile providers](#tile-providers) the server offers |
 
-The installation's base policy admits `tile.googleapis.com` on 443, so the branch adds no network rule. The installation
+The installation's base policy admits `tile.googleapis.com` on 443. Another provider's host, or a host a scene's tileset
+is read from, is admitted by the installation's network policy as any host Earth reads is, and the branch adds no
+network rule. The installation
 owns the profile, the provider that holds the key in the factory workspace and the control plane's grant of the provider to
 this repository; the [installation design](https://github.com/VeoveoAI/veoveo-template-installation/blob/main/DESIGN.md#policies-and-providers)
 describes each. The root `Dockerfile` stays the check build.
@@ -783,25 +885,26 @@ describes each. The root `Dockerfile` stays the check build.
 ## Persistence
 
 The server has no tables. Its schema `earth` exists because the Hub makes one for each registration, and holds nothing.
-Its usage records live in core's usage ledger under core's retention. Nothing the forwarder carries is stored.
+Its usage records live in core's usage ledger under core's retention. Nothing the forwarder or the tileset route carries is stored.
 
 ## Qualification
 
 | Test | Holds |
 |---|---|
-| `src/contract` unit tests | View admission at every bound, the globe's query from a view, and typed address round trips |
+| `src/contract` unit tests | View admission at every bound, the globe's query from a view with its scene and the ground's providers, and typed address round trips |
 | `src/mcp` unit tests | Ready route and embedded document construction, the app origin's declaration, and instructions that name every skill |
-| `src/tiles` unit tests | The upstream URL from a request: the path kept under `/v1/3dtiles/`, the browser's `key` dropped, the placeholder added, `session` kept; refusals of other paths and methods; whether a request opens a session |
+| `src/tiles` unit tests | The configuration: a name used twice, an unknown kind, an upstream that is not `https` and a credential with neither `query` nor `header` refused, and a provider whose variable is absent not offered; each kind's upstream URL from a request: the path kept under its provider, whatever the browser sent where the credential goes dropped and the placeholder put there, `session` kept; refusals of other paths, methods, providers and dot segments; whether a request opens a `google` session |
 | `src/globe` unit tests | The page, its files and their gzip copies at the origin's root, with `no-cache` |
-| `tests/mcp.rs` | Discovery, permission refusals, `open_view`'s link with and without a scene, the App's document and its tool link, the registration's app origin, and a skills manifest that names exactly the files under `skills/fly-earth/` and `skills/draw-earth/`, each with the size and SHA-256 of the text a read answers |
-| `tests/forwarder.rs` | The forwarder behind the SDK's authentication against a local stand-in for Google: the browser's `key` dropped and the placeholder added, `session` kept, the answer streamed back, one usage record, for the test user, for a session's opening request and none inside it, refusals that reach nothing, no forwarding without a token, and 503 without the provider. An in-memory ledger stands in for the database |
+| `tests/mcp.rs` | Discovery, permission refusals, `open_view`'s link with and without a scene and the ground's providers, the App's document and its tool link, the registration's app origin, and a skills manifest that names exactly the files under `skills/fly-earth/` and `skills/draw-earth/`, each with the size and SHA-256 of the text a read answers |
+| `tests/forwarder.rs` | The forwarder behind the SDK's authentication against local stand-ins for two providers at once, a `google` one and a `static` one with its credential in a header: each request reaches its own provider with its own placeholder and without what the browser sent there, `session` kept, the answer streamed back with its `Cache-Control`, `ETag` and `Last-Modified`, `If-None-Match` and `If-Modified-Since` passed on and a 304 passed back; one usage record, for the test user, for a `google` session's opening request and none inside it or for the `static` provider; refusals that reach nothing; no forwarding without a token; `/tiles/` naming only the providers offered, and 404 for one not offered. An in-memory ledger stands in for the database |
+| `tests/tilesets.rs` | A scene's tileset against the SDK's in-process Hub and a local stand-in for another host: a tileset and its files on the Hub read with the person's forwarded token exchanged for a Hub token, and the Hub's redirect not followed; elsewhere read without a token, redirects followed and queries kept; each file's status, type, `ETag` and `Last-Modified` passed on, `Cache-Control` made `private`, and 304 for a conditional request the source answers so; `nosniff` and `sandbox`; a refusal's status passed on; a path that names no URL and a request without a token reach nothing |
 | `src/fetch` unit tests | Only `http` and `https` URLs; any URL's body comes back, its redirects followed, and a refusal, a host that does not answer and a body over its bound come back as errors with what answered; only the Hub's own URLs carry the token, and the Hub's redirect elsewhere is not followed |
 | `src/edit` unit tests | Every example in the `draw-earth` skill runs as written, its URLs answered with the Natural Earth files, and the skill names no repository's id, no `lore` and no Hub; a dataset's features put by their names and one that cannot draw left out; a script's puts and removals of `Entity`s applied together and read back as `Entity`s by `get` and `entities`; a map is not an `Entity`; a failing script, an edit of a driver's entity or a refused shape leaves the scene as it was; the error's line and column; another person's edit cannot change the caller's entities; a script over its operations is stopped; fetches counted against their bound, and a fetch's failure the script's |
-| `src/scenes` unit tests | An entity belongs to the connection or the person that placed it; a scene with an edit's entities outlives its connections; a description over the scene's bytes is refused; a pose's kind follows the entity's parent; a removal takes the children and their unsent poses; no entity becomes its own ancestor; poses that arrive together are kept up to a second's allowance, and the allowance refills; a joining page hears cameras, then parents before children |
+| `src/scenes` unit tests | An entity belongs to the connection or the person that placed it; a seventeenth tileset is refused; a scene with an edit's entities outlives its connections; a description over the scene's bytes is refused; a pose's kind follows the entity's parent; a removal takes the children and their unsent poses; no entity becomes its own ancestor; poses that arrive together are kept up to a second's allowance, and the allowance refills; a joining page hears cameras, then parents before children |
 | `tests/scenes.rs` | A scene's channel over real WebSockets behind the SDK's authentication: no token, no channel; a bad name refused; a driver's entity and newest pose reach a page that joins later and later poses follow; a page cannot move the driver's entity and hears why; a camera script reaches the others; another scene hears nothing; the driver's leaving removes its entity and the camera stays; an `edit_scene` call's shapes and points reach a page already joined and one that joins later, and stay after every connection closes |
 | `tests/models.rs` | Models against the SDK's in-process Hub and a local stand-in for another host: a model on the Hub read with the person's forwarded token exchanged for a Hub token, and the Hub's redirect not followed; a model elsewhere read without a token, its redirect followed and its query kept; each served as `model/gltf-binary` with the source's `ETag`, `nosniff` and `sandbox`, and 304 for an `If-None-Match` the source answers so; a refusal's status passed on; a path that names no URL and a request without a token reach nothing |
 | `crates/earth-drive` unit tests | The pauses between failed joins double from a second up to 30 seconds; the example flight circles its centre at its radius and speed, heading along the circle and banked into the turn, with the model it was given or none; the swarm flies sixteen aircraft on two tinted sides, every pose valid, each within 1.9 km of its side's centre and none within 60 m of another over five minutes; a script that does not compile, names a bad id, runs over its operations or places an entity out of bounds is refused with its cause |
-| `crates/earth-scene` unit tests | Every message read back as it was sent, a tint in lowercase, every bound refused, a model's URL read back from its path on the app origin and only an `http` or `https` URL taken, and the measures along the Earth, all with `arbitrary_precision` on; every shape type read back; Natural Earth's Stockholm County read as it is on the ground, refused as an `absolute` area without heights and read as a volume; open and short rings, short lines, a volume on the ground, a line as a volume, a fourth number in a position, an unknown field or type and a shape beyond 80° refused; a shape with a model or a parent refused; only an `entity` with a shape longer than 64 KiB |
+| `crates/earth-scene` unit tests | Every message read back as it was sent, an `entity` with a `tileset` among them and one with a tileset and a model, a shape, a parent or a pose refused, a tint in lowercase, every bound refused, a model's URL read back from its path on the app origin and only an `http` or `https` URL taken, and the measures along the Earth, all with `arbitrary_precision` on; every shape type read back; Natural Earth's Stockholm County read as it is on the ground, refused as an `absolute` area without heights and read as a volume; open and short rings, short lines, a volume on the ground, a line as a volume, a fourth number in a position, an unknown field or type and a shape beyond 80° refused; a shape with a model or a parent refused; only an `entity` with a shape longer than 64 KiB |
 | `crates/earth-scene` script tests | Earth's Rhai is typed: positions and the measures; each shape builder's `Shape`, its fields and `problem`, and only `Position`s making one; Natural Earth's Stockholm County as a typed `Feature` drawn on the ground and not in the air; Fiji across the antimeridian and Russia and Sweden saying whether they draw; Natural Earth's five Nordic capitals as `Point`s with slugs for ids; every form of GeoJSON as features, `MultiPoint` and `GeometryCollection` split, a null geometry, an open ring's `problem` and simplestyle's tint; `simplify` and `combine`; an `Entity` checked where each field is set; values that are not data refused |
 | `crates/earth-viewer` attitude tests | Heading turns an entity's front from north to east with its top up; pitch raises the front and roll drops the right side; heading, pitch and roll read back from their rotation; a camera looks where its heading and pitch say, as the globe's own look-at does; a child turns within its parent |
 | `crates/earth-viewer` camera tests | The built-in scripts, run in Rhai: each is offered for an entity with a mount and none without a selection; `follow` keeps its entity at the centre from behind and level; `mount` rides its entity, roll included, with the mount's field of view; `tower` stays put and turns to its entity, and hands the camera back when the entity leaves; `orbit` keeps north where it is; a script reads a `Scene`, `SeenEntity`s and an `Input` as Earth's types; a script that runs over, puts the camera out of bounds or returns anything but a `Camera` ends, and one that does not compile is refused |
@@ -812,6 +915,6 @@ ground draw within 40,000 triangles' worth of columns and 20,000 parts, Russia w
 ones; halving keeps every edge within its length and the area whole; Stockholm County's footprint holds every position and meets tiles at its edge
 and not Gothenburg's; a line's box holds the points within its width and between its ends; an absolute area, line and volume put their vertices at their altitudes, and a circle's ring at its radius |
 | `crates/earth-viewer` entities tests | A host's own feed under `SceneClock::At`: two entities with models fed 20 seconds of poses, one shown within 1 cm of where its producer put it between two poses, a follow camera on it 120 m behind, a held time that holds both while the wheel still zooms, a seek forward without the other that keeps the first's model, despawns the other's and starts the follow camera again behind its entity, a seek back that brings the other with a new model, and a seek without the followed entity that hands the camera back; 1,024 poses held and each one past them dropped with a warning, a pose out of order placed in order and one at a held `t` replacing it; a held time holding every entity and a moved time moving each by the distance its producer flew; a pose out of bounds and an entity that is its own parent refused with warnings when built in memory, and a replacement holding such a description keeping nothing of it; a replacement keeping a model only where the model and tint stay; under `Arrival`, 5 seconds kept and a pose back in time starting the entity over; a resume after 60 seconds hidden showing the moving entity within 1 cm of its newest pose at once and of its live poses after, keeping its model and a still entity's pose |
-| `crates/earth-viewer` unit tests | Geodetic and ECEF round trips from the ground to orbit, an anchor's axes east, up and south and its plane `d²/2R` off the ground at 1 and 10 km, the ellipsoid and sphere intersections, a view through the pose and back, and each control's invariant: a spin keeps the grabbed point under the pointer, a zoom stops short of its target and below the ceiling, a zoom toward a point off centre keeps north, the pitch, the level horizon and the point under the pointer from 8,000 km, 100 km and 1 km, a tilt keeps its distance and stays above the horizon, a look turns in place with the horizon level |
+| `crates/earth-viewer` unit tests | The ground from a page's `tiles`, a name not offered left out, and the default ground when it names none; a tileset's URIs resolved against the file that names them, `..` segments and absolute URLs included, and mapped to `/tilesets/{url}/{name}`; geodetic and ECEF round trips from the ground to orbit, an anchor's axes east, up and south and its plane `d²/2R` off the ground at 1 and 10 km, the ellipsoid and sphere intersections, a view through the pose and back, and each control's invariant: a spin keeps the grabbed point under the pointer, a zoom stops short of its target and below the ceiling, a zoom toward a point off centre keeps north, the pitch, the level horizon and the point under the pointer from 8,000 km, 100 km and 1 km, a tilt keeps its distance and stays above the horizon, a look turns in place with the horizon level |
 | `crates/earth-viewer/examples/embedded` | Not a test: the first host, a Bevy app of its own with a marker on a `GeoAnchor`, two RQ-180 aircraft from Lore, red and blue, that it feeds in memory on its own clock, play, pause, seek and follow, and a panel that clears `EarthInput`; built for the browser with the page and served at `/embedded/` beside it, it reports to the console twice a second what it shows and `EarthStatus` |
 | `examples/local_globe.rs` | Not a test: the app origin on `http://localhost:8809` behind the SDK's authentication with the test Hub's tokens, for a developer's own key on their own machine; it exchanges no tokens, so a model or a fetch reads any URL but the Hub's |
