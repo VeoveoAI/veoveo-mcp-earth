@@ -20,13 +20,13 @@ veoveo-types = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "559157c
 veoveo-usage = { git = "https://github.com/VeoveoAI/veoveo-core", rev = "559157ce1223890edf94b581446b611431d9b0a1" }
 # The Rust SDK for Veoveo MCP servers: the contract feature for declarations, the server
 # feature for hosting, registration and the forwarded identity.
-veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "ed2a4f420b88c1eef89ed3b2fc7f730efcb48316", default-features = false }
+veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "8c9e3dbff2a8ecc2dda53217d63cd2813480208a", default-features = false }
 # The SDK's command line, for the person's own sign-in that drivers use.
-veoveo-hub-sdk-cli = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "ed2a4f420b88c1eef89ed3b2fc7f730efcb48316" }
+veoveo-hub-sdk-cli = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "8c9e3dbff2a8ecc2dda53217d63cd2813480208a" }
 
 # The shared observation/recording contract and caller-bound Artifact download.
-veoveo-mcp-sim = { git = "https://github.com/VeoveoAI/veoveo-mcp-sim", rev = "2757e41f659ff011bf9769d0a26c83ae3dcaaa11", default-features = false, features = ["contract"] }
-veoveo-mcp-artifact = { git = "https://github.com/VeoveoAI/veoveo-mcp-artifact", rev = "b447fc93dc4c7cb4e1bb80b196b2d3bfa9b1fe06", default-features = false }
+veoveo-mcp-sim = { git = "https://github.com/VeoveoAI/veoveo-mcp-sim", rev = "2b4190f067b19acf7d0685582d87b7a8c916fade", default-features = false, features = ["contract"] }
+veoveo-mcp-artifact = { git = "https://github.com/VeoveoAI/veoveo-mcp-artifact", rev = "a7687a9653a03bc1e331d80c6989db6a39c1d3e4", default-features = false }
 
 # The App's look and its bridge.
 veoveo-hub-ui = { git = "https://github.com/VeoveoAI/veoveo-hub-ui", rev = "04e6d21c475e1ac15c898af0e7ee0349b16e61f6" }
