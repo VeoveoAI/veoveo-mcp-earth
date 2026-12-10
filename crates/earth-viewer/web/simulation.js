@@ -29,7 +29,13 @@ export async function prepareSimulation() {
   play.addEventListener("click", () => { window.earthSimulationCommand = "play"; });
   if (recording) {
     const response = await fetch(`/simulation/recordings/${recording}`, { cache: "no-store" });
-    if (!response.ok) throw new Error("This geographic recording could not be opened.");
+    if (!response.ok) {
+      if (response.status === 422 && (await response.json().catch(() => null))?.code === "local_frame") {
+        status.textContent = "This recording uses local metres. Open it in the local Bevy viewer.";
+        return;
+      }
+      throw new Error("This geographic recording could not be opened.");
+    }
     window.earthSimulationData = await response.text();
     window.earthSimulationMode = "replay";
     controls.hidden = false;

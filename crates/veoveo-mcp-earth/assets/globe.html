@@ -46,7 +46,9 @@
   // The whole Earth, when nothing names a place.
   const WHOLE_EARTH = { lat: 20, lon: 0, range: 20000000, heading: 0, pitch: -90 };
   let asked = null;
-  let link = null;
+  let simulation = null;
+  let selection = 0;
+  let invalidSimulation = false;
   let simulationRun = null;
   let pendingCommand;
   let commandBusy = false;
@@ -71,55 +73,117 @@
     $("fields").hidden = false;
   };
   const number = (value) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
-  // A host hands the arguments of the call that opened this App, or the query of its
-  // page; both are a stranger's text, so only the view's numbers and a scene's name are
-  // taken.
+  // Host tool input and page query values are both untrusted.
   const admit = (args) => {
     if (!args || typeof args !== "object") return null;
     const view = {};
     for (const key of ["lat", "lon", "alt", "range", "heading", "pitch"]) {
-      const value = number(typeof args[key] === "string" ? Number(args[key]) : args[key]);
+      const value = number(typeof args[key] === "string" && args[key].trim() ? Number(args[key]) : args[key]);
       if (value !== undefined) view[key] = value;
     }
     if (typeof args.scene === "string" && /^[a-z0-9-]{1,64}$/.test(args.scene)) view.scene = args.scene;
     return view.lat !== undefined && view.lon !== undefined ? view : null;
   };
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  const simulationInput = (args) => {
+    const keys = Object.keys(args ?? {});
+    if (!keys.some((key) => key === "run" || key === "recording")) return null;
+    const [kind] = keys;
+    const id = args[kind];
+    return keys.length === 1 && typeof id === "string" && uuid.test(id) ? { kind, id } : false;
+  };
+  const sameSimulation = (a, b) => a?.kind === b?.kind && a?.id === b?.id;
+  const resultSource = (result) => simulationInput(result?.source);
+  const simulationUrl = (result, selected) => {
+    if (!result || result.app !== "ui://earth/globe" || !sameSimulation(resultSource(result), selected)) return null;
+    try {
+      const url = new URL(result.url);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+          url.hash || url.pathname !== "/" || url.searchParams.size !== 1 ||
+          url.searchParams.get(selected.kind) !== selected.id) return null;
+      return url.href;
+    } catch { return null; }
+  };
+  const showSimulation = () => {
+    const live = simulation?.kind === "run";
+    $("place").textContent = live ? "Live simulation" : "Sim recording";
+    $("fields").hidden = true;
+    $("open").textContent = live ? "Follow in Earth" : "Replay in Earth";
+    $("reroute").hidden = !simulationRun;
+  };
+  const selectInput = (args) => {
+    const nextSimulation = simulationInput(args);
+    const nextView = nextSimulation === null ? admit(args) : null;
+    const invalid = nextSimulation === false;
+    if (invalid === invalidSimulation && sameSimulation(nextSimulation || null, simulation) &&
+        JSON.stringify(nextView) === JSON.stringify(asked)) return;
+    ++selection;
+    asked = nextView;
+    simulation = nextSimulation || null;
+    invalidSimulation = invalid;
+    simulationRun = null;
+    pendingCommand = undefined;
+    commandBusy = false;
+    $("reroute").hidden = true;
+    $("reroute").querySelector("button").disabled = false;
+    $("command-status").hidden = true;
+    $("command-status").textContent = "";
+    $("open").disabled = invalidSimulation;
+    $("status").textContent = invalidSimulation ? "Choose one valid simulation run or recording." : "";
+    if (simulation) {
+      showSimulation();
+    } else {
+      $("open").textContent = "Open the globe";
+      if (asked) show({ heading: 0, pitch: -45, range: 1500, ...asked }, asked.scene);
+      else {
+        $("place").textContent = "The whole Earth";
+        $("fields").hidden = true;
+      }
+    }
+  };
   window.addEventListener("message", (event) => {
     if (event.source !== window.parent) return;
     const message = event.data;
     if (!message || message.jsonrpc !== "2.0") return;
-    if (message.method === "ui/notifications/tool-input") {
-      asked = admit(message.params && message.params.arguments) || asked;
-      if (asked) show({ heading: 0, pitch: -45, range: 1500, ...asked }, asked.scene);
+    if (message.method === "ui/notifications/tool-input") selectInput(message.params?.arguments);
+    if (message.method !== "ui/notifications/tool-result" || message.params?.isError) return;
+    const result = message.params?.structuredContent;
+    const source = resultSource(result);
+    if (!selection && source && simulationUrl(result, source)) {
+      selectInput(result.source);
     }
-    if (message.method === "ui/notifications/tool-result") {
-      const result = message.params && message.params.structuredContent;
-      if (result && typeof result.url === "string" && result.view) {
-        link = result;
+    if (simulation && simulationUrl(result, simulation)) {
+      simulationRun = simulation.kind === "run" ? simulation.id : null;
+      showSimulation();
+    } else if (!simulation && !invalidSimulation && result?.view &&
+        ((!asked && !selection) || (asked?.lat === result.view.lat && asked?.lon === result.view.lon &&
+          (asked.scene ?? null) === (result.scene ?? null)))) {
+      const view = admit({ ...result.view, scene: result.scene });
+      if (view) {
+        asked = view;
         show(result.view, result.scene);
-      } else if (result && typeof result.url === "string" && result.source) {
-        link = result;
-        simulationRun = typeof result.source.run === "string" ? result.source.run : null;
-        pendingCommand = undefined;
-        $("place").textContent = simulationRun ? `Live simulation ${simulationRun}` : "Sim recording";
-        $("fields").hidden = true;
-        $("open").textContent = simulationRun ? "Follow in Earth" : "Replay in Earth";
-        $("reroute").hidden = !simulationRun;
       }
     }
   });
   $("open").addEventListener("click", async () => {
+    if ($("open").disabled || invalidSimulation) return;
+    const selected = simulation, generation = selection;
     $("open").disabled = true;
-    $("status").textContent = "Opening the globe…";
+    $("status").textContent = selected ? "Opening the simulation…" : "Opening the globe…";
     try {
-      if (!link) link = await veoveoApp.tool("open_view", asked || WHOLE_EARTH);
-      show(link.view, link.scene);
-      await veoveoApp.openLink(link.url);
-      $("status").textContent = "";
+      const result = selected
+        ? await veoveoApp.tool("open_simulation", { [selected.kind]: selected.id })
+        : await veoveoApp.tool("open_view", asked || WHOLE_EARTH);
+      if (generation !== selection) return;
+      const url = selected ? simulationUrl(result, selected) : result?.url;
+      if (!url) throw new Error("The current selection could not be opened.");
+      if (!selected) show(result.view, result.scene);
+      await veoveoApp.openLink(url);
+      if (generation === selection) $("status").textContent = "";
     } catch (error) {
-      $("status").textContent = String(error.message || error);
+      if (generation === selection) $("status").textContent = String(error.message || error);
     } finally {
-      $("open").disabled = false;
+      if (generation === selection) $("open").disabled = false;
     }
   });
   $("reroute").addEventListener("submit", async (event) => {
@@ -131,6 +195,7 @@
     const key = JSON.stringify(base);
     if (pendingCommand?.key !== key) pendingCommand = { key, args: { ...base, commandId: crypto.randomUUID() } };
     const sent = pendingCommand;
+    const generation = selection;
     const status = $("command-status");
     status.hidden = false;
     status.textContent = "Waiting for the solver…";
@@ -138,16 +203,19 @@
     form.querySelector("button").disabled = true;
     try {
       const receipt = await veoveoApp.tool("reroute_simulation", sent.args);
+      if (generation !== selection) return;
       if (receipt.commandId !== sent.args.commandId) throw new Error("No matching solver confirmation arrived. Try again.");
       if (pendingCommand === sent) {
         status.textContent = `Rerouted ${receipt.entity} at tick ${receipt.effectiveTick}.`;
         pendingCommand = undefined;
       }
     } catch (error) {
-      status.textContent = error.message || "This run could not be rerouted.";
+      if (generation === selection) status.textContent = error.message || "This run could not be rerouted.";
     } finally {
-      commandBusy = false;
-      form.querySelector("button").disabled = false;
+      if (generation === selection) {
+        commandBusy = false;
+        form.querySelector("button").disabled = false;
+      }
     }
   });
   veoveoApp.connect("earth-globe").catch((error) => {

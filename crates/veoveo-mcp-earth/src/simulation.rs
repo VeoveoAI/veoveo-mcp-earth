@@ -67,7 +67,7 @@ async fn recording(
 ) -> Result<Response, StatusCode> {
     let caller = source.caller(&identity, &bearer)?;
     let artifacts = ArtifactClient::new(caller, source.http);
-    let download = tokio::time::timeout(Duration::from_secs(30), async {
+    let (download, geographic) = tokio::time::timeout(Duration::from_secs(30), async {
         let download = artifacts
             .download(artifact)
             .await
@@ -85,13 +85,17 @@ async fn recording(
             .await
             .map_err(|_| StatusCode::BAD_GATEWAY)?;
         let replay = Replay::read(&bytes).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
-        if replay.geographic_anchor.is_none() {
-            return Err(StatusCode::UNPROCESSABLE_ENTITY);
-        }
-        Ok(bytes)
+        Ok((bytes, replay.geographic_anchor.is_some()))
     })
     .await
     .map_err(|_| StatusCode::GATEWAY_TIMEOUT)??;
+    if !geographic {
+        return Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({"code": "local_frame"})),
+        )
+            .into_response());
+    }
     Ok((
         [
             (header::CONTENT_TYPE, "application/json"),

@@ -703,6 +703,17 @@ time shown:
 
 #### Private simulation views
 
+The Earth App accepts a single canonical `run` or `recording` ID from the
+host's App query arguments or tool input. The button calls its own
+`open_simulation` route through the App bridge, verifies that the returned
+link names the selected ID, and opens Earth's authenticated app origin.
+Selection changes abandon older results and clear stale live reroute state.
+The normal map viewpoint link is separate from the simulation link. A valid
+local-metre run without a geographic anchor cannot be placed on the globe;
+it remains playable in the local Sim viewer. Earth identifies this case for
+a retained recording only after the caller's Artifact read and typed replay
+validation. Access refusals keep their ordinary opaque behavior.
+
 A geographic Sim run can be followed or replayed on Earth's authenticated
 app origin. Open `/?run={task}` using the run UUID from the Sim live resource
 in `tasks/get`, or `/?recording={artifact}` using the pose recording's Artifact

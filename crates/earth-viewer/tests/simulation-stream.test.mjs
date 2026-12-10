@@ -264,3 +264,34 @@ test("a reconnect never dispatches a pending command but an explicit retry retai
   assert.equal(requests.length, 2);
   assert.deepEqual(requests[0], requests[1]);
 });
+
+test("an authorized retained local frame points to desktop without enabling geographic playback", async (t) => {
+  const status = {};
+  const controls = { hidden: true };
+  const globals = {
+    location: { search: `?recording=${run}` },
+    document: { getElementById: (id) => ({
+      simulation: new EventTarget(), "simulation-status": status, "simulation-controls": controls,
+      "simulation-seek": new EventTarget(), "simulation-play": new EventTarget(),
+      "simulation-delivery": new EventTarget(),
+    })[id] },
+    fetch: async (url, options) => {
+      assert.equal(url, `/simulation/recordings/${run}`);
+      assert.deepEqual(options, { cache: "no-store" });
+      return new Response('{"code":"local_frame"}', {
+        status: 422, headers: { "content-type": "application/json" },
+      });
+    },
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => {
+      if (prior) Object.defineProperty(globalThis, key, prior);
+      else delete globalThis[key];
+    });
+  }
+  await prepareSimulation();
+  assert.equal(controls.hidden, true);
+  assert.match(status.textContent, /local metres.*local Bevy viewer/);
+});
