@@ -5,7 +5,7 @@ import { prepareSimulation } from "../web/simulation.js";
 const run = "01234567-89ab-cdef-0123-456789abcdef";
 const other = "01234567-89ab-cdef-0123-456789abcdee";
 
-async function open(t) {
+async function open(t, initial = {}) {
   const select = {
     value: "",
     replaceChildren(...options) { this.value = options[0]?.value ?? ""; },
@@ -77,13 +77,14 @@ async function open(t) {
     }
   });
   const ready = prepareSimulation();
-  const frame = (tick, invocation = run) => {
+  const frame = (tick, invocation = run, extra = {}) => {
     stream.message({
       run: invocation, state: "advancing", geographicAnchor: { latitude: 4 },
       lastTick: tick, frames: [{ tick }], vehicles: [{ entity: "cart", deliveredTick: null }],
+      ...extra,
     });
   };
-  frame(10);
+  frame(10, run, initial);
   await ready;
   return { browser, stream, controls, status, form, button, frame, Stream };
 }
@@ -143,6 +144,26 @@ test("a disconnect during Wasm startup keeps a private bootstrap without confirm
   assert.equal(controls.hidden, false);
   assert.equal(browser.earthSimulationReconnecting, false);
   assert.equal(browser.earthSimulationBootstrap, undefined);
+});
+
+test("the live stream stays available after the typed viewer rejects its first snapshot", async (t) => {
+  const { browser, stream, controls, form, frame, Stream } = await open(t, {
+    frames: [{ tick: 10, poses: [] }],
+  });
+  // The viewer took the first snapshot and rejected its incomplete root table.
+  browser.earthSimulationData = undefined;
+  browser.earthSimulationBootstrap = undefined;
+  assert.equal(browser.earthSimulationMode, "live");
+  assert.equal(controls.hidden, true);
+  assert.equal(form.hidden, true);
+
+  frame(11);
+  assert.equal(stream.readyState, Stream.OPEN);
+  assert.equal(JSON.parse(browser.earthSimulationData).lastTick, 11);
+  assert.equal(controls.hidden, true);
+  browser.earthSimulationAccepted(run, 11);
+  assert.equal(controls.hidden, false);
+  assert.equal(form.hidden, false);
 });
 
 test("permanent refusal during Wasm startup purges the bootstrap as well as the live frame", async (t) => {

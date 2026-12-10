@@ -66,9 +66,7 @@ pub fn run() {
         )
         .add_plugins(EarthPlugin { view })
         .add_plugins(PagePlugin);
-    if let Some(simulation) = simulation {
-        simulation.install(&mut app);
-    }
+    crate::simulation::SimulationView::install(&mut app, simulation);
     app.run();
 }
 

@@ -4,6 +4,11 @@ use veoveo_mcp_sim::api::live::{NEXUS_FRAME, ObservationState, RunObservations};
 // Sim's observation resource retains at most two seconds at 60 ticks per second.
 const SIM_WINDOW_FRAMES: usize = 120;
 
+pub(crate) fn decode_live(data: &str, max_vehicles: usize) -> Option<RunObservations> {
+    let observations = serde_json::from_str(data).ok()?;
+    valid_live(&observations, max_vehicles).then_some(observations)
+}
+
 pub(crate) fn valid_live(observations: &RunObservations, max_vehicles: usize) -> bool {
     let (Some(first), Some(last)) = (observations.first_tick, observations.last_tick) else {
         return false;
@@ -115,5 +120,21 @@ mod tests {
         oversized.frames.pop();
         oversized.last_tick = Some(SIM_WINDOW_FRAMES as u32 - 1);
         assert!(valid_live(&oversized, 4));
+    }
+
+    #[test]
+    fn first_invalid_window_does_not_prevent_accepting_a_later_snapshot() {
+        let mut first = window();
+        first.frames[2].poses.pop();
+        let first = serde_json::to_string(&first).unwrap();
+        assert!(decode_live(&first, 4).is_none());
+
+        let mut following = window();
+        following.frames.rotate_left(1);
+        following.frames[2].tick = 15;
+        following.first_tick = Some(13);
+        following.last_tick = Some(15);
+        let following = serde_json::to_string(&following).unwrap();
+        assert_eq!(decode_live(&following, 4).unwrap().last_tick, Some(15));
     }
 }

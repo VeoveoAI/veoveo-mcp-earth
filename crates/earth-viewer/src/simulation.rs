@@ -1,4 +1,5 @@
 //! Earth's host projection of one caller-authorized Sim view.
+use bevy::ecs::schedule::common_conditions::{resource_added, resource_exists};
 use bevy::prelude::*;
 use veoveo_mcp_sim::api::{
     assembly::{PartGeometry, PartLayout},
@@ -7,8 +8,12 @@ use veoveo_mcp_sim::api::{
 };
 use wasm_bindgen::{JsCast, JsValue};
 
-use crate::simulation_window::valid_live;
-use crate::{EarthInput, EarthSet, GeoAnchor, SceneClock, SceneInput, View};
+use crate::{
+    EarthInput, EarthSet, GeoAnchor, SceneClock, SceneInput, View,
+    camera::Pose,
+    globe::Globe,
+    simulation_window::{decode_live, valid_live},
+};
 
 const TINTS: [Color; 4] = [
     Color::srgb(0.16, 0.80, 0.71),
@@ -24,6 +29,9 @@ pub(crate) struct SimulationView {
     playing: bool,
     live_cursor: LiveCursor,
 }
+
+#[derive(Resource)]
+struct AwaitingLive;
 
 enum Source {
     Recording(Replay),
@@ -46,12 +54,8 @@ impl SimulationView {
                 Source::Recording(Replay::read(latest?.as_bytes()).ok()?),
                 false,
             ),
-            "live" => {
-                let parse = |data: &str| {
-                    serde_json::from_str::<RunObservations>(data)
-                        .ok()
-                        .filter(|observations| valid_live(observations, TINTS.len()))
-                };
+            "live" if !live_unavailable() => {
+                let parse = |data: &str| decode_live(data, TINTS.len());
                 let bootstrap = take_text("earthSimulationBootstrap");
                 let live = latest.as_deref().and_then(parse);
                 let confirm_live = live.is_some();
@@ -90,13 +94,26 @@ impl SimulationView {
         }
     }
 
-    pub(crate) fn install(self, app: &mut App) {
-        app.insert_resource(self)
-            .add_systems(Startup, spawn)
-            .add_systems(
-                Update,
-                update.before(EarthSet::Controls).before(EarthSet::Scene),
-            );
+    pub(crate) fn install(app: &mut App, initial: Option<Self>) {
+        if let Some(view) = initial {
+            app.insert_resource(view);
+        } else if read_text("earthSimulationMode").as_deref() == Some("live") && !live_unavailable()
+        {
+            app.insert_resource(AwaitingLive);
+        } else {
+            return;
+        }
+        app.add_systems(
+            Update,
+            (
+                wait_for_live.run_if(resource_exists::<AwaitingLive>),
+                spawn.run_if(resource_added::<SimulationView>),
+                update.run_if(resource_exists::<SimulationView>),
+            )
+                .chain()
+                .before(EarthSet::Controls)
+                .before(EarthSet::Scene),
+        );
     }
 
     fn anchor(&self) -> Option<&GeographicAnchor> {
@@ -142,6 +159,22 @@ impl SimulationView {
                 Some((vehicle.start_xz_m, observations.destination(vehicle, tick)?))
             }
         }
+    }
+}
+
+fn live_unavailable() -> bool {
+    read_value("earthSimulationUnavailable").and_then(|value| value.as_bool()) == Some(true)
+}
+
+fn wait_for_live(mut commands: Commands, mut globe: ResMut<Globe>) {
+    if live_unavailable() {
+        commands.remove_resource::<AwaitingLive>();
+    } else if let Some(view) = SimulationView::from_page() {
+        globe.interrupt();
+        globe.zoom = None;
+        globe.pose = Pose::from_view(view.view(), 0.0);
+        commands.remove_resource::<AwaitingLive>();
+        commands.insert_resource(view);
     }
 }
 
@@ -235,10 +268,7 @@ fn update(
     mut parts: Query<(&Part, &mut Transform, &mut Visibility)>,
 ) {
     let view = view.as_mut();
-    let unavailable = read_value("earthSimulationUnavailable")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
-    if unavailable {
+    if live_unavailable() {
         if let Source::Live(observation) = &mut view.source {
             observation.frames.clear();
             observation.routes.clear();

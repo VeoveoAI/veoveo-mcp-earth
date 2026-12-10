@@ -727,10 +727,14 @@ for the same run and sealed layout. Each accepted window has at most 120
 consecutive frames with matching first and last ticks. The root poses in
 every frame correspond to the declared vehicle order, and the shared Sim
 contract validates the part poses against the admitted shape table.
-Merely opening the connection again does
-not resume commands. During Wasm startup, a first received frame may initialize
-the private view while the stream is reconnecting. Its meshes stay hidden
-until a newly accepted frame can be displayed. A closed stream or explicit observation refusal clears
+Merely opening the connection again does not resume commands. During Wasm
+startup, a valid first observation may initialize the private view while the
+stream is reconnecting. Its meshes stay hidden until a newly accepted frame
+can be displayed. If the page starts with an invalid observation, its live
+view waits for a valid observation from the existing stream. The first valid
+observation installs the private layout and positions the camera at its
+anchor once. The same typed admission checks apply before and after startup.
+A closed stream or explicit observation refusal ends that wait and clears
 the live poses and controls. An intentional terminal Sim update stops control
 while preserving the already observed frames for playback. A lost connection
 does not automatically retry a reroute. A person's retry can reuse the same
