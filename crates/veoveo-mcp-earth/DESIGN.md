@@ -760,6 +760,13 @@ uses the recorded geometry even when the original vehicle package is no
 longer readable. The link order is sealed by the run, and an inconsistent live
 part frame cannot update the viewer's layout or clock.
 
+Earth's server and Wasm viewer pin the same producer-owned Sim `contract`
+feature by Git revision. The pin can advance to the articulated wire definitions
+and validators independently of the revision serving Sim physics. Building a
+private preview requires authorized Git read access to that pin. The private
+source remains with its producer, outside Earth's public repository and Factory
+toolchain image.
+
 `open_simulation` opens that view through the Earth App. Its live controls
 send a typed reroute through the App bridge or the authenticated full-web
 view. Both paths require `earth.globe.control` and use the same SDK call with
