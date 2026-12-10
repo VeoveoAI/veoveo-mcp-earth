@@ -64,9 +64,19 @@ impl SimulationView {
             }
             _ => return None,
         };
+        let sample = match (&source, take_text("earthSimulationInitialTick")) {
+            (Source::Recording(replay), Some(tick)) => {
+                let tick = tick.parse::<u32>().ok()?;
+                if tick > replay.last_tick() {
+                    return None;
+                }
+                f64::from(tick)
+            }
+            _ => 0.0,
+        };
         let simulation = Self {
             source,
-            sample: 0.0,
+            sample,
             playing: false,
             live_cursor: LiveCursor::default(),
         };

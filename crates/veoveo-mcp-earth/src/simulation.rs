@@ -3,7 +3,7 @@ use std::{convert::Infallible, time::Duration};
 
 use axum::{
     Extension, Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{StatusCode, header},
     response::{
         IntoResponse, Response, Sse,
@@ -12,6 +12,7 @@ use axum::{
     routing::get,
 };
 use futures::StreamExt;
+use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tower_http::set_header::SetResponseHeaderLayer;
 use veoveo_hub_sdk::{
@@ -59,15 +60,21 @@ impl Simulation {
     }
 }
 
+#[derive(Deserialize)]
+struct RecordingQuery {
+    tick: Option<u32>,
+}
+
 async fn recording(
     State(source): State<Simulation>,
     Path(artifact): Path<ArtifactId>,
+    Query(query): Query<RecordingQuery>,
     Extension(identity): Extension<HubInternalIdentity>,
     Extension(bearer): Extension<ForwardedBearer>,
 ) -> Result<Response, StatusCode> {
     let caller = source.caller(&identity, &bearer)?;
     let artifacts = ArtifactClient::new(caller, source.http);
-    let (download, geographic) = tokio::time::timeout(Duration::from_secs(30), async {
+    let (download, unavailable) = tokio::time::timeout(Duration::from_secs(30), async {
         let download = artifacts
             .download(artifact)
             .await
@@ -85,14 +92,21 @@ async fn recording(
             .await
             .map_err(|_| StatusCode::BAD_GATEWAY)?;
         let replay = Replay::read(&bytes).map_err(|_| StatusCode::UNPROCESSABLE_ENTITY)?;
-        Ok((bytes, replay.geographic_anchor.is_some()))
+        let unavailable = if replay.geographic_anchor.is_none() {
+            Some("local_frame")
+        } else if query.tick.is_some_and(|tick| tick > replay.last_tick()) {
+            Some("tick_unavailable")
+        } else {
+            None
+        };
+        Ok((bytes, unavailable))
     })
     .await
     .map_err(|_| StatusCode::GATEWAY_TIMEOUT)??;
-    if !geographic {
+    if let Some(code) = unavailable {
         return Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({"code": "local_frame"})),
+            Json(serde_json::json!({"code": code})),
         )
             .into_response());
     }

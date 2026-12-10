@@ -719,7 +719,15 @@ validation. Access refusals keep their ordinary opaque behavior.
 A geographic Sim run can be followed or replayed on Earth's authenticated
 app origin. Open `/?run={task}` using the run UUID from the Sim live resource
 in `tasks/get`, or `/?recording={artifact}` using the pose recording's Artifact
-UUID. The same-origin
+UUID. A recording can specify an optional exact nonnegative `tick` in the
+App input or link. The recording byte route verifies the tick against the
+caller-authorized Replay before serving it. The viewer starts held at that
+sample, including tick zero; its slider and SceneClock describe the same
+pose. An out-of-range tick is reported only after an authorized recording
+read. Live sources do not accept a starting tick. Existing links with no
+tick open at the beginning.
+
+The same-origin
 route exchanges the current caller's credential through the SDK and reads the
 selected Sim resource or recording as that caller. Each source applies its
 own grants. Live updates arrive through a native Sim subscription and each

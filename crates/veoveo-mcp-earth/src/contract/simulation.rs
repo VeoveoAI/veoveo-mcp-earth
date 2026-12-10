@@ -8,8 +8,15 @@ use veoveo_types::TaskId;
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum SimulationSource {
-    Live { run: TaskId },
-    Recording { recording: ArtifactId },
+    Live {
+        run: TaskId,
+    },
+    Recording {
+        recording: ArtifactId,
+        /// An exact physics tick at which to open the recording held.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tick: Option<u32>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

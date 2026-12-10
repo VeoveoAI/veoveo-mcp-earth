@@ -70,6 +70,28 @@ test("invalid IDs and a wrong returned selection cannot navigate", async () => {
   assert.match(app.elements.get("status").textContent, /current selection/);
 });
 
+test("a recording tick survives the normal App bridge, including zero", async () => {
+  const app = setup((_tool, source) => link(source));
+  for (const input of [{ recording, tick: "0" }, { recording, tick: 299 }]) {
+    app.message(argsName, { arguments: input });
+    await app.open();
+  }
+  assert.deepEqual(app.calls, [
+    ["open_simulation", { recording, tick: 0 }], ["open_simulation", { recording, tick: 299 }],
+  ]);
+  assert.deepEqual(app.opened, [link({ recording, tick: 0 }).url, link({ recording, tick: 299 }).url]);
+  for (const input of [{ run, tick: "0" }, { recording, tick: -1 }, { recording, tick: "4294967296" }]) {
+    app.message(argsName, { arguments: input });
+    await app.open();
+  }
+  assert.equal(app.calls.length, 2);
+  const mismatched = setup(() => ({ ...link({ recording, tick: 299 }), url: link({ recording, tick: 0 }).url }));
+  mismatched.message(argsName, { arguments: { recording, tick: "299" } });
+  await mismatched.open();
+  assert.deepEqual(mismatched.opened, []);
+  assert.match(mismatched.elements.get("status").textContent, /current selection/);
+});
+
 test("a prior live result and pending open cannot replace a newer map selection", async () => {
   let finish;
   const app = setup((tool) => tool === "open_simulation"

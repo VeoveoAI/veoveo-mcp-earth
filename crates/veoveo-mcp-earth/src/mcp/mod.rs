@@ -125,7 +125,10 @@ impl EarthMcp {
             .ok_or_else(|| ToolError::Rejected("Earth has no app origin".to_owned()))?;
         let query = match &request.0 {
             SimulationSource::Live { run } => format!("run={run}"),
-            SimulationSource::Recording { recording } => format!("recording={recording}"),
+            SimulationSource::Recording { recording, tick } => match tick {
+                Some(tick) => format!("recording={recording}&tick={tick}"),
+                None => format!("recording={recording}"),
+            },
         };
         Ok(SimulationLink {
             source: request.0,
@@ -193,7 +196,7 @@ static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
             |_, request, _| async move { Ok(edit::validate(&request.script)) },
         )
         .tool::<OpenSimulation, _, _>(
-            "Open a geographic Sim run or its retained pose recording in the Earth app.",
+            "Open a geographic Sim run or its retained pose recording in the Earth app. A recording can open held at an exact tick.",
             policy(),
             |domain, request, _| async move { domain.open_simulation(request) },
         )

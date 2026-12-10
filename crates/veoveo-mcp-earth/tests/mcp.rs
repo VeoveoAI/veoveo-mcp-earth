@@ -232,6 +232,41 @@ async fn simulation_view_is_readable_while_rerouting_needs_its_own_permission() 
 }
 
 #[tokio::test]
+async fn recording_links_keep_an_exact_optional_tick_and_live_links_reject_it() {
+    let viewer = hub(&[GlobeView], Some(ORIGIN));
+    let recording = veoveo_mcp_artifact::contract::ArtifactId::new();
+    for tick in [None, Some(0), Some(299)] {
+        let mut arguments = json!({"recording": recording});
+        let mut url = format!("{ORIGIN}/?recording={recording}");
+        if let Some(tick) = tick {
+            arguments["tick"] = json!(tick);
+            url.push_str(&format!("&tick={tick}"));
+        }
+        let result = viewer
+            .rpc(
+                "tools/call",
+                json!({"name":"open_simulation", "arguments":arguments}),
+            )
+            .await;
+        assert_eq!(
+            result["result"]["structuredContent"]["url"], url,
+            "{result}"
+        );
+        assert_eq!(result["result"]["structuredContent"]["source"], arguments);
+    }
+    let result = viewer
+        .rpc(
+            "tools/call",
+            json!({"name":"open_simulation", "arguments":{"run":veoveo_types::TaskId::new(),"tick":0}}),
+        )
+        .await;
+    assert!(
+        result["error"].is_object() || result["result"]["isError"] == true,
+        "{result}"
+    );
+}
+
+#[tokio::test]
 async fn the_app_opens_the_globe_with_a_link() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let viewer = hub(&[GlobeView], Some(ORIGIN));

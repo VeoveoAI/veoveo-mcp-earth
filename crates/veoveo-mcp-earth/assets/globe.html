@@ -87,26 +87,33 @@
   const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
   const simulationInput = (args) => {
     const keys = Object.keys(args ?? {});
-    if (!keys.some((key) => key === "run" || key === "recording")) return null;
-    const [kind] = keys;
+    if (!keys.some((key) => key === "run" || key === "recording" || key === "tick")) return null;
+    const kind = keys.includes("recording") ? "recording" : "run";
     const id = args[kind];
-    return keys.length === 1 && typeof id === "string" && uuid.test(id) ? { kind, id } : false;
+    if (typeof id !== "string" || !uuid.test(id)) return false;
+    if (keys.length === 1) return { kind, id };
+    if (kind !== "recording" || keys.length !== 2 || !keys.includes("tick")) return false;
+    const tick = typeof args.tick === "string" && /^(?:0|[1-9][0-9]{0,9})$/.test(args.tick)
+      ? Number(args.tick) : args.tick;
+    return Number.isInteger(tick) && tick >= 0 && tick <= 4294967295 ? { kind, id, tick } : false;
   };
-  const sameSimulation = (a, b) => a?.kind === b?.kind && a?.id === b?.id;
+  const sameSimulation = (a, b) => a?.kind === b?.kind && a?.id === b?.id && a?.tick === b?.tick;
   const resultSource = (result) => simulationInput(result?.source);
   const simulationUrl = (result, selected) => {
     if (!result || result.app !== "ui://earth/globe" || !sameSimulation(resultSource(result), selected)) return null;
     try {
       const url = new URL(result.url);
       if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
-          url.hash || url.pathname !== "/" || url.searchParams.size !== 1 ||
-          url.searchParams.get(selected.kind) !== selected.id) return null;
+          url.hash || url.pathname !== "/" || url.searchParams.size !== (selected.tick === undefined ? 1 : 2) ||
+          url.searchParams.get(selected.kind) !== selected.id ||
+          (selected.tick !== undefined && url.searchParams.get("tick") !== String(selected.tick))) return null;
       return url.href;
     } catch { return null; }
   };
   const showSimulation = () => {
     const live = simulation?.kind === "run";
-    $("place").textContent = live ? "Live simulation" : "Sim recording";
+    $("place").textContent = live ? "Live simulation" :
+      simulation.tick === undefined ? "Sim recording" : `Sim recording · tick ${simulation.tick}`;
     $("fields").hidden = true;
     $("open").textContent = live ? "Follow in Earth" : "Replay in Earth";
     $("reroute").hidden = !simulationRun;
@@ -172,7 +179,10 @@
     $("status").textContent = selected ? "Opening the simulation…" : "Opening the globe…";
     try {
       const result = selected
-        ? await veoveoApp.tool("open_simulation", { [selected.kind]: selected.id })
+        ? await veoveoApp.tool("open_simulation", {
+          [selected.kind]: selected.id,
+          ...(selected.tick === undefined ? {} : { tick: selected.tick }),
+        })
         : await veoveoApp.tool("open_view", asked || WHOLE_EARTH);
       if (generation !== selection) return;
       const url = selected ? simulationUrl(result, selected) : result?.url;

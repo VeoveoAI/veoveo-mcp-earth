@@ -265,23 +265,20 @@ test("a reconnect never dispatches a pending command but an explicit retry retai
   assert.deepEqual(requests[0], requests[1]);
 });
 
-test("an authorized retained local frame points to desktop without enabling geographic playback", async (t) => {
+function recordingPage(t, query, fetch) {
   const status = {};
-  const controls = { hidden: true };
+  const controls = { hidden: false };
+  const browser = { earthSimulationData: "prior recording", earthSimulationInitialTick: "42",
+    earthSimulationMode: "replay", earthSimulationCommand: "play" };
   const globals = {
-    location: { search: `?recording=${run}` },
+    window: browser,
+    location: { search: `?recording=${run}${query}` },
     document: { getElementById: (id) => ({
       simulation: new EventTarget(), "simulation-status": status, "simulation-controls": controls,
       "simulation-seek": new EventTarget(), "simulation-play": new EventTarget(),
       "simulation-delivery": new EventTarget(),
     })[id] },
-    fetch: async (url, options) => {
-      assert.equal(url, `/simulation/recordings/${run}`);
-      assert.deepEqual(options, { cache: "no-store" });
-      return new Response('{"code":"local_frame"}', {
-        status: 422, headers: { "content-type": "application/json" },
-      });
-    },
+    fetch,
   };
   for (const [key, value] of Object.entries(globals)) {
     const prior = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -291,7 +288,47 @@ test("an authorized retained local frame points to desktop without enabling geog
       else delete globalThis[key];
     });
   }
+  return { status, controls, browser };
+}
+
+test("an authorized retained local frame points to desktop without enabling geographic playback", async (t) => {
+  const { status, controls, browser } = recordingPage(t, "", async (url, options) => {
+    assert.equal(url, `/simulation/recordings/${run}`);
+    assert.deepEqual(options, { cache: "no-store" });
+    return new Response('{"code":"local_frame"}', {
+      status: 422, headers: { "content-type": "application/json" },
+    });
+  });
   await prepareSimulation();
   assert.equal(controls.hidden, true);
   assert.match(status.textContent, /local metres.*local Bevy viewer/);
+  assert.equal(browser.earthSimulationData, undefined);
+});
+
+for (const tick of ["0", "299"]) {
+  test(`recording tick ${tick} reaches the native viewer bootstrap only after read`, async (t) => {
+    const { controls, browser } = recordingPage(t, `&tick=${tick}`, async (url, options) => {
+      assert.equal(url, `/simulation/recordings/${run}?tick=${tick}`);
+      assert.deepEqual(options, { cache: "no-store" });
+      assert.equal(browser.earthSimulationData, undefined);
+      assert.equal(controls.hidden, true);
+      return new Response("authorized recording");
+    });
+    await prepareSimulation();
+    assert.equal(browser.earthSimulationData, "authorized recording");
+    assert.equal(browser.earthSimulationInitialTick, tick);
+    assert.equal(browser.earthSimulationMode, "replay");
+    assert.equal(browser.earthSimulationCommand, undefined);
+    assert.equal(controls.hidden, false);
+  });
+}
+
+test("an unavailable recording tick clears the previous replay and leaves controls hidden", async (t) => {
+  const { status, controls, browser } = recordingPage(t, "&tick=552", async () =>
+    new Response('{"code":"tick_unavailable"}', { status: 422 }));
+  await prepareSimulation();
+  assert.match(status.textContent, /does not contain the requested tick/);
+  assert.equal(controls.hidden, true);
+  assert.equal(browser.earthSimulationData, undefined);
+  assert.equal(browser.earthSimulationInitialTick, undefined);
 });

@@ -3,13 +3,15 @@ export async function prepareSimulation() {
   const params = new URLSearchParams(location.search);
   const recording = params.get("recording");
   const run = params.get("run");
-  if (!recording && !run) return;
+  const tick = params.get("tick");
+  if (![recording, run, tick].some(value => value !== null)) return;
 
   const panel = document.getElementById("simulation");
   const status = document.getElementById("simulation-status");
   const controls = document.getElementById("simulation-controls");
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
   panel.hidden = false;
+  controls.hidden = true;
   const capture = () => {
     window.earthSimulationCapturing = panel.matches(":hover") || panel.contains(document.activeElement);
   };
@@ -17,7 +19,9 @@ export async function prepareSimulation() {
     panel.addEventListener(event, () => queueMicrotask(capture));
   }
 
-  if (Boolean(recording) === Boolean(run) || !uuid.test(recording ?? run)) {
+  if ((recording === null) === (run === null) || !uuid.test(recording ?? run) ||
+      ["recording", "run", "tick"].some(key => params.getAll(key).length > 1) ||
+      (tick !== null && (!recording || !/^(?:0|[1-9][0-9]{0,9})$/.test(tick) || Number(tick) > 4294967295))) {
     status.textContent = "Choose one simulation run or recording.";
     return;
   }
@@ -28,15 +32,26 @@ export async function prepareSimulation() {
   seek.addEventListener("input", () => { window.earthSimulationCommand = `seek:${seek.value}`; });
   play.addEventListener("click", () => { window.earthSimulationCommand = "play"; });
   if (recording) {
-    const response = await fetch(`/simulation/recordings/${recording}`, { cache: "no-store" });
+    window.earthSimulationData = undefined;
+    window.earthSimulationInitialTick = undefined;
+    window.earthSimulationMode = undefined;
+    window.earthSimulationCommand = undefined;
+    const query = tick === null ? "" : `?tick=${tick}`;
+    const response = await fetch(`/simulation/recordings/${recording}${query}`, { cache: "no-store" });
     if (!response.ok) {
-      if (response.status === 422 && (await response.json().catch(() => null))?.code === "local_frame") {
+      const code = response.status === 422 ? (await response.json().catch(() => null))?.code : null;
+      if (code === "local_frame") {
         status.textContent = "This recording uses local metres. Open it in the local Bevy viewer.";
+        return;
+      }
+      if (code === "tick_unavailable") {
+        status.textContent = "The recording does not contain the requested tick.";
         return;
       }
       throw new Error("This geographic recording could not be opened.");
     }
     window.earthSimulationData = await response.text();
+    window.earthSimulationInitialTick = tick;
     window.earthSimulationMode = "replay";
     controls.hidden = false;
     delivery.addEventListener("click", () => {
