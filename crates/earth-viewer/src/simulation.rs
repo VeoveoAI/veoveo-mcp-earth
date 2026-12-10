@@ -12,7 +12,7 @@ use crate::{
     EarthInput, EarthSet, GeoAnchor, SceneClock, SceneInput, View,
     camera::Pose,
     globe::Globe,
-    simulation_window::{decode_live, valid_live},
+    simulation_window::{decode_live, valid_live_window},
 };
 
 const TINTS: [Color; 4] = [
@@ -49,18 +49,18 @@ enum Part {
 impl SimulationView {
     pub(crate) fn from_page() -> Option<Self> {
         let latest = take_text("earthSimulationData");
-        let (source, confirm_live) = match read_text("earthSimulationMode")?.as_str() {
-            "replay" => (
-                Source::Recording(Replay::read(latest?.as_bytes()).ok()?),
-                false,
-            ),
+        let source = match read_text("earthSimulationMode")?.as_str() {
+            "replay" => Source::Recording(Replay::read(latest?.as_bytes()).ok()?),
             "live" if !live_unavailable() => {
                 let parse = |data: &str| decode_live(data, TINTS.len());
                 let bootstrap = take_text("earthSimulationBootstrap");
-                let live = latest.as_deref().and_then(parse);
-                let confirm_live = live.is_some();
-                let initialized = live.or_else(|| bootstrap.as_deref().and_then(parse))?;
-                (Source::Live(initialized), confirm_live)
+                let initialized = if let Some(latest) = latest.as_deref().and_then(parse) {
+                    accept_live(&latest);
+                    latest
+                } else {
+                    bootstrap.as_deref().and_then(parse)?
+                };
+                Source::Live(initialized)
             }
             _ => return None,
         };
@@ -75,9 +75,6 @@ impl SimulationView {
         let vehicles = simulation.layouts().len();
         if !(1..=TINTS.len()).contains(&vehicles) {
             return None;
-        }
-        if confirm_live && let Source::Live(observation) = &simulation.source {
-            accept_live(observation);
         }
         Some(simulation)
     }
@@ -332,7 +329,7 @@ fn update(
                     current.state = next.state;
                 } else if next.geographic_anchor == current.geographic_anchor
                     && current.same_part_layout(&next)
-                    && valid_live(&next, TINTS.len())
+                    && valid_live_window(&next, TINTS.len())
                     && next.last_tick >= current.last_tick
                 {
                     *current = next;
@@ -420,10 +417,11 @@ fn accept_live(observations: &RunObservations) {
         && let Some(accept) = read_value("earthSimulationAccepted")
             .and_then(|value| value.dyn_into::<js_sys::Function>().ok())
     {
-        let _ = accept.call2(
+        let _ = accept.call3(
             &JsValue::UNDEFINED,
             &JsValue::from_str(&observations.run.to_string()),
             &JsValue::from_f64(f64::from(tick)),
+            &JsValue::from_bool(observations.geographic_anchor.is_some()),
         );
     }
 }

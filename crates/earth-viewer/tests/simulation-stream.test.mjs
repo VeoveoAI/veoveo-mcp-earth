@@ -92,9 +92,9 @@ async function open(t, initial = {}) {
 test("reconnecting retires controls until the typed viewer accepts a new same-run frame", async (t) => {
   const { browser, stream, controls, status, form, button, frame, Stream } = await open(t);
   assert.equal(controls.hidden, true);
-  browser.earthSimulationAccepted(other, 10);
+  browser.earthSimulationAccepted(other, 10, true);
   assert.equal(form.hidden, true);
-  browser.earthSimulationAccepted(run, 10);
+  browser.earthSimulationAccepted(run, 10, true);
   assert.equal(controls.hidden, false);
   assert.equal(button.disabled, false);
 
@@ -112,13 +112,13 @@ test("reconnecting retires controls until the typed viewer accepts a new same-ru
   frame(11, other);
   frame(9);
   stream.onmessage({ data: "malformed" });
-  browser.earthSimulationAccepted(run, 9);
+  browser.earthSimulationAccepted(run, 9, true);
   assert.equal(browser.earthSimulationReconnecting, true);
   assert.equal(form.hidden, true);
 
   frame(11);
   assert.equal(form.hidden, true);
-  browser.earthSimulationAccepted(run, 11);
+  browser.earthSimulationAccepted(run, 11, true);
   assert.equal(browser.earthSimulationReconnecting, false);
   assert.equal(controls.hidden, false);
   assert.equal(form.hidden, false);
@@ -132,7 +132,7 @@ test("a disconnect during Wasm startup keeps a private bootstrap without confirm
   assert.equal(browser.earthSimulationData, undefined);
   assert.equal(JSON.parse(browser.earthSimulationBootstrap).lastTick, 10);
   assert.equal(browser.earthSimulationReconnecting, true);
-  browser.earthSimulationAccepted(run, 10);
+  browser.earthSimulationAccepted(run, 10, true);
   assert.match(status.textContent, /Reconnecting/);
   assert.equal(controls.hidden, true);
   assert.equal(form.hidden, true);
@@ -140,7 +140,7 @@ test("a disconnect during Wasm startup keeps a private bootstrap without confirm
   stream.readyState = Stream.OPEN;
   frame(11);
   assert.equal(controls.hidden, true);
-  browser.earthSimulationAccepted(run, 11);
+  browser.earthSimulationAccepted(run, 11, true);
   assert.equal(controls.hidden, false);
   assert.equal(browser.earthSimulationReconnecting, false);
   assert.equal(browser.earthSimulationBootstrap, undefined);
@@ -161,9 +161,31 @@ test("the live stream stays available after the typed viewer rejects its first s
   assert.equal(stream.readyState, Stream.OPEN);
   assert.equal(JSON.parse(browser.earthSimulationData).lastTick, 11);
   assert.equal(controls.hidden, true);
-  browser.earthSimulationAccepted(run, 11);
+  browser.earthSimulationAccepted(run, 11, true);
   assert.equal(controls.hidden, false);
   assert.equal(form.hidden, false);
+});
+
+test("a typed-confirmed local run closes Earth follow with a specific explanation", async (t) => {
+  const { browser, stream, controls, status, form, frame, Stream } = await open(t, {
+    geographicAnchor: null,
+  });
+  assert.match(status.textContent, /Waiting/);
+  assert.equal(controls.hidden, true);
+  browser.earthSimulationAccepted(other, 10, false);
+  browser.earthSimulationAccepted(run, 10, true);
+  assert.equal(stream.readyState, Stream.OPEN);
+
+  frame(11, run, { state: "waiting", geographicAnchor: null, frames: [] });
+  assert.equal(JSON.parse(browser.earthSimulationData).lastTick, 10);
+  assert.equal(stream.readyState, Stream.OPEN);
+  browser.earthSimulationAccepted(run, 10, false);
+  assert.equal(stream.readyState, Stream.CLOSED);
+  assert.match(status.textContent, /local metres.*local Bevy viewer/);
+  assert.equal(browser.earthSimulationUnavailable, true);
+  assert.equal(browser.earthSimulationData, undefined);
+  assert.equal(controls.hidden, true);
+  assert.equal(form.hidden, true);
 });
 
 test("permanent refusal during Wasm startup purges the bootstrap as well as the live frame", async (t) => {
@@ -180,7 +202,7 @@ test("permanent refusal during Wasm startup purges the bootstrap as well as the 
 for (const failure of ["closed", "unavailable"]) {
   test(`${failure} stream permanently clears commands and live data`, async (t) => {
     const { browser, stream, controls, status, form, button, frame, Stream } = await open(t);
-    browser.earthSimulationAccepted(run, 10);
+    browser.earthSimulationAccepted(run, 10, true);
     frame(11);
     browser.earthSimulationCommand = "play";
     if (failure === "closed") stream.fail(Stream.CLOSED);
@@ -200,7 +222,7 @@ for (const failure of ["closed", "unavailable"]) {
 
 test("an intentional stopped update preserves playback but ends live control", async (t) => {
   const { browser, stream, controls, form, button, Stream } = await open(t);
-  browser.earthSimulationAccepted(run, 10);
+  browser.earthSimulationAccepted(run, 10, true);
   stream.fail(Stream.CONNECTING);
   stream.message({ run, state: "stopped" });
   stream.fail(Stream.CLOSED);
@@ -214,7 +236,7 @@ test("an intentional stopped update preserves playback but ends live control", a
 
 test("a reconnect never dispatches a pending command but an explicit retry retains its ID", async (t) => {
   const { browser, stream, form, button, frame, Stream } = await open(t);
-  browser.earthSimulationAccepted(run, 10);
+  browser.earthSimulationAccepted(run, 10, true);
   let fail;
   const first = new Promise((_resolve, reject) => { fail = reject; });
   const requests = [];
@@ -236,7 +258,7 @@ test("a reconnect never dispatches a pending command but an explicit retry retai
   assert.equal(button.disabled, true);
   submit();
   frame(11);
-  browser.earthSimulationAccepted(run, 11);
+  browser.earthSimulationAccepted(run, 11, true);
   assert.equal(requests.length, 1);
   submit();
   assert.equal(requests.length, 2);

@@ -86,8 +86,13 @@ export async function prepareSimulation() {
     };
     // The typed viewer confirms only data it accepted for the displayed run.
     // A reopened stream or an invalid document never makes control usable.
-    window.earthSimulationAccepted = (acceptedRun, acceptedTick) => {
+    window.earthSimulationAccepted = (acceptedRun, acceptedTick, geographic) => {
       if (ended || acceptedRun !== run || !pendingFrame || pendingFrame.lastTick !== acceptedTick) return;
+      if (pendingFrame.geographicAnchor === null) {
+        if (geographic === false) unavailable("This run uses local metres. Follow it in the local Bevy viewer.");
+        return;
+      }
+      if (geographic !== true) return;
       newest = acceptedTick;
       window.earthSimulationReconnecting = false;
       controls.hidden = false;
@@ -113,7 +118,7 @@ export async function prepareSimulation() {
         return;
       }
       if (
-        data.state !== "advancing" || !data.geographicAnchor ||
+        data.state !== "advancing" || (!data.geographicAnchor && data.geographicAnchor !== null) ||
         !Number.isSafeInteger(data.lastTick) || data.lastTick < (newest ?? 0) ||
         !Array.isArray(data.frames) || data.frames.at(-1)?.tick !== data.lastTick
       ) return;

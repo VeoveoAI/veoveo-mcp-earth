@@ -734,6 +734,11 @@ can be displayed. If the page starts with an invalid observation, its live
 view waits for a valid observation from the existing stream. The first valid
 observation installs the private layout and positions the camera at its
 anchor once. The same typed admission checks apply before and after startup.
+An authorized advancing window with an explicit `geographicAnchor: null`
+describes a local-metre run. The page sends it to the typed viewer immediately.
+After validating the window, the viewer closes the Earth live stream and
+directs the person to the local Bevy viewer. Waiting and malformed observations
+remain eligible for a valid later window.
 A closed stream or explicit observation refusal ends that wait and clears
 the live poses and controls. An intentional terminal Sim update stops control
 while preserving the already observed frames for playback. A lost connection

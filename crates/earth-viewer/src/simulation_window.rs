@@ -6,10 +6,10 @@ const SIM_WINDOW_FRAMES: usize = 120;
 
 pub(crate) fn decode_live(data: &str, max_vehicles: usize) -> Option<RunObservations> {
     let observations = serde_json::from_str(data).ok()?;
-    valid_live(&observations, max_vehicles).then_some(observations)
+    valid_live_window(&observations, max_vehicles).then_some(observations)
 }
 
-pub(crate) fn valid_live(observations: &RunObservations, max_vehicles: usize) -> bool {
+pub(crate) fn valid_live_window(observations: &RunObservations, max_vehicles: usize) -> bool {
     let (Some(first), Some(last)) = (observations.first_tick, observations.last_tick) else {
         return false;
     };
@@ -18,7 +18,6 @@ pub(crate) fn valid_live(observations: &RunObservations, max_vehicles: usize) ->
     if observations.state != ObservationState::Advancing
         || observations.frame != NEXUS_FRAME
         || observations.ticks_per_second != 60
-        || observations.geographic_anchor.is_none()
         || !(1..=max_vehicles).contains(&vehicles.len())
         || !(1..=SIM_WINDOW_FRAMES).contains(&frames.len())
         || first.checked_add(frames.len() as u32 - 1) != Some(last)
@@ -85,16 +84,16 @@ mod tests {
     #[test]
     fn requires_every_finite_root_pose_in_vehicle_identity_order() {
         let correct = window();
-        assert!(valid_live(&correct, 4));
+        assert!(valid_live_window(&correct, 4));
         let mut missing = correct.clone();
         missing.frames[1].poses.pop();
-        assert!(!valid_live(&missing, 4));
+        assert!(!valid_live_window(&missing, 4));
         let mut reordered = correct.clone();
         reordered.frames[0].poses.swap(0, 1);
-        assert!(!valid_live(&reordered, 4));
+        assert!(!valid_live_window(&reordered, 4));
         let mut malformed = correct;
         malformed.frames[2].poses[1].rotation_xyzw[0] = f32::NAN;
-        assert!(!valid_live(&malformed, 4));
+        assert!(!valid_live_window(&malformed, 4));
     }
 
     #[test]
@@ -102,10 +101,10 @@ mod tests {
         let correct = window();
         let mut wrong_start = correct.clone();
         wrong_start.first_tick = Some(11);
-        assert!(!valid_live(&wrong_start, 4));
+        assert!(!valid_live_window(&wrong_start, 4));
         let mut gap = correct.clone();
         gap.frames[1].tick = 14;
-        assert!(!valid_live(&gap, 4));
+        assert!(!valid_live_window(&gap, 4));
         let mut oversized = correct.clone();
         oversized.frames = (0..SIM_WINDOW_FRAMES + 1)
             .map(|tick| {
@@ -116,10 +115,10 @@ mod tests {
             .collect();
         oversized.first_tick = Some(0);
         oversized.last_tick = Some(SIM_WINDOW_FRAMES as u32);
-        assert!(!valid_live(&oversized, 4));
+        assert!(!valid_live_window(&oversized, 4));
         oversized.frames.pop();
         oversized.last_tick = Some(SIM_WINDOW_FRAMES as u32 - 1);
-        assert!(valid_live(&oversized, 4));
+        assert!(valid_live_window(&oversized, 4));
     }
 
     #[test]
@@ -136,5 +135,20 @@ mod tests {
         following.last_tick = Some(15);
         let following = serde_json::to_string(&following).unwrap();
         assert_eq!(decode_live(&following, 4).unwrap().last_tick, Some(15));
+    }
+
+    #[test]
+    fn local_window_requires_the_same_valid_advancing_samples() {
+        let mut local = window();
+        local.geographic_anchor = None;
+        let wire = serde_json::to_string(&local).unwrap();
+        assert!(wire.contains("\"geographicAnchor\":null"));
+        assert!(decode_live(&wire, 4).unwrap().geographic_anchor.is_none());
+
+        let mut waiting = local.clone();
+        waiting.state = ObservationState::Waiting;
+        assert!(decode_live(&serde_json::to_string(&waiting).unwrap(), 4).is_none());
+        local.frames[0].poses.clear();
+        assert!(decode_live(&serde_json::to_string(&local).unwrap(), 4).is_none());
     }
 }
