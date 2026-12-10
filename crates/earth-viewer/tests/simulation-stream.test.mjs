@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { prepareSimulation } from "../web/simulation.js";
+
+const run = "01234567-89ab-cdef-0123-456789abcdef";
+const other = "01234567-89ab-cdef-0123-456789abcdee";
+
+async function open(t) {
+  const select = {
+    value: "",
+    replaceChildren(...options) { this.value = options[0]?.value ?? ""; },
+  };
+  const button = { disabled: true };
+  const form = Object.assign(new EventTarget(), {
+    hidden: true,
+    elements: { namedItem: () => select },
+    querySelector: () => button,
+    reportValidity: () => true,
+  });
+  const controls = { hidden: true };
+  const status = {};
+  const elements = new Map([
+    ["simulation", new EventTarget()],
+    ["simulation-status", status],
+    ["simulation-controls", controls],
+    ["simulation-reroute", form],
+    ["simulation-control-status", {}],
+    ["simulation-play", new EventTarget()],
+    ["simulation-seek", new EventTarget()],
+    ["simulation-delivery", new EventTarget()],
+  ]);
+  let stream;
+  class Stream extends EventTarget {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSED = 2;
+
+    constructor() {
+      super();
+      this.readyState = Stream.OPEN;
+      stream = this;
+    }
+
+    close() { this.readyState = Stream.CLOSED; }
+    fail(state) {
+      this.readyState = state;
+      this.onerror();
+    }
+
+    message(data) {
+      this.onmessage({ data: JSON.stringify(data) });
+    }
+  }
+  const browser = new EventTarget();
+  const globals = {
+    window: browser,
+    document: { getElementById: (id) => elements.get(id) },
+    location: { search: `?run=${run}` },
+    EventSource: Stream,
+    FormData: class {
+      get(name) { return { entity: "cart", x: "1", z: "2" }[name]; }
+    },
+    Option: class {
+      constructor(_text, value) { this.value = value; }
+    },
+  };
+  const originals = Object.entries(globals).map(([key, value]) => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    return [key, descriptor];
+  });
+  t.after(() => {
+    browser.dispatchEvent(new Event("pagehide"));
+    for (const [key, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  });
+  const ready = prepareSimulation();
+  const frame = (tick, invocation = run) => {
+    stream.message({
+      run: invocation, state: "advancing", geographicAnchor: { latitude: 4 },
+      lastTick: tick, frames: [{ tick }], vehicles: [{ entity: "cart", deliveredTick: null }],
+    });
+  };
+  frame(10);
+  await ready;
+  return { browser, stream, controls, status, form, button, frame, Stream };
+}
+
+test("reconnecting retires controls until the typed viewer accepts a new same-run frame", async (t) => {
+  const { browser, stream, controls, status, form, button, frame, Stream } = await open(t);
+  assert.equal(controls.hidden, true);
+  browser.earthSimulationAccepted(other, 10);
+  assert.equal(form.hidden, true);
+  browser.earthSimulationAccepted(run, 10);
+  assert.equal(controls.hidden, false);
+  assert.equal(button.disabled, false);
+
+  browser.earthSimulationCommand = "seek:9";
+  stream.fail(Stream.CONNECTING);
+  assert.equal(browser.earthSimulationReconnecting, true);
+  assert.match(status.textContent, /Reconnecting/);
+  assert.equal(browser.earthSimulationData, undefined);
+  assert.equal(browser.earthSimulationCommand, undefined);
+  assert.equal(controls.hidden, true);
+  assert.equal(form.hidden, true);
+  assert.equal(button.disabled, true);
+
+  stream.readyState = Stream.OPEN;
+  frame(11, other);
+  frame(9);
+  stream.onmessage({ data: "malformed" });
+  browser.earthSimulationAccepted(run, 9);
+  assert.equal(browser.earthSimulationReconnecting, true);
+  assert.equal(form.hidden, true);
+
+  frame(11);
+  assert.equal(form.hidden, true);
+  browser.earthSimulationAccepted(run, 11);
+  assert.equal(browser.earthSimulationReconnecting, false);
+  assert.equal(controls.hidden, false);
+  assert.equal(form.hidden, false);
+  assert.equal(button.disabled, false);
+});
+
+for (const failure of ["closed", "unavailable"]) {
+  test(`${failure} stream permanently clears commands and live data`, async (t) => {
+    const { browser, stream, controls, status, form, button, frame, Stream } = await open(t);
+    browser.earthSimulationAccepted(run, 10);
+    frame(11);
+    browser.earthSimulationCommand = "play";
+    if (failure === "closed") stream.fail(Stream.CLOSED);
+    else stream.dispatchEvent(new Event("unavailable"));
+    assert.equal(browser.earthSimulationUnavailable, true);
+    assert.equal(browser.earthSimulationData, undefined);
+    assert.equal(browser.earthSimulationCommand, undefined);
+    assert.equal(controls.hidden, true);
+    assert.equal(form.hidden, true);
+    assert.equal(button.disabled, true);
+    assert.match(status.textContent, /unavailable/);
+    frame(12);
+    assert.equal(browser.earthSimulationAccepted, undefined);
+    assert.equal(browser.earthSimulationData, undefined);
+  });
+}
+
+test("an intentional stopped update preserves playback but ends live control", async (t) => {
+  const { browser, stream, controls, form, button, Stream } = await open(t);
+  browser.earthSimulationAccepted(run, 10);
+  stream.fail(Stream.CONNECTING);
+  stream.message({ run, state: "stopped" });
+  stream.fail(Stream.CLOSED);
+  assert.equal(browser.earthSimulationUnavailable, undefined);
+  assert.equal(browser.earthSimulationReconnecting, false);
+  assert.equal(JSON.parse(browser.earthSimulationData).state, "stopped");
+  assert.equal(controls.hidden, false);
+  assert.equal(form.hidden, true);
+  assert.equal(button.disabled, true);
+});
+
+test("a reconnect never dispatches a pending command but an explicit retry retains its ID", async (t) => {
+  const { browser, stream, form, button, frame, Stream } = await open(t);
+  browser.earthSimulationAccepted(run, 10);
+  let fail;
+  const first = new Promise((_resolve, reject) => { fail = reject; });
+  const requests = [];
+  t.mock.method(globalThis, "fetch", (_address, options) => {
+    const request = JSON.parse(options.body);
+    requests.push(request);
+    if (requests.length === 1) return first;
+    return Promise.resolve({
+      ok: true,
+      json: () => Promise.resolve({ entity: "cart", effectiveTick: 12, commandId: request.commandId }),
+    });
+  });
+  const submit = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
+  submit();
+  assert.equal(requests.length, 1);
+  stream.fail(Stream.CONNECTING);
+  fail(new Error("connection lost"));
+  await first.catch(() => {});
+  assert.equal(button.disabled, true);
+  submit();
+  frame(11);
+  browser.earthSimulationAccepted(run, 11);
+  assert.equal(requests.length, 1);
+  submit();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0], requests[1]);
+});

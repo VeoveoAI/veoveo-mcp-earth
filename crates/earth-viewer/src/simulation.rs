@@ -2,10 +2,13 @@
 use bevy::prelude::*;
 use veoveo_mcp_sim::api::{
     assembly::{PartGeometry, PartLayout},
-    live::{GeographicAnchor, LiveCursor, ObservationFrame, ObservationState, RunObservations},
+    live::{
+        GeographicAnchor, LiveCursor, NEXUS_FRAME, ObservationFrame, ObservationState,
+        RunObservations,
+    },
     replay::Replay,
 };
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 
 use crate::{EarthInput, EarthSet, GeoAnchor, SceneClock, SceneInput, View};
 
@@ -44,7 +47,7 @@ impl SimulationView {
             "replay" => Source::Recording(Replay::read(data.as_bytes()).ok()?),
             "live" => {
                 let live = serde_json::from_str::<RunObservations>(&data).ok()?;
-                if !live.part_frames_are_valid() {
+                if !valid_live(&live) {
                     return None;
                 }
                 Source::Live(live)
@@ -62,6 +65,9 @@ impl SimulationView {
         let vehicles = simulation.layouts().len();
         if !(1..=TINTS.len()).contains(&vehicles) {
             return None;
+        }
+        if let Source::Live(observation) = &simulation.source {
+            accept_live(observation);
         }
         Some(simulation)
     }
@@ -224,6 +230,13 @@ fn update(
         .and_then(|value| value.as_bool())
         .unwrap_or(false);
     if unavailable {
+        if let Source::Live(observation) = &mut view.source {
+            observation.frames.clear();
+            observation.routes.clear();
+            observation.vehicles.clear();
+            observation.first_tick = None;
+            observation.last_tick = None;
+        }
         for (_, _, mut visibility) in &mut parts {
             visibility.set_if_neq(Visibility::Hidden);
         }
@@ -280,11 +293,17 @@ fn update(
                     current.state = next.state;
                 } else if next.geographic_anchor == current.geographic_anchor
                     && current.same_part_layout(&next)
-                    && next.part_frames_are_valid()
+                    && valid_live(&next)
                     && next.last_tick >= current.last_tick
                 {
                     *current = next;
+                    accept_live(current);
                 }
+            }
+            if read_value("earthSimulationReconnecting").and_then(|value| value.as_bool())
+                == Some(true)
+            {
+                return;
             }
             if let Some(tick) = command
                 .as_deref()
@@ -354,6 +373,32 @@ fn update(
         }
     }
     show_status(view, tick);
+}
+
+fn valid_live(observations: &RunObservations) -> bool {
+    observations.state == ObservationState::Advancing
+        && observations.frame == NEXUS_FRAME
+        && observations.ticks_per_second == 60
+        && observations.geographic_anchor.is_some()
+        && (1..=TINTS.len()).contains(&observations.vehicles.len())
+        && observations
+            .frames
+            .last()
+            .is_some_and(|frame| Some(frame.tick) == observations.last_tick)
+        && observations.part_frames_are_valid()
+}
+
+fn accept_live(observations: &RunObservations) {
+    if let Some(tick) = observations.last_tick
+        && let Some(accept) = read_value("earthSimulationAccepted")
+            .and_then(|value| value.dyn_into::<js_sys::Function>().ok())
+    {
+        let _ = accept.call2(
+            &JsValue::UNDEFINED,
+            &JsValue::from_str(&observations.run.to_string()),
+            &JsValue::from_f64(f64::from(tick)),
+        );
+    }
 }
 
 fn show_status(view: &SimulationView, tick: u32) {

@@ -719,6 +719,17 @@ viewer identifies it as unavailable and uses the earliest remaining sample.
 Each held or sought pose is paired with the route and delivery status at
 that tick in Sim's observations. The same recording still has its full range.
 
+The live page follows the browser's EventSource reconnect lifecycle. When
+the connection enters its retry state, the page shows that it is reconnecting
+and disables the live controls. The last visible pose and scene clock stay
+at their previous sample until the typed Earth viewer accepts a fresh frame
+for the same run and sealed layout. Merely opening the connection again does
+not resume commands. A closed stream or explicit observation refusal clears
+the live poses and controls. An intentional terminal Sim update stops control
+while preserving the already observed frames for playback. A lost connection
+does not automatically retry a reroute. A person's retry can reuse the same
+command ID if there was no confirmed receipt.
+
 The host attaches route and rover meshes to the recording's `GeoAnchor`.
 Playback uses Sim's metre-axis poses at one displayed tick. It uses the existing
 `SceneClock` and marks a seek with `SceneInput::Replace`. Tile, floating origin
