@@ -727,6 +727,12 @@ pose. An out-of-range tick is reported only after an authorized recording
 read. Live sources do not accept a starting tick. Existing links with no
 tick open at the beginning.
 
+The pinned Sim contract also validates a physical child recording's inherited
+route acknowledgements. Earth draws the route using the actual invocation and
+tick of each accepted change, including the parent prefix. It rejects a
+recording whose route history attributes a change to the wrong invocation.
+The same Artifact authorization, held seek and local frame behavior apply.
+
 The same-origin
 route exchanges the current caller's credential through the SDK and reads the
 selected Sim resource or recording as that caller. Each source applies its

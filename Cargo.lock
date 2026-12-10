@@ -7958,7 +7958,7 @@ dependencies = [
 [[package]]
 name = "veoveo-mcp-sim"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-mcp-sim?rev=2b4190f067b19acf7d0685582d87b7a8c916fade#2b4190f067b19acf7d0685582d87b7a8c916fade"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-sim?rev=e4d8b5e196bbae39c1955accc79325fd6cbf8890#e4d8b5e196bbae39c1955accc79325fd6cbf8890"
 dependencies = [
  "hex",
  "schemars",
