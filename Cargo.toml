@@ -25,7 +25,7 @@ veoveo-hub-sdk = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "ed
 veoveo-hub-sdk-cli = { git = "https://github.com/VeoveoAI/veoveo-hub-sdk", rev = "ed2a4f420b88c1eef89ed3b2fc7f730efcb48316" }
 
 # The shared observation/recording contract and caller-bound Artifact download.
-veoveo-mcp-sim = { git = "https://github.com/VeoveoAI/veoveo-mcp-sim", rev = "2047482bbd293459a28af8ac7cbff5722a891186", default-features = false, features = ["contract"] }
+veoveo-mcp-sim = { git = "https://github.com/VeoveoAI/veoveo-mcp-sim", rev = "696dc772951130aab3f2186b221931cb7d95d287", default-features = false, features = ["contract"] }
 veoveo-mcp-artifact = { git = "https://github.com/VeoveoAI/veoveo-mcp-artifact", rev = "b447fc93dc4c7cb4e1bb80b196b2d3bfa9b1fe06", default-features = false }
 
 # The App's look and its bridge.
