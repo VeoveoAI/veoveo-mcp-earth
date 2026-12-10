@@ -712,6 +712,12 @@ selected Sim resource or recording as that caller. Each source applies its
 own grants. Live updates arrive through a native Sim subscription and each
 observation is read as the caller. The app uses the latest window when it
 joins or reconnects. Signed storage requests stay inside the Earth server.
+The browser can hold a tick from this live window, seek among its available
+samples or return to the newest observation. The live subscription and the
+camera continue while a tick is held. If the requested tick drops out, the
+viewer identifies it as unavailable and uses the earliest remaining sample.
+Each held or sought pose is paired with the route and delivery status at
+that tick in Sim's observations. The same recording still has its full range.
 
 The host attaches route and rover meshes to the recording's `GeoAnchor`.
 Playback uses Sim's metre-axis poses at one displayed tick. It uses the existing

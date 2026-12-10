@@ -1,7 +1,7 @@
 //! Earth's host projection of one caller-authorized Sim view.
 use bevy::prelude::*;
 use veoveo_mcp_sim::api::{
-    live::{GeographicAnchor, ObservationFrame, ObservationState, RunObservations},
+    live::{GeographicAnchor, LiveCursor, ObservationFrame, ObservationState, RunObservations},
     replay::Replay,
 };
 use wasm_bindgen::JsValue;
@@ -20,6 +20,7 @@ pub(crate) struct SimulationView {
     source: Source,
     sample: f64,
     playing: bool,
+    live_cursor: LiveCursor,
 }
 
 enum Source {
@@ -46,6 +47,7 @@ impl SimulationView {
             source,
             sample: 0.0,
             playing: false,
+            live_cursor: LiveCursor::default(),
         };
         simulation.anchor()?;
         simulation.frame()?;
@@ -87,7 +89,10 @@ impl SimulationView {
     fn frame(&self) -> Option<&ObservationFrame> {
         match &self.source {
             Source::Recording(replay) => Some(replay.frame(self.sample.floor() as u32)),
-            Source::Live(observations) => observations.frames.last(),
+            Source::Live(observations) => self
+                .live_cursor
+                .select(observations)
+                .map(|sample| sample.frame),
         }
     }
 
@@ -106,15 +111,15 @@ impl SimulationView {
         }
     }
 
-    fn route(&self, index: usize, tick: u32) -> ([f32; 2], [f32; 2]) {
+    fn route(&self, index: usize, tick: u32) -> Option<([f32; 2], [f32; 2])> {
         match &self.source {
             Source::Recording(replay) => {
                 let vehicle = &replay.vehicles[index];
-                (vehicle.start_xz_m, replay.destination(vehicle, tick))
+                Some((vehicle.start_xz_m, replay.destination(vehicle, tick)))
             }
             Source::Live(observations) => {
                 let vehicle = &observations.vehicles[index];
-                (vehicle.start_xz_m, vehicle.destination_xz_m)
+                Some((vehicle.start_xz_m, observations.destination(vehicle, tick)?))
             }
         }
     }
@@ -240,6 +245,17 @@ fn update(
                     *current = next;
                 }
             }
+            if let Some(tick) = command
+                .as_deref()
+                .and_then(|command| command.strip_prefix("seek:"))
+                .and_then(|tick| tick.parse::<u32>().ok())
+            {
+                view.live_cursor.seek(current, tick);
+                cut = true;
+            } else if command.as_deref() == Some("play") {
+                view.live_cursor.toggle(current);
+                cut = true;
+            }
         }
     }
     let Some(frame) = view.frame() else {
@@ -269,7 +285,10 @@ fn update(
                 transform.rotation = Quat::from_array(pose.rotation_xyzw);
             }
             Part::Route(index) => {
-                let (start, end) = view.route(index, tick);
+                let Some((start, end)) = view.route(index, tick) else {
+                    visibility.set_if_neq(Visibility::Hidden);
+                    continue;
+                };
                 let ahead = Vec2::from_array(end) - Vec2::from_array(start);
                 transform.translation =
                     Vec3::new((start[0] + end[0]) * 0.5, 0.10, (start[1] + end[1]) * 0.5);
@@ -277,7 +296,10 @@ fn update(
                 transform.scale = Vec3::new(ahead.length(), 0.045, 0.12);
             }
             Part::Destination(index) => {
-                let (_, [x, z]) = view.route(index, tick);
+                let Some((_, [x, z])) = view.route(index, tick) else {
+                    visibility.set_if_neq(Visibility::Hidden);
+                    continue;
+                };
                 transform.translation = Vec3::new(x, 0.4, z);
             }
         }
@@ -292,10 +314,7 @@ fn show_status(view: &SimulationView, tick: u32) {
                 "simulation-play",
                 if view.playing { "Pause" } else { "Play" },
             );
-            if let Some(slider) = element("simulation-seek") {
-                let _ = slider.set_attribute("max", &replay.last_tick().to_string());
-                let _ = js_sys::Reflect::set(&slider, &"value".into(), &tick.to_string().into());
-            }
+            update_slider(0, replay.last_tick(), tick);
             let deliveries = replay
                 .deliveries
                 .iter()
@@ -309,26 +328,55 @@ fn show_status(view: &SimulationView, tick: u32) {
             );
         }
         Source::Live(current) => {
-            let lifecycle = if current.state == ObservationState::Stopped {
-                "Stopped"
-            } else {
-                "Live"
+            let lifecycle = match (current.state, view.live_cursor) {
+                (ObservationState::Stopped, _) => "Stopped",
+                (_, LiveCursor::Following) => "Live",
+                (_, LiveCursor::Held(_)) => "Held",
             };
+            let newest = current.last_tick.unwrap_or(tick);
+            update_slider(current.first_tick.unwrap_or(tick), newest, tick);
+            text(
+                "simulation-play",
+                if view.live_cursor == LiveCursor::Following {
+                    "Hold"
+                } else {
+                    "Resume live"
+                },
+            );
+            if let Some(status) = element("simulation-status") {
+                let _ = status.set_attribute("data-run", &current.run.to_string());
+            }
+            let dropped = view
+                .live_cursor
+                .select(current)
+                .and_then(|sample| sample.dropped_tick)
+                .map_or_else(String::new, |lost| {
+                    format!(" · Tick {lost} dropped from the window")
+                });
             let deliveries = current
                 .vehicles
                 .iter()
                 .filter_map(|vehicle| {
                     vehicle
                         .delivered_tick
-                        .map(|tick| format!("{} delivered at {tick}", vehicle.entity))
+                        .filter(|delivered| *delivered <= tick)
+                        .map(|delivered| format!("{} delivered at {delivered}", vehicle.entity))
                 })
                 .collect::<Vec<_>>()
                 .join(" · ");
             text(
                 "simulation-status",
-                &format!("{lifecycle} · Tick {tick} {deliveries}"),
+                &format!("{lifecycle} · Tick {tick} / {newest}{dropped} {deliveries}"),
             );
         }
+    }
+}
+
+fn update_slider(first: u32, last: u32, shown: u32) {
+    if let Some(slider) = element("simulation-seek") {
+        let _ = slider.set_attribute("min", &first.to_string());
+        let _ = slider.set_attribute("max", &last.to_string());
+        let _ = js_sys::Reflect::set(&slider, &"value".into(), &shown.to_string().into());
     }
 }
 

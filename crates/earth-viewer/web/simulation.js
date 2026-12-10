@@ -22,22 +22,24 @@ export async function prepareSimulation() {
     return;
   }
   status.textContent = recording ? "Loading recording…" : "Waiting for the simulation…";
+  const seek = document.getElementById("simulation-seek");
+  const play = document.getElementById("simulation-play");
+  const delivery = document.getElementById("simulation-delivery");
+  seek.addEventListener("input", () => { window.earthSimulationCommand = `seek:${seek.value}`; });
+  play.addEventListener("click", () => { window.earthSimulationCommand = "play"; });
   if (recording) {
     const response = await fetch(`/simulation/recordings/${recording}`, { cache: "no-store" });
     if (!response.ok) throw new Error("This geographic recording could not be opened.");
     window.earthSimulationData = await response.text();
     window.earthSimulationMode = "replay";
     controls.hidden = false;
-    const seek = document.getElementById("simulation-seek");
-    seek.addEventListener("input", () => { window.earthSimulationCommand = `seek:${seek.value}`; });
-    document.getElementById("simulation-play").addEventListener("click", () => {
-      window.earthSimulationCommand = "play";
-    });
-    document.getElementById("simulation-delivery").addEventListener("click", () => {
+    delivery.addEventListener("click", () => {
       window.earthSimulationCommand = "delivery";
     });
     return;
   }
+  play.textContent = "Hold";
+  delivery.hidden = true;
   const control = rerouteControl(run);
   await new Promise((resolve, reject) => {
     const stream = new EventSource(`/simulation/runs/${run}`);
@@ -69,6 +71,7 @@ export async function prepareSimulation() {
       window.earthSimulationData = event.data;
       if (!started) {
         started = true;
+        controls.hidden = false;
         clearTimeout(timer);
         resolve();
       }
