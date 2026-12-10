@@ -89,7 +89,28 @@ mod tests {
     #[test]
     fn the_setup_round_trips_every_resource_and_template() {
         let setup = &*super::SERVER_SETUP;
-        assert_eq!(setup.resources().len(), 5);
-        assert_eq!(setup.resource_templates().len(), 1);
+        let mut resources: Vec<_> = setup
+            .resources()
+            .iter()
+            .map(|resource| resource.address().as_str())
+            .collect();
+        resources.sort_unstable();
+        assert_eq!(
+            resources,
+            [
+                "earth://contract",
+                "earth://docs",
+                "earth://docs/agents",
+                "earth://docs/design",
+                "earth://rhai/scene-edit",
+                "ui://earth/globe",
+            ]
+        );
+        let templates: Vec<_> = setup
+            .resource_templates()
+            .iter()
+            .map(|template| template.template().as_str())
+            .collect();
+        assert_eq!(templates, ["earth://docs/{doc_id}"]);
     }
 }

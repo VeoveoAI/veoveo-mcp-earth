@@ -12,7 +12,10 @@ use veoveo_hub_sdk::{
     registration::AppOrigin,
 };
 use veoveo_mcp_earth::{
-    contract::EarthPermission::{self, GlobeView},
+    contract::{
+        EarthPermission::{self, GlobeView},
+        script::RhaiContext,
+    },
     mcp::EarthMcp,
 };
 
@@ -81,11 +84,13 @@ async fn scene_script_context_and_validation_are_caller_scoped() {
         "{listed}"
     );
     let read = viewer.rpc("resources/read", json!({"uri": uri})).await;
-    let context: Value =
+    let context: RhaiContext =
         serde_json::from_str(read["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(context["convention"], "ai.veoveo/rhai");
-    assert_eq!(context["moduleImports"], "disabled");
-    assert!(context["bindings"].to_string().contains("fetch"));
+    assert_eq!(context.convention, "ai.veoveo/rhai");
+    assert_eq!(context.context, "earth.scene-edit");
+    assert_eq!(context.module_imports, "disabled");
+    assert_eq!(context.validation_tool, "earth__validate_scene_script");
+    assert!(context.bindings.to_string().contains("fetch"));
 
     let request = json!({"name": "validate_scene_script", "arguments": {
         "script": "fetch(\"https://absent.invalid\"); throw \"never run\";"
@@ -96,6 +101,15 @@ async fn scene_script_context_and_validation_are_caller_scoped() {
         "{validation}"
     );
     let denied = hub(&[], Some(ORIGIN));
+    let listed = denied.rpc("resources/list", json!({})).await;
+    assert!(
+        listed["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|resource| resource["uri"] != uri),
+        "{listed}"
+    );
     let refused = denied.rpc("resources/read", json!({"uri": uri})).await;
     assert!(refused["error"].is_object(), "{refused}");
     let refused = denied.rpc("tools/call", request).await;
