@@ -1,6 +1,7 @@
 //! Earth's host projection of one caller-authorized Sim view.
 use bevy::prelude::*;
 use veoveo_mcp_sim::api::{
+    assembly::{PartGeometry, PartLayout},
     live::{GeographicAnchor, LiveCursor, ObservationFrame, ObservationState, RunObservations},
     replay::Replay,
 };
@@ -31,6 +32,7 @@ enum Source {
 #[derive(Component)]
 enum Part {
     Rover(usize),
+    Link(usize),
     Route(usize),
     Destination(usize),
 }
@@ -40,7 +42,13 @@ impl SimulationView {
         let data = take_text("earthSimulationData")?;
         let source = match read_text("earthSimulationMode")?.as_str() {
             "replay" => Source::Recording(Replay::read(data.as_bytes()).ok()?),
-            "live" => Source::Live(serde_json::from_str(&data).ok()?),
+            "live" => {
+                let live = serde_json::from_str::<RunObservations>(&data).ok()?;
+                if !live.part_frames_are_valid() {
+                    return None;
+                }
+                Source::Live(live)
+            }
             _ => return None,
         };
         let simulation = Self {
@@ -51,7 +59,7 @@ impl SimulationView {
         };
         simulation.anchor()?;
         simulation.frame()?;
-        let vehicles = simulation.half_extents().len();
+        let vehicles = simulation.layouts().len();
         if !(1..=TINTS.len()).contains(&vehicles) {
             return None;
         }
@@ -96,17 +104,17 @@ impl SimulationView {
         }
     }
 
-    fn half_extents(&self) -> Vec<[f32; 3]> {
+    fn layouts(&self) -> Vec<([f32; 3], &[PartLayout])> {
         match &self.source {
             Source::Recording(replay) => replay
                 .vehicles
                 .iter()
-                .map(|vehicle| vehicle.half_extents_m)
+                .map(|vehicle| (vehicle.half_extents_m, vehicle.parts.as_slice()))
                 .collect(),
             Source::Live(observations) => observations
                 .vehicles
                 .iter()
-                .map(|vehicle| vehicle.half_extents_m)
+                .map(|vehicle| (vehicle.half_extents_m, vehicle.parts.as_slice()))
                 .collect(),
         }
     }
@@ -139,18 +147,54 @@ fn spawn(
             height: anchor.ellipsoid_height_m,
         })
         .with_children(|children| {
-            for (index, half) in view.half_extents().into_iter().enumerate() {
+            let mut part_index = 0;
+            for (index, (half, assembly)) in view.layouts().into_iter().enumerate() {
                 let material = materials.add(StandardMaterial {
                     base_color: TINTS[index],
                     unlit: true,
                     ..default()
                 });
-                children.spawn((
-                    Part::Rover(index),
-                    Mesh3d(meshes.add(Cuboid::from_size(Vec3::from_array(half) * 2.0))),
-                    MeshMaterial3d(material.clone()),
-                    Transform::default(),
-                ));
+                if assembly.is_empty() {
+                    children.spawn((
+                        Part::Rover(index),
+                        Mesh3d(meshes.add(Cuboid::from_size(Vec3::from_array(half) * 2.0))),
+                        MeshMaterial3d(material.clone()),
+                        Transform::default(),
+                    ));
+                }
+                for part in assembly {
+                    let (mesh, surface) = match part.geometry {
+                        PartGeometry::Cuboid { half_extents_m } => (
+                            meshes.add(Cuboid::from_size(Vec3::from_array(half_extents_m) * 2.0)),
+                            material.clone(),
+                        ),
+                        PartGeometry::Cylinder {
+                            radius_m,
+                            half_length_m,
+                        } => (
+                            meshes.add(Cylinder::new(radius_m, half_length_m * 2.0)),
+                            materials.add(StandardMaterial {
+                                base_color: Color::srgb(0.22, 0.25, 0.29),
+                                unlit: true,
+                                ..default()
+                            }),
+                        ),
+                    };
+                    children.spawn((
+                        Part::Link(part_index),
+                        Transform::default(),
+                        Visibility::default(),
+                        children![(
+                            Mesh3d(mesh),
+                            MeshMaterial3d(surface),
+                            Transform::from_translation(Vec3::from_array(
+                                part.collider_pose.translation_m
+                            ))
+                            .with_rotation(Quat::from_array(part.collider_pose.rotation_xyzw)),
+                        )],
+                    ));
+                    part_index += 1;
+                }
                 children.spawn((
                     Part::Route(index),
                     Mesh3d(meshes.add(Cuboid::from_size(Vec3::ONE))),
@@ -235,11 +279,8 @@ fn update(
                 if next.state == ObservationState::Stopped {
                     current.state = next.state;
                 } else if next.geographic_anchor == current.geographic_anchor
-                    && next
-                        .vehicles
-                        .iter()
-                        .map(|vehicle| &vehicle.entity)
-                        .eq(current.vehicles.iter().map(|vehicle| &vehicle.entity))
+                    && current.same_part_layout(&next)
+                    && next.part_frames_are_valid()
                     && next.last_tick >= current.last_tick
                 {
                     *current = next;
@@ -279,6 +320,14 @@ fn update(
         match *part {
             Part::Rover(index) => {
                 let Some(pose) = frame.poses.get(index) else {
+                    continue;
+                };
+                transform.translation = Vec3::from_array(pose.translation_m);
+                transform.rotation = Quat::from_array(pose.rotation_xyzw);
+            }
+            Part::Link(index) => {
+                let Some(pose) = frame.part_poses.get(index) else {
+                    visibility.set_if_neq(Visibility::Hidden);
                     continue;
                 };
                 transform.translation = Vec3::from_array(pose.translation_m);

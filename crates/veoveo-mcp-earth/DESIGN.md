@@ -724,6 +724,15 @@ Playback uses Sim's metre-axis poses at one displayed tick. It uses the existing
 `SceneClock` and marks a seek with `SceneInput::Replace`. Tile, floating origin
 and camera behavior come from the existing Earth plugin. The private poses
 remain in the request and the viewer without entering a shared named scene.
+An articulated ground assembly supplies the admitted primitive layout and
+per-link transforms in Sim's shared observation and recording contract. Earth
+renders its boxes and cylinders beneath the same geographic anchor as its
+route. Every link applies the transform sampled at the displayed tick, and
+its mesh uses the supplied collider transform within that link frame. The
+private view reads these data through the existing Sim/Artifact grants and
+uses the recorded geometry even when the original vehicle package is no
+longer readable. The link order is sealed by the run, and an inconsistent live
+part frame cannot update the viewer's layout or clock.
 
 `open_simulation` opens that view through the Earth App. Its live controls
 send a typed reroute through the App bridge or the authenticated full-web
