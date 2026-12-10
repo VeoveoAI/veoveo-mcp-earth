@@ -594,9 +594,11 @@ it, applying a draft or fetching a URL. The hosted engine has an empty static
 module resolver. External data reads use the existing `fetch` capability.
 It uses the person's current Hub authority only on the configured Hub origin
 and sends no Hub credential to other HTTP(S) origins. Any package import
-capability needs its own caller-authorized, pinned source design. The tool's
-description names the ordinary resource in this release. The optional tool
-`_meta` link awaits a generic SDK route hook.
+capability needs its own caller-authorized, pinned source design.
+The `edit_scene` descriptor links to the context in `tools/list` through
+`_meta["ai.veoveo/rhai"].resourceUri`. Discovery includes the link when
+the caller has access to both the tool and resource. Direct resource reads
+and validation keep their own globe-view permission checks.
 
 ### Embedding
 

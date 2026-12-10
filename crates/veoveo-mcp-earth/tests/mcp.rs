@@ -74,6 +74,18 @@ async fn the_tool_is_listed_with_its_permission() {
 async fn scene_script_context_and_validation_are_caller_scoped() {
     let uri = "earth://rhai/scene-edit";
     let viewer = hub(&[GlobeView], Some(ORIGIN));
+    let tools = viewer.rpc("tools/list", json!({})).await;
+    let tools = tools["result"]["tools"].as_array().unwrap();
+    let edit = tools
+        .iter()
+        .find(|tool| tool["name"] == "edit_scene")
+        .unwrap();
+    assert_eq!(edit["_meta"]["ai.veoveo/rhai"]["resourceUri"], uri);
+    let open = tools
+        .iter()
+        .find(|tool| tool["name"] == "open_view")
+        .unwrap();
+    assert!(open["_meta"]["ui"].is_object());
     let listed = viewer.rpc("resources/list", json!({})).await;
     assert!(
         listed["result"]["resources"]
@@ -101,6 +113,11 @@ async fn scene_script_context_and_validation_are_caller_scoped() {
         "{validation}"
     );
     let denied = hub(&[], Some(ORIGIN));
+    assert!(
+        !tool_names(&denied.rpc("tools/list", json!({})).await)
+            .iter()
+            .any(|name| name == "edit_scene")
+    );
     let listed = denied.rpc("resources/list", json!({})).await;
     assert!(
         listed["result"]["resources"]
