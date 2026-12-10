@@ -42,15 +42,23 @@ enum Part {
 
 impl SimulationView {
     pub(crate) fn from_page() -> Option<Self> {
-        let data = take_text("earthSimulationData")?;
-        let source = match read_text("earthSimulationMode")?.as_str() {
-            "replay" => Source::Recording(Replay::read(data.as_bytes()).ok()?),
+        let latest = take_text("earthSimulationData");
+        let (source, confirm_live) = match read_text("earthSimulationMode")?.as_str() {
+            "replay" => (
+                Source::Recording(Replay::read(latest?.as_bytes()).ok()?),
+                false,
+            ),
             "live" => {
-                let live = serde_json::from_str::<RunObservations>(&data).ok()?;
-                if !valid_live(&live) {
-                    return None;
-                }
-                Source::Live(live)
+                let parse = |data: &str| {
+                    serde_json::from_str::<RunObservations>(data)
+                        .ok()
+                        .filter(valid_live)
+                };
+                let bootstrap = take_text("earthSimulationBootstrap");
+                let live = latest.as_deref().and_then(parse);
+                let confirm_live = live.is_some();
+                let initialized = live.or_else(|| bootstrap.as_deref().and_then(parse))?;
+                (Source::Live(initialized), confirm_live)
             }
             _ => return None,
         };
@@ -66,7 +74,7 @@ impl SimulationView {
         if !(1..=TINTS.len()).contains(&vehicles) {
             return None;
         }
-        if let Source::Live(observation) = &simulation.source {
+        if confirm_live && let Source::Live(observation) = &simulation.source {
             accept_live(observation);
         }
         Some(simulation)
@@ -166,6 +174,7 @@ fn spawn(
                         Mesh3d(meshes.add(Cuboid::from_size(Vec3::from_array(half) * 2.0))),
                         MeshMaterial3d(material.clone()),
                         Transform::default(),
+                        Visibility::Hidden,
                     ));
                 }
                 for part in assembly {
@@ -189,7 +198,7 @@ fn spawn(
                     children.spawn((
                         Part::Link(part_index),
                         Transform::default(),
-                        Visibility::default(),
+                        Visibility::Hidden,
                         children![(
                             Mesh3d(mesh),
                             MeshMaterial3d(surface),
@@ -206,12 +215,14 @@ fn spawn(
                     Mesh3d(meshes.add(Cuboid::from_size(Vec3::ONE))),
                     MeshMaterial3d(material.clone()),
                     Transform::default(),
+                    Visibility::Hidden,
                 ));
                 children.spawn((
                     Part::Destination(index),
                     Mesh3d(meshes.add(Cuboid::new(0.14, 0.8, 0.14))),
                     MeshMaterial3d(material),
                     Transform::default(),
+                    Visibility::Hidden,
                 ));
             }
         });

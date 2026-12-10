@@ -40,6 +40,7 @@ export async function prepareSimulation() {
   }
   play.textContent = "Hold";
   delivery.hidden = true;
+  window.earthSimulationReconnecting = true;
   const control = rerouteControl(run);
   await new Promise((resolve, reject) => {
     const stream = new EventSource(`/simulation/runs/${run}`);
@@ -51,6 +52,7 @@ export async function prepareSimulation() {
       ended = true;
       pendingFrame = undefined;
       window.earthSimulationAccepted = undefined;
+      window.earthSimulationBootstrap = undefined;
       stream.close();
       control.stop();
       clearTimeout(timer);
@@ -91,6 +93,7 @@ export async function prepareSimulation() {
       controls.hidden = false;
       control.observe(pendingFrame.vehicles);
       pendingFrame = undefined;
+      window.earthSimulationBootstrap = undefined;
       clearTimeout(timer);
     };
     stream.onmessage = (event) => {
@@ -118,6 +121,7 @@ export async function prepareSimulation() {
       window.earthSimulationMode = "live";
       window.earthSimulationData = event.data;
       if (!prepared) {
+        window.earthSimulationBootstrap = event.data;
         prepared = true;
         resolve();
       }

@@ -124,6 +124,38 @@ test("reconnecting retires controls until the typed viewer accepts a new same-ru
   assert.equal(button.disabled, false);
 });
 
+test("a disconnect during Wasm startup keeps a private bootstrap without confirming stale controls", async (t) => {
+  const { browser, stream, controls, status, form, frame, Stream } = await open(t);
+  // prepareSimulation has resolved. Wasm has not called from_page yet.
+  stream.fail(Stream.CONNECTING);
+  assert.equal(browser.earthSimulationData, undefined);
+  assert.equal(JSON.parse(browser.earthSimulationBootstrap).lastTick, 10);
+  assert.equal(browser.earthSimulationReconnecting, true);
+  browser.earthSimulationAccepted(run, 10);
+  assert.match(status.textContent, /Reconnecting/);
+  assert.equal(controls.hidden, true);
+  assert.equal(form.hidden, true);
+
+  stream.readyState = Stream.OPEN;
+  frame(11);
+  assert.equal(controls.hidden, true);
+  browser.earthSimulationAccepted(run, 11);
+  assert.equal(controls.hidden, false);
+  assert.equal(browser.earthSimulationReconnecting, false);
+  assert.equal(browser.earthSimulationBootstrap, undefined);
+});
+
+test("permanent refusal during Wasm startup purges the bootstrap as well as the live frame", async (t) => {
+  const { browser, stream, controls, Stream } = await open(t);
+  stream.fail(Stream.CONNECTING);
+  assert.ok(browser.earthSimulationBootstrap);
+  stream.fail(Stream.CLOSED);
+  assert.equal(browser.earthSimulationData, undefined);
+  assert.equal(browser.earthSimulationBootstrap, undefined);
+  assert.equal(browser.earthSimulationUnavailable, true);
+  assert.equal(controls.hidden, true);
+});
+
 for (const failure of ["closed", "unavailable"]) {
   test(`${failure} stream permanently clears commands and live data`, async (t) => {
     const { browser, stream, controls, status, form, button, frame, Stream } = await open(t);
