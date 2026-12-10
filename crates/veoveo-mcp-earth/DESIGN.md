@@ -723,7 +723,11 @@ The live page follows the browser's EventSource reconnect lifecycle. When
 the connection enters its retry state, the page shows that it is reconnecting
 and disables the live controls. The last visible pose and scene clock stay
 at their previous sample until the typed Earth viewer accepts a fresh frame
-for the same run and sealed layout. Merely opening the connection again does
+for the same run and sealed layout. Each accepted window has at most 120
+consecutive frames with matching first and last ticks. The root poses in
+every frame correspond to the declared vehicle order, and the shared Sim
+contract validates the part poses against the admitted shape table.
+Merely opening the connection again does
 not resume commands. During Wasm startup, a first received frame may initialize
 the private view while the stream is reconnecting. Its meshes stay hidden
 until a newly accepted frame can be displayed. A closed stream or explicit observation refusal clears

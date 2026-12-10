@@ -2,14 +2,12 @@
 use bevy::prelude::*;
 use veoveo_mcp_sim::api::{
     assembly::{PartGeometry, PartLayout},
-    live::{
-        GeographicAnchor, LiveCursor, NEXUS_FRAME, ObservationFrame, ObservationState,
-        RunObservations,
-    },
+    live::{GeographicAnchor, LiveCursor, ObservationFrame, ObservationState, RunObservations},
     replay::Replay,
 };
 use wasm_bindgen::{JsCast, JsValue};
 
+use crate::simulation_window::valid_live;
 use crate::{EarthInput, EarthSet, GeoAnchor, SceneClock, SceneInput, View};
 
 const TINTS: [Color; 4] = [
@@ -52,7 +50,7 @@ impl SimulationView {
                 let parse = |data: &str| {
                     serde_json::from_str::<RunObservations>(data)
                         .ok()
-                        .filter(valid_live)
+                        .filter(|observations| valid_live(observations, TINTS.len()))
                 };
                 let bootstrap = take_text("earthSimulationBootstrap");
                 let live = latest.as_deref().and_then(parse);
@@ -304,7 +302,7 @@ fn update(
                     current.state = next.state;
                 } else if next.geographic_anchor == current.geographic_anchor
                     && current.same_part_layout(&next)
-                    && valid_live(&next)
+                    && valid_live(&next, TINTS.len())
                     && next.last_tick >= current.last_tick
                 {
                     *current = next;
@@ -350,6 +348,7 @@ fn update(
         match *part {
             Part::Rover(index) => {
                 let Some(pose) = frame.poses.get(index) else {
+                    visibility.set_if_neq(Visibility::Hidden);
                     continue;
                 };
                 transform.translation = Vec3::from_array(pose.translation_m);
@@ -384,19 +383,6 @@ fn update(
         }
     }
     show_status(view, tick);
-}
-
-fn valid_live(observations: &RunObservations) -> bool {
-    observations.state == ObservationState::Advancing
-        && observations.frame == NEXUS_FRAME
-        && observations.ticks_per_second == 60
-        && observations.geographic_anchor.is_some()
-        && (1..=TINTS.len()).contains(&observations.vehicles.len())
-        && observations
-            .frames
-            .last()
-            .is_some_and(|frame| Some(frame.tick) == observations.last_tick)
-        && observations.part_frames_are_valid()
 }
 
 fn accept_live(observations: &RunObservations) {

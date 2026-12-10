@@ -33,6 +33,8 @@ mod shapes;
 mod shell;
 #[cfg(target_arch = "wasm32")]
 mod simulation;
+#[cfg(any(target_arch = "wasm32", test))]
+mod simulation_window;
 #[cfg(target_arch = "wasm32")]
 mod sky;
 #[cfg(target_arch = "wasm32")]
