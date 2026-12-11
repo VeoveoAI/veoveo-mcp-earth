@@ -27,8 +27,9 @@ recorded in a browser.</sub></p>
   ground and the roofs beneath them. GeoJSON loads from any URL, a country across the antimeridian included.
 - **One typed scripting language.** Scene edits, flights and cameras are Rhai with Earth's own types, `Position`,
   `Shape`, `Feature`, `Pose` and `Entity`, so a script reads and sets real fields, checked where it sets them.
-- **Made for agents.** Three MCP tools and two skills: an agent finds a place, draws a scene with one script, and sends
-  the person a link that opens it.
+- **Simulation viewing.** Follow a caller-authorized geographic Sim run or open its retained recording at a selected
+  tick. [Simulation view and access](crates/veoveo-mcp-earth/DESIGN.md#private-simulation-views)
+- **Made for agents.** An agent finds a place, draws a scene with one script, and sends the person a link that opens it.
 
 ## Gallery
 
