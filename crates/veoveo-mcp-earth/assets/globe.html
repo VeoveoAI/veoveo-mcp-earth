@@ -29,7 +29,7 @@
   <h1>Earth</h1>
   <p id="place">The whole Earth</p>
   <dl id="fields" hidden></dl>
-  <button id="open" type="button">Open the globe</button>
+  <button id="open" type="button" hidden>Open the globe</button>
   <p id="status" role="status"></p>
   <form id="reroute" hidden>
     <label>Rover <input name="entity" pattern="[a-z0-9-]{1,64}" required></label>
@@ -48,6 +48,8 @@
   let asked = null;
   let simulation = null;
   let selection = 0;
+  let connected = false;
+  let automaticReplay;
   let invalidSimulation = false;
   let simulationRun = null;
   let pendingCommand;
@@ -115,7 +117,7 @@
     $("place").textContent = live ? "Live simulation" :
       simulation.tick === undefined ? "Sim recording" : `Sim recording · tick ${simulation.tick}`;
     $("fields").hidden = true;
-    $("open").textContent = live ? "Follow in Earth" : "Replay in Earth";
+    if (!automaticReplay) $("open").textContent = live ? "Follow in Earth" : "Replay in Earth";
     $("reroute").hidden = !simulationRun;
   };
   const selectInput = (args) => {
@@ -125,6 +127,7 @@
     if (invalid === invalidSimulation && sameSimulation(nextSimulation || null, simulation) &&
         JSON.stringify(nextView) === JSON.stringify(asked)) return;
     ++selection;
+    automaticReplay = undefined;
     asked = nextView;
     simulation = nextSimulation || null;
     invalidSimulation = invalid;
@@ -136,6 +139,7 @@
     $("command-status").hidden = true;
     $("command-status").textContent = "";
     $("open").disabled = invalidSimulation;
+    $("open").hidden = !connected;
     $("status").textContent = invalidSimulation ? "Choose one valid simulation run or recording." : "";
     if (simulation) {
       showSimulation();
@@ -148,11 +152,25 @@
       }
     }
   };
+  const startReplay = () => {
+    if (!connected || !automaticReplay || automaticReplay.started) return;
+    automaticReplay.started = true;
+    return openSelected();
+  };
   window.addEventListener("message", (event) => {
     if (event.source !== window.parent) return;
     const message = event.data;
     if (!message || message.jsonrpc !== "2.0") return;
-    if (message.method === "ui/notifications/tool-input") selectInput(message.params?.arguments);
+    if (message.method === "ui/notifications/tool-input") {
+      selectInput(message.params?.arguments);
+      if (simulation?.kind === "recording" && !automaticReplay) {
+        automaticReplay = { started: false };
+        $("open").hidden = true;
+        $("status").textContent = "Opening the recording…";
+        return startReplay();
+      }
+      return;
+    }
     if (message.method !== "ui/notifications/tool-result" || message.params?.isError) return;
     const result = message.params?.structuredContent;
     const source = resultSource(result);
@@ -172,11 +190,13 @@
       }
     }
   });
-  $("open").addEventListener("click", async () => {
+  const openSelected = async () => {
     if ($("open").disabled || invalidSimulation) return;
     const selected = simulation, generation = selection;
+    const automatic = automaticReplay;
     $("open").disabled = true;
-    $("status").textContent = selected ? "Opening the simulation…" : "Opening the globe…";
+    if (automatic) $("open").hidden = true;
+    $("status").textContent = automatic ? "Opening the recording…" : selected ? "Opening the simulation…" : "Opening the globe…";
     try {
       const result = selected
         ? await veoveoApp.tool("open_simulation", {
@@ -192,13 +212,19 @@
         showSimulation();
       } else if (!selected) show(result.view, result.scene);
       await veoveoApp.openLink(url);
-      if (generation === selection) $("status").textContent = "";
+      if (generation === selection && !automatic) $("status").textContent = "";
     } catch (error) {
-      if (generation === selection) $("status").textContent = String(error.message || error);
+      if (generation !== selection) return;
+      $("status").textContent = String(error.message || error);
+      if (automatic) {
+        $("open").textContent = "Retry replay";
+        $("open").hidden = false;
+      }
     } finally {
       if (generation === selection) $("open").disabled = false;
     }
-  });
+  };
+  $("open").addEventListener("click", openSelected);
   const reroute = async () => {
     const form = $("reroute");
     if (!simulationRun || commandBusy || !form.reportValidity()) return;
@@ -236,7 +262,14 @@
     event.preventDefault();
     return reroute();
   });
-  veoveoApp.connect("earth-globe").catch((error) => {
+  veoveoApp.connect("earth-globe").then(async () => {
+    // The host sends the addressed tool input while handling initialized, before
+    // it replies to the next bridge request. Keep the launcher hidden until then.
+    await veoveoApp.request("ping", {});
+    connected = true;
+    if (automaticReplay) await startReplay();
+    else $("open").hidden = false;
+  }).catch((error) => {
     $("status").textContent = String(error.message || error);
   });
 })();

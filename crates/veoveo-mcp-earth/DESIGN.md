@@ -706,10 +706,14 @@ time shown:
 #### Private simulation views
 
 The Earth App accepts a single canonical `run` or `recording` ID from the
-host's App query arguments or tool input. The button calls its own
-`open_simulation` route through the App bridge, verifies that the returned
-link names the selected ID, and opens Earth's authenticated app origin.
-Selection changes abandon older results and clear stale live reroute state.
+host's App query arguments or tool input. A valid recording input opens the
+recording after the App bridge initializes, with no additional click. The
+App calls its own `open_simulation` route, verifies the returned source and
+tick, and asks the host to open Earth's authenticated app origin. One selection
+sends one automatic request. A failure offers an explicit retry. A tool result
+alone and a live run keep their explicit open actions. Plain Earth keeps its
+globe action. Selection changes abandon older results and clear stale live
+reroute state. The host keeps ownership of browser navigation and history.
 The normal map viewpoint link is separate from the simulation link. A valid
 local-metre run without a geographic anchor cannot be placed on the globe;
 it remains playable in the local Sim viewer. Earth identifies this case for

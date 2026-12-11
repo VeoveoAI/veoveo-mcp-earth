@@ -16,7 +16,7 @@ function link(source) {
   return { source, app: "ui://earth/globe", url: origin + "/?" + new URLSearchParams(source) };
 }
 
-function setup(handler) {
+function setup(handler, { holdPing = false } = {}) {
   const fields = new Map([["entity", "rover-east"], ["x", "12.5"], ["z", "-1.5"]]);
   const makeElement = () => ({
     events: {}, addEventListener(name, action) { this.events[name] = action; },
@@ -31,6 +31,8 @@ function setup(handler) {
   window.parent = {};
   const calls = [];
   const opened = [];
+  const bridge = [];
+  let releasePing;
   let commandIds = 0;
   const context = vm.createContext({
     URL, window, FormData: class { get(name) { return fields.get(name); } },
@@ -38,6 +40,10 @@ function setup(handler) {
     document: { createElement: makeElement, getElementById: (id) => elements.get(id) },
     veoveoApp: {
       connect: async () => {},
+      request: async (method) => {
+        bridge.push(method);
+        if (holdPing) await new Promise(resolve => { releasePing = resolve; });
+      },
       tool: async (tool, args) => { calls.push([tool, { ...args }]); return handler(tool, args); },
       openLink: async (url) => opened.push(url),
     },
@@ -46,13 +52,16 @@ function setup(handler) {
   const message = (method, params) => window.events.message({
     source: window.parent, data: { jsonrpc: "2.0", method, params },
   });
-  return { elements, calls, opened, message, open: () => elements.get("open").events.click() };
+  return { elements, calls, opened, bridge, message, open: () => elements.get("open").events.click(),
+    settle: () => new Promise(resolve => setImmediate(resolve)), release: () => releasePing() };
 }
 
-test("the actual App click handler calls open_simulation for replay and live", async () => {
+test("a tool result and a live request keep their explicit open actions", async () => {
   const app = setup((_tool, source) => link(source));
-  app.message(argsName, { arguments: { recording } });
+  await app.settle();
+  app.message(resultName, { structuredContent: link({ recording }) });
   assert.equal(app.elements.get("open").textContent, "Replay in Earth");
+  assert.equal(app.calls.length, 0);
   await app.open();
   app.message(argsName, { arguments: { run } });
   assert.equal(app.elements.get("open").textContent, "Follow in Earth");
@@ -64,23 +73,31 @@ test("the actual App click handler calls open_simulation for replay and live", a
 
 test("invalid IDs and a wrong returned selection cannot navigate", async () => {
   const app = setup(() => link({ run }));
+  await app.settle();
   app.message(argsName, { arguments: { recording, run } });
   await app.open();
   app.message(argsName, { arguments: { recording: "https://example.invalid/" } });
   await app.open();
   assert.deepEqual(app.calls, []);
-  app.message(argsName, { arguments: { recording } });
-  await app.open();
+  await app.message(argsName, { arguments: { recording } });
   assert.deepEqual(app.opened, []);
   assert.match(app.elements.get("status").textContent, /current selection/);
 });
 
-test("a recording tick survives the normal App bridge, including zero", async () => {
-  const app = setup((_tool, source) => link(source));
-  for (const input of [{ recording, tick: "0" }, { recording, tick: 299 }]) {
-    app.message(argsName, { arguments: input });
-    await app.open();
-  }
+test("addressed recordings launch after initialization without showing a launcher, including tick zero", async () => {
+  assert.match(html, /<button id="open" type="button" hidden>/);
+  const app = setup((_tool, source) => link(source), { holdPing: true });
+  await app.settle();
+  assert.deepEqual(app.bridge, ["ping"]);
+  app.message(argsName, { arguments: { recording, tick: "0" } });
+  app.message(argsName, { arguments: { recording, tick: 0 } });
+  assert.equal(app.elements.get("open").hidden, true);
+  assert.equal(app.calls.length, 0);
+  app.release();
+  await app.settle();
+  await app.message(argsName, { arguments: { recording, tick: 299 } });
+  await app.message(argsName, { arguments: { recording, tick: "299" } });
+  assert.equal(app.elements.get("open").hidden, true);
   assert.deepEqual(app.calls, [
     ["open_simulation", { recording, tick: 0 }], ["open_simulation", { recording, tick: 299 }],
   ]);
@@ -91,10 +108,34 @@ test("a recording tick survives the normal App bridge, including zero", async ()
   }
   assert.equal(app.calls.length, 2);
   const mismatched = setup(() => ({ ...link({ recording, tick: 299 }), url: link({ recording, tick: 0 }).url }));
-  mismatched.message(argsName, { arguments: { recording, tick: "299" } });
-  await mismatched.open();
+  await mismatched.settle();
+  await mismatched.message(argsName, { arguments: { recording, tick: "299" } });
   assert.deepEqual(mismatched.opened, []);
+  assert.equal(mismatched.elements.get("open").textContent, "Retry replay");
+  assert.equal(mismatched.elements.get("open").hidden, false);
   assert.match(mismatched.elements.get("status").textContent, /current selection/);
+});
+
+test("superseded recordings do not navigate and only a failure offers explicit retry", async () => {
+  let release;
+  let first = true;
+  const app = setup((tool, args) => {
+    assert.equal(tool, "open_simulation");
+    if (args.tick === 0) return new Promise(resolve => { release = () => resolve(link(args)); });
+    if (first) { first = false; throw new Error("Recording refused"); }
+    return link(args);
+  });
+  await app.settle();
+  const pending = app.message(argsName, { arguments: { recording, tick: 0 } });
+  await app.message(argsName, { arguments: { recording, tick: 299 } });
+  release();
+  await pending;
+  assert.deepEqual(app.opened, []);
+  await app.message(argsName, { arguments: { recording, tick: 299 } });
+  assert.equal(app.calls.length, 2);
+  await app.open();
+  assert.deepEqual(app.opened, [link({ recording, tick: 299 }).url]);
+  assert.equal(app.elements.get("open").hidden, true);
 });
 
 test("a prior live result and pending open cannot replace a newer map selection", async () => {
@@ -102,6 +143,7 @@ test("a prior live result and pending open cannot replace a newer map selection"
   const app = setup((tool) => tool === "open_simulation"
     ? new Promise((resolve) => { finish = resolve; })
     : { url: origin + "/?lat=48&lon=2", view: mapView });
+  await app.settle();
   app.message(argsName, { arguments: { run } });
   app.message(resultName, { structuredContent: link({ run }) });
   assert.equal(app.elements.get("reroute").hidden, false);
@@ -123,6 +165,7 @@ test("the live App reroute control sends exactly one validated command for a cli
   let resolveMove;
   const app = setup((tool, args) => tool === "open_simulation" ? link(args) :
     new Promise((resolve) => { resolveMove = () => resolve({ ...args, effectiveTick: 24 }); }));
+  await app.settle();
   const button = app.elements.get("reroute-action");
   const form = app.elements.get("reroute");
   assert.equal(form.events.submit, undefined);
@@ -170,6 +213,7 @@ test("an ordinary denial leaves the live view open and a replay selection disabl
     if (++attempts === 1) throw new Error("Rerouting requires control access.");
     return { ...args, effectiveTick: 31 };
   });
+  await app.settle();
   app.message(argsName, { arguments: { run } });
   await app.open();
   const button = app.elements.get("reroute-action");
@@ -180,8 +224,7 @@ test("an ordinary denial leaves the live view open and a replay selection disabl
   const writes = app.calls.filter(([tool]) => tool === "reroute_simulation");
   assert.equal(writes[1][1].commandId, writes[0][1].commandId);
   assert.match(app.elements.get("command-status").textContent, /tick 31/);
-  app.message(argsName, { arguments: { recording } });
-  await app.open();
+  await app.message(argsName, { arguments: { recording } });
   await button.events.click();
   assert.equal(app.elements.get("reroute").hidden, true);
   assert.equal(attempts, 2);
