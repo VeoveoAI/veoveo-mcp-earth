@@ -83,7 +83,10 @@
     #camera-list button[aria-current="true"] { background: rgba(127, 178, 255, 0.28); }
     #simulation { position: fixed; bottom: 16px; left: 16px; z-index: 3; padding: 12px;
       border-radius: 10px; max-width: calc(100vw - 56px); background: rgba(12, 16, 24, 0.92); }
-    #simulation-controls:not([hidden]) { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+    #simulation-controls:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
+    #simulation-terrain { display: none; margin: 8px 0 0; color: #c6d2e1; }
+    body[data-state="ready"][data-tiles="refining"] #simulation-terrain { display: block; }
+    #simulation-depth { display: inline-flex; align-items: center; gap: 5px; }
     #simulation button { border-radius: 6px; padding: 6px 9px; background: #243145; color: #f0f5fc; border: 1px solid #48586f; }
     #simulation-seek { min-width: 72px; width: min(34vw, 240px); }
     #simulation-reroute:not([hidden]) { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 8px; }
@@ -131,7 +134,9 @@
     <button id="simulation-play" type="button">Play</button>
     <input id="simulation-seek" type="range" min="0" max="0" value="0" aria-label="Simulation tick">
     <button id="simulation-delivery" type="button">Next delivery</button>
+    <label id="simulation-depth" title="Draw the vehicles and route in front of terrain at their recorded positions."><input id="simulation-through-terrain" type="checkbox" checked> Show through terrain</label>
   </div>
+  <p id="simulation-terrain" role="status">Refining map terrain…</p>
   <form id="simulation-reroute" hidden>
     <label>Rover <select name="entity" required></select></label>
     <label>East (m) <input name="x" type="number" min="-100" max="100" step="any" required></label>

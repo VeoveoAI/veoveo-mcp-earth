@@ -697,6 +697,7 @@ fn progress(
     }
     *since = 0.0;
     *streaming = active;
+    page::set_terrain_refining(active);
     let list = |values: &[u32]| {
         values
             .iter()

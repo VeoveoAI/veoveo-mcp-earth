@@ -1,6 +1,11 @@
 //! Earth's host projection of one caller-authorized Sim view.
-use bevy::ecs::schedule::common_conditions::{resource_added, resource_exists};
-use bevy::prelude::*;
+use bevy::{
+    camera::{Camera3dDepthLoadOp, visibility::RenderLayers},
+    core_pipeline::tonemapping::{DebandDither, Tonemapping},
+    ecs::schedule::common_conditions::{resource_added, resource_exists},
+    prelude::*,
+    render::view::Msaa,
+};
 use veoveo_mcp_sim::api::{
     assembly::{PartGeometry, PartLayout},
     live::{GeographicAnchor, LiveCursor, ObservationFrame, ObservationState, RunObservations},
@@ -9,7 +14,7 @@ use veoveo_mcp_sim::api::{
 use wasm_bindgen::{JsCast, JsValue};
 
 use crate::{
-    EarthInput, EarthSet, GeoAnchor, SceneClock, SceneInput, View,
+    EarthCamera, EarthInput, EarthSet, EarthStatus, GeoAnchor, SceneClock, SceneInput, View,
     camera::Pose,
     globe::Globe,
     simulation_window::{decode_live, valid_live_window},
@@ -21,6 +26,14 @@ const TINTS: [Color; 4] = [
     Color::srgb(0.55, 0.71, 1.0),
     Color::srgb(0.94, 0.53, 0.73),
 ];
+/// Separate from Earth's ordinary layer and the tiles' surface-depth pass.
+const SIMULATION_LAYER: usize = 8;
+
+#[derive(Component)]
+struct SimulationCamera;
+
+#[derive(Component)]
+struct SimulationMesh;
 
 #[derive(Resource)]
 pub(crate) struct SimulationView {
@@ -120,6 +133,13 @@ impl SimulationView {
                 .chain()
                 .before(EarthSet::Controls)
                 .before(EarthSet::Scene),
+        )
+        .add_systems(
+            Update,
+            sync_view
+                .run_if(resource_exists::<SimulationView>)
+                .after(EarthSet::Camera)
+                .before(EarthSet::Anchors),
         );
     }
 
@@ -192,6 +212,24 @@ fn spawn(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let anchor = view.anchor().expect("initialized geographic simulation");
+    commands.spawn((
+        SimulationCamera,
+        Camera3d {
+            depth_load_op: Camera3dDepthLoadOp::Clear(0.0),
+            ..default()
+        },
+        Camera {
+            order: 1,
+            is_active: false,
+            clear_color: ClearColorConfig::None,
+            ..default()
+        },
+        Transform::IDENTITY,
+        Tonemapping::None,
+        DebandDither::Disabled,
+        Msaa::Off,
+        RenderLayers::layer(SIMULATION_LAYER),
+    ));
     commands
         .spawn(GeoAnchor {
             lat: anchor.latitude,
@@ -209,6 +247,8 @@ fn spawn(
                 if assembly.is_empty() {
                     children.spawn((
                         Part::Rover(index),
+                        SimulationMesh,
+                        RenderLayers::layer(SIMULATION_LAYER),
                         Mesh3d(meshes.add(Cuboid::from_size(Vec3::from_array(half) * 2.0))),
                         MeshMaterial3d(material.clone()),
                         Transform::default(),
@@ -238,6 +278,8 @@ fn spawn(
                         Transform::default(),
                         Visibility::Hidden,
                         children![(
+                            SimulationMesh,
+                            RenderLayers::layer(SIMULATION_LAYER),
                             Mesh3d(mesh),
                             MeshMaterial3d(surface),
                             Transform::from_translation(Vec3::from_array(
@@ -250,6 +292,8 @@ fn spawn(
                 }
                 children.spawn((
                     Part::Route(index),
+                    SimulationMesh,
+                    RenderLayers::layer(SIMULATION_LAYER),
                     Mesh3d(meshes.add(Cuboid::from_size(Vec3::ONE))),
                     MeshMaterial3d(material.clone()),
                     Transform::default(),
@@ -257,6 +301,8 @@ fn spawn(
                 ));
                 children.spawn((
                     Part::Destination(index),
+                    SimulationMesh,
+                    RenderLayers::layer(SIMULATION_LAYER),
                     Mesh3d(meshes.add(Cuboid::new(0.14, 0.8, 0.14))),
                     MeshMaterial3d(material),
                     Transform::default(),
@@ -264,6 +310,47 @@ fn spawn(
                 ));
             }
         });
+}
+
+#[allow(clippy::type_complexity)]
+fn sync_view(
+    earth: Single<
+        (&Camera, &Transform, &Projection),
+        (With<EarthCamera>, Without<SimulationCamera>),
+    >,
+    overlay: Single<
+        (&mut Camera, &mut Transform, &mut Projection),
+        (With<SimulationCamera>, Without<EarthCamera>),
+    >,
+    mut meshes: Query<&mut RenderLayers, With<SimulationMesh>>,
+    status: Res<EarthStatus>,
+    mut previous_layer: Local<Option<usize>>,
+) {
+    let through_terrain = element("simulation-through-terrain")
+        .and_then(|input| js_sys::Reflect::get(&input, &"checked".into()).ok())
+        .and_then(|checked| checked.as_bool())
+        .unwrap_or(true);
+    let ready = *status == EarthStatus::Ready && !live_unavailable();
+    let layer = if ready && !through_terrain {
+        0
+    } else {
+        SIMULATION_LAYER
+    };
+    if *previous_layer != Some(layer) {
+        for mut layers in &mut meshes {
+            layers.set_if_neq(RenderLayers::layer(layer));
+        }
+        *previous_layer = Some(layer);
+    }
+
+    let (base_camera, base_transform, base_projection) = earth.into_inner();
+    let (mut camera, mut transform, mut projection) = overlay.into_inner();
+    camera.is_active = ready && through_terrain;
+    if camera.is_active {
+        camera.viewport.clone_from(&base_camera.viewport);
+        transform.set_if_neq(*base_transform);
+        *projection = base_projection.clone();
+    }
 }
 
 fn update(

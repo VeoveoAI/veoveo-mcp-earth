@@ -14,6 +14,16 @@ pub fn set_state(state: &str) {
     }
 }
 
+pub fn set_terrain_refining(refining: bool) {
+    if let Some(body) = document().and_then(|document| document.body()) {
+        if refining {
+            let _ = body.set_attribute("data-tiles", "refining");
+        } else {
+            let _ = body.remove_attribute("data-tiles");
+        }
+    }
+}
+
 /// The commands the page's buttons queued since the last frame, oldest first.
 pub fn take_commands() -> Vec<String> {
     let Some(window) = web_sys::window() else {

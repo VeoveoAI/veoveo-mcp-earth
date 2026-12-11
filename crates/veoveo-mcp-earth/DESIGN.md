@@ -712,11 +712,11 @@ time shown:
 
 The Earth App accepts a single canonical `run` or `recording` ID from the
 host's App query arguments or tool input. A valid recording input opens the
-recording after the App bridge initializes, with no additional click. The
+recording or live run after the App bridge initializes, with no additional click. The
 App calls its own `open_simulation` route, verifies the returned source and
 tick, and asks the host to open Earth's authenticated app origin. One selection
 sends one automatic request. A failure offers an explicit retry. A tool result
-alone and a live run keep their explicit open actions. Plain Earth keeps its
+alone keeps its explicit open action. Plain Earth keeps its
 globe action. Selection changes abandon older results and clear stale live
 reroute state. The host keeps ownership of browser navigation and history.
 The normal map viewpoint link is separate from the simulation link. A valid
@@ -797,6 +797,16 @@ private view reads these data through the existing Sim/Artifact grants and
 uses the recorded geometry even when the original vehicle package is no
 longer readable. The link order is sealed by the run, and an inconsistent live
 part frame cannot update the viewer's layout or clock.
+
+By default **Show through terrain** draws the vehicles and route in a separate
+Bevy depth pass after the map. It preserves the map colour and lets simulated
+bodies occlude each other. Both passes use the same Earth camera pose and
+projection in the same floating-origin frame. The switch returns simulation
+meshes to the map's regular terrain depth test. Neither mode changes the
+anchor, height, routes or measured poses. The second camera exists only on
+the page with an admitted simulation and never selects tiles. Initial terrain
+loading, active refinement and terrain refusal are reported separately from
+the selected simulation tick.
 
 Earth's server and Wasm viewer pin the same producer-owned Sim `contract`
 feature by Git revision. The pin can advance to the articulated wire definitions

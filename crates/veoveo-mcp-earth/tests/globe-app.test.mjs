@@ -56,19 +56,45 @@ function setup(handler, { holdPing = false } = {}) {
     settle: () => new Promise(resolve => setImmediate(resolve)), release: () => releasePing() };
 }
 
-test("a tool result and a live request keep their explicit open actions", async () => {
+test("tool results keep their explicit open actions", async () => {
   const app = setup((_tool, source) => link(source));
   await app.settle();
   app.message(resultName, { structuredContent: link({ recording }) });
   assert.equal(app.elements.get("open").textContent, "Replay in Earth");
   assert.equal(app.calls.length, 0);
   await app.open();
-  app.message(argsName, { arguments: { run } });
-  assert.equal(app.elements.get("open").textContent, "Follow in Earth");
-  await app.open();
-  assert.deepEqual(app.calls, [["open_simulation", { recording }], ["open_simulation", { run }]]);
-  assert.deepEqual(app.opened, [link({ recording }).url, link({ run }).url]);
+  const live = setup((_tool, source) => link(source));
+  await live.settle();
+  live.message(resultName, { structuredContent: link({ run }) });
+  assert.equal(live.elements.get("open").textContent, "Follow in Earth");
+  assert.equal(live.calls.length, 0);
+  await live.open();
+  assert.deepEqual(app.opened, [link({ recording }).url]);
+  assert.deepEqual(live.opened, [link({ run }).url]);
   assert.equal(app.elements.get("fields").hidden, true);
+});
+
+test("an addressed live run opens once after initialization and retries only on failure", async () => {
+  let attempts = 0;
+  const app = setup((_tool, source) => {
+    if (++attempts === 1) throw new Error("Live view refused");
+    return link(source);
+  }, { holdPing: true });
+  await app.settle();
+  app.message(argsName, { arguments: { run } });
+  app.message(argsName, { arguments: { run } });
+  assert.equal(app.elements.get("open").hidden, true);
+  assert.deepEqual(app.calls, []);
+  app.release();
+  await app.settle();
+  assert.equal(app.elements.get("open").textContent, "Retry live view");
+  assert.equal(app.elements.get("open").hidden, false);
+  app.message(argsName, { arguments: { run } });
+  assert.deepEqual(app.calls, [["open_simulation", { run }]]);
+  await app.open();
+  assert.deepEqual(app.calls, [["open_simulation", { run }], ["open_simulation", { run }]]);
+  assert.deepEqual(app.opened, [link({ run }).url]);
+  assert.equal(app.elements.get("open").hidden, true);
 });
 
 test("invalid IDs and a wrong returned selection cannot navigate", async () => {
@@ -144,10 +170,9 @@ test("a prior live result and pending open cannot replace a newer map selection"
     ? new Promise((resolve) => { finish = resolve; })
     : { url: origin + "/?lat=48&lon=2", view: mapView });
   await app.settle();
-  app.message(argsName, { arguments: { run } });
+  const old = app.message(argsName, { arguments: { run } });
   app.message(resultName, { structuredContent: link({ run }) });
   assert.equal(app.elements.get("reroute").hidden, false);
-  const old = app.open();
   app.message(argsName, { arguments: { lat: "48", lon: "2" } });
   app.message(resultName, { structuredContent: link({ run }) });
   finish(link({ run }));
@@ -169,10 +194,9 @@ test("the live App reroute control sends exactly one validated command for a cli
   const button = app.elements.get("reroute-action");
   const form = app.elements.get("reroute");
   assert.equal(form.events.submit, undefined);
-  app.message(argsName, { arguments: { run } });
   await button.events.click();
   assert.equal(app.calls.length, 0);
-  await app.open();
+  await app.message(argsName, { arguments: { run } });
   assert.equal(form.hidden, false);
   form.reportValidity = () => false;
   await button.events.click();
@@ -214,8 +238,7 @@ test("an ordinary denial leaves the live view open and a replay selection disabl
     return { ...args, effectiveTick: 31 };
   });
   await app.settle();
-  app.message(argsName, { arguments: { run } });
-  await app.open();
+  await app.message(argsName, { arguments: { run } });
   const button = app.elements.get("reroute-action");
   await button.events.click();
   assert.equal(app.elements.get("reroute").hidden, false);

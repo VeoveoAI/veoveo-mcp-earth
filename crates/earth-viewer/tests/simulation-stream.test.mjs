@@ -15,6 +15,13 @@ test("terrain failure reports the geographic view unavailable and hides the simu
   assert.match(page, /<div id="loading" role="status">.*<span class="terrain">Map terrain is unavailable\./);
 });
 
+test("simulation exposes an accessible terrain-depth choice and separate refinement status", async () => {
+  const page = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
+  assert.match(page, /<label id="simulation-depth"[^>]*><input id="simulation-through-terrain" type="checkbox" checked> Show through terrain<\/label>/);
+  assert.match(page, /body\[data-state="ready"\]\[data-tiles="refining"\] #simulation-terrain\s*\{\s*display: block/);
+  assert.match(page, /<p id="simulation-terrain" role="status">Refining map terrain…<\/p>/);
+});
+
 async function open(t, initial = {}) {
   const select = {
     value: "",
