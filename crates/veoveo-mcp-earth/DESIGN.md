@@ -794,9 +794,12 @@ private preview requires authorized Git read access to that pin. The private
 source remains with its producer, outside Earth's public repository and Factory
 toolchain image.
 
-`open_simulation` opens that view through the Earth App. Its live controls
-send a typed reroute through the App bridge or the authenticated full-web
-view. Both paths require `earth.globe.control` and use the same SDK call with
+`open_simulation` opens that view through the Earth App. A validated live
+link from either an App call or a tool result enables the selected run's
+control. A click or Enter in a valid field sends a typed reroute through the
+App bridge without submitting an HTML form in the sandboxed frame. The
+authenticated standalone view also sends the same request. Both paths
+require `earth.globe.control` and use the same SDK call with
 the person's `sim.runs.control` authority. The response is Sim's receipt
 with the effective tick. The controls keep the command ID for a retry of
 the same request. A refused control leaves the observation view available.

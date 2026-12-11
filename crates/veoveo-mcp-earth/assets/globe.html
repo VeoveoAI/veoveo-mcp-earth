@@ -35,7 +35,7 @@
     <label>Rover <input name="entity" pattern="[a-z0-9-]{1,64}" required></label>
     <label>East (m) <input name="x" type="number" min="-100" max="100" step="any" required></label>
     <label>South (m) <input name="z" type="number" min="-100" max="100" step="any" required></label>
-    <button type="submit">Reroute</button>
+    <button id="reroute-action" type="button">Reroute</button>
   </form>
   <p id="command-status" role="status" hidden></p>
 </main>
@@ -132,7 +132,7 @@
     pendingCommand = undefined;
     commandBusy = false;
     $("reroute").hidden = true;
-    $("reroute").querySelector("button").disabled = false;
+    $("reroute-action").disabled = false;
     $("command-status").hidden = true;
     $("command-status").textContent = "";
     $("open").disabled = invalidSimulation;
@@ -187,7 +187,10 @@
       if (generation !== selection) return;
       const url = selected ? simulationUrl(result, selected) : result?.url;
       if (!url) throw new Error("The current selection could not be opened.");
-      if (!selected) show(result.view, result.scene);
+      if (selected?.kind === "run") {
+        simulationRun = selected.id;
+        showSimulation();
+      } else if (!selected) show(result.view, result.scene);
       await veoveoApp.openLink(url);
       if (generation === selection) $("status").textContent = "";
     } catch (error) {
@@ -196,10 +199,9 @@
       if (generation === selection) $("open").disabled = false;
     }
   });
-  $("reroute").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    if (!simulationRun || commandBusy || !event.currentTarget.reportValidity()) return;
-    const form = event.currentTarget;
+  const reroute = async () => {
+    const form = $("reroute");
+    if (!simulationRun || commandBusy || !form.reportValidity()) return;
     const values = new FormData(form);
     const base = { run: simulationRun, entity: values.get("entity"), destinationXzM: [Number(values.get("x")), Number(values.get("z"))] };
     const key = JSON.stringify(base);
@@ -210,7 +212,7 @@
     status.hidden = false;
     status.textContent = "Waiting for the solver…";
     commandBusy = true;
-    form.querySelector("button").disabled = true;
+    $("reroute-action").disabled = true;
     try {
       const receipt = await veoveoApp.tool("reroute_simulation", sent.args);
       if (generation !== selection) return;
@@ -224,9 +226,15 @@
     } finally {
       if (generation === selection) {
         commandBusy = false;
-        form.querySelector("button").disabled = false;
+        $("reroute-action").disabled = false;
       }
     }
+  };
+  $("reroute-action").addEventListener("click", reroute);
+  $("reroute").addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.repeat || event.isComposing || !event.target.matches("input")) return;
+    event.preventDefault();
+    return reroute();
   });
   veoveoApp.connect("earth-globe").catch((error) => {
     $("status").textContent = String(error.message || error);

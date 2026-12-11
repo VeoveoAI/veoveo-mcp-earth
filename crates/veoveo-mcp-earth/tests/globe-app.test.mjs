@@ -17,20 +17,25 @@ function link(source) {
 }
 
 function setup(handler) {
+  const fields = new Map([["entity", "rover-east"], ["x", "12.5"], ["z", "-1.5"]]);
   const makeElement = () => ({
     events: {}, addEventListener(name, action) { this.events[name] = action; },
     hidden: true, disabled: false, textContent: "",
     replaceChildren() {}, append() {},
   });
-  const elements = new Map(["place", "fields", "open", "status", "reroute", "command-status"]
+  const elements = new Map(["place", "fields", "open", "status", "reroute", "reroute-action", "command-status"]
     .map((id) => [id, makeElement()]));
-  elements.get("reroute").querySelector = () => elements.get("open");
+  const form = elements.get("reroute");
+  form.reportValidity = () => true;
   const window = makeElement();
   window.parent = {};
   const calls = [];
   const opened = [];
+  let commandIds = 0;
   const context = vm.createContext({
-    URL, window, document: { createElement: makeElement, getElementById: (id) => elements.get(id) },
+    URL, window, FormData: class { get(name) { return fields.get(name); } },
+    crypto: { randomUUID: () => "local-command-id-" + ++commandIds },
+    document: { createElement: makeElement, getElementById: (id) => elements.get(id) },
     veoveoApp: {
       connect: async () => {},
       tool: async (tool, args) => { calls.push([tool, { ...args }]); return handler(tool, args); },
@@ -110,4 +115,74 @@ test("a prior live result and pending open cannot replace a newer map selection"
   await app.open();
   assert.equal(app.calls.at(-1)[0], "open_view");
   assert.deepEqual(app.opened, [origin + "/?lat=48&lon=2"]);
+});
+
+
+test("the live App reroute control sends exactly one validated command for a click or Enter", async () => {
+  assert.match(html, /<button id="reroute-action" type="button">Reroute<\/button>/);
+  let resolveMove;
+  const app = setup((tool, args) => tool === "open_simulation" ? link(args) :
+    new Promise((resolve) => { resolveMove = () => resolve({ ...args, effectiveTick: 24 }); }));
+  const button = app.elements.get("reroute-action");
+  const form = app.elements.get("reroute");
+  assert.equal(form.events.submit, undefined);
+  app.message(argsName, { arguments: { run } });
+  await button.events.click();
+  assert.equal(app.calls.length, 0);
+  await app.open();
+  assert.equal(form.hidden, false);
+  form.reportValidity = () => false;
+  await button.events.click();
+  assert.equal(app.calls.length, 1);
+  form.reportValidity = () => true;
+  const first = button.events.click();
+  await button.events.click();
+  assert.equal(app.calls.length, 2, "a pending click must not send another move");
+  assert.equal(button.disabled, true);
+  const enter = { key: "Enter", preventDefault() { this.prevented = true; },
+    target: { matches: (type) => type === "input" } };
+  await form.events.keydown(enter);
+  assert.equal(app.calls.length, 2, "pending Enter must not send another move");
+  resolveMove();
+  await first;
+  assert.equal(button.disabled, false);
+  assert.match(app.elements.get("command-status").textContent, /tick 24/);
+  await form.events.keydown({ ...enter, repeat: true });
+  assert.equal(app.calls.length, 2);
+  const second = form.events.keydown(enter);
+  assert.equal(enter.prevented, true);
+  assert.equal(app.calls.length, 3);
+  assert.notEqual(app.calls[1][1].commandId, app.calls[2][1].commandId);
+  for (const [tool, request] of app.calls.slice(1)) {
+    assert.equal(tool, "reroute_simulation");
+    assert.equal(request.run, run);
+    assert.equal(request.entity, "rover-east");
+    assert.deepEqual(Array.from(request.destinationXzM), [12.5, -1.5]);
+  }
+  resolveMove();
+  await second;
+});
+
+test("an ordinary denial leaves the live view open and a replay selection disables reroute", async () => {
+  let attempts = 0;
+  const app = setup((tool, args) => {
+    if (tool === "open_simulation") return link(args);
+    if (++attempts === 1) throw new Error("Rerouting requires control access.");
+    return { ...args, effectiveTick: 31 };
+  });
+  app.message(argsName, { arguments: { run } });
+  await app.open();
+  const button = app.elements.get("reroute-action");
+  await button.events.click();
+  assert.equal(app.elements.get("reroute").hidden, false);
+  assert.match(app.elements.get("command-status").textContent, /requires control access/);
+  await button.events.click();
+  const writes = app.calls.filter(([tool]) => tool === "reroute_simulation");
+  assert.equal(writes[1][1].commandId, writes[0][1].commandId);
+  assert.match(app.elements.get("command-status").textContent, /tick 31/);
+  app.message(argsName, { arguments: { recording } });
+  await app.open();
+  await button.events.click();
+  assert.equal(app.elements.get("reroute").hidden, true);
+  assert.equal(attempts, 2);
 });
