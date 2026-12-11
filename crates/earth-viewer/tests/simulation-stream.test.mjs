@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { prepareSimulation } from "../web/simulation.js";
 
 const run = "01234567-89ab-cdef-0123-456789abcdef";
 const other = "01234567-89ab-cdef-0123-456789abcdee";
+
+test("terrain failure reports the geographic view unavailable and hides the simulation controls", async () => {
+  const page = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
+  const report = await readFile(new URL("../src/shell.rs", import.meta.url), "utf8");
+  assert.match(report, /EarthStatus::Failed => \{\s*page::set_state\("terrain-unavailable"\)/);
+  assert.match(page, /body\[data-state="terrain-unavailable"\] #simulation\s*\{\s*display: none;\s*\}/);
+  assert.match(page, /body\[data-state="terrain-unavailable"\] #loading \.terrain\s*\{\s*display: inline;\s*\}/);
+  assert.match(page, /<div id="loading" role="status">.*<span class="terrain">Map terrain is unavailable\./);
+});
 
 async function open(t, initial = {}) {
   const select = {

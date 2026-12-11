@@ -15,10 +15,13 @@
       background: linear-gradient(180deg, #0b2a8f 0%, #2f63c8 45%, #9fb8de 62%, #1b2330 62.2%, #0d1219 100%);
       transition: opacity 0.6s ease; pointer-events: none; }
     #loading p { margin: 0; padding: 8px 14px; border-radius: 8px; background: rgba(10, 14, 22, 0.55); letter-spacing: 0.01em; }
-    #loading .failed { display: none; }
+    #loading .failed, #loading .terrain { display: none; }
     body[data-state="ready"] #loading { opacity: 0; }
-    body[data-state="failed"] #loading .loading { display: none; }
+    body[data-state="failed"] #loading .loading,
+    body[data-state="terrain-unavailable"] #loading .loading,
+    body[data-state="terrain-unavailable"] #simulation { display: none; }
     body[data-state="failed"] #loading .failed { display: inline; }
+    body[data-state="terrain-unavailable"] #loading .terrain { display: inline; }
 
     /* The globe's controls and its markers, over the canvas. */
     #controls { position: fixed; top: 12px; right: 12px; z-index: 2; display: flex; flex-direction: column; gap: 8px; }
@@ -120,7 +123,7 @@
 </div>
 <div id="cameras" hidden><p id="camera-title">Cameras</p><ul id="camera-list"></ul></div>
 <div id="toast" role="status"></div>
-<div id="loading"><p><span class="loading">Loading the Earth…</span><span class="failed">The Earth could not be loaded.</span></p></div>
+<div id="loading" role="status"><p><span class="loading">Loading the Earth…</span><span class="failed">The Earth viewer could not start.</span><span class="terrain">Map terrain is unavailable. Earth needs terrain to display the geographic view.</span></p></div>
 <div id="no-webgpu" hidden><p><strong>The globe needs WebGPU.</strong><br>Use a current Chrome, Edge, Safari or Firefox.</p></div>
 <section id="simulation" aria-label="Simulation view" hidden>
   <div id="simulation-status"></div>

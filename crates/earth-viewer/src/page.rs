@@ -7,7 +7,7 @@ fn document() -> Option<web_sys::Document> {
     web_sys::window()?.document()
 }
 
-/// `<body data-state=…>`: `ready` hides the loading screen, `failed` says it failed.
+/// `<body data-state=…>` selects the page's loading, ready or unavailable state.
 pub fn set_state(state: &str) {
     if let Some(body) = document().and_then(|document| document.body()) {
         let _ = body.set_attribute("data-state", state);

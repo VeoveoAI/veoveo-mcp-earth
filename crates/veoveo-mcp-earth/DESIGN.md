@@ -215,6 +215,11 @@ the real key never enters the sandbox; a request that carried anything else ther
 instance the profile is not attached to has no `GOOGLE_MAPS_API_KEY`, and the forwarder answers 503 with a problem that
 names the missing provider.
 
+When the root tileset cannot open, the page shows that map terrain is unavailable.
+It hides the simulation panel and its controls even if the recording or live poses
+were admitted. A valid simulation tick alone does not make a geographic view
+available. The terrain message contains only a fixed user-facing explanation.
+
 The same binding takes the Geocoding API's route for the [place search](#place-search).
 
 A request without `session` opens a session, which Google bills as a root request. Before forwarding one, the server

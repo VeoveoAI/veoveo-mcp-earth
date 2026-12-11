@@ -608,11 +608,8 @@ fn report(status: Res<EarthStatus>, mut shown: Local<Option<EarthStatus>>) {
             console("ready", None);
         }
         EarthStatus::Failed => {
-            page::set_state("failed");
-            console(
-                "failed",
-                Some("the Map Tiles root did not open; the server's log says why"),
-            );
+            page::set_state("terrain-unavailable");
+            console("terrain-unavailable", None);
         }
         EarthStatus::Started | EarthStatus::Opening => {}
     }
