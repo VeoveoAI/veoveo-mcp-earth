@@ -802,6 +802,21 @@ admitted collision shapes remain visible. The link order is sealed by the
 run, and an inconsistent live part frame cannot update the viewer's layout
 or clock.
 
+In a held articulated recording, **Inspect vehicle** shows the selected
+link's propagated position in simulation metres and its XYZW rotation. Earth
+uses the shared Bevy link inspector with the inverse of the recording's
+propagated geographic anchor. The link's current scene geometry identifies a
+loaded GLB, the admitted collision primitive or absent geometry. Earth measures
+each available lowest point against the loaded tile surface at that point's
+geographic footprint. The signed gap uses ellipsoid-relative heights on both
+sides. A missing tile hit remains unavailable. The values describe the tile
+surface currently loaded, which may be a roof or bridge and may still refine.
+They leave the vehicle and solver state untouched and carry no contact or
+screen-pixel claim. Selecting a link, holding a new tick or loading its visual
+refreshes the reading. A terrain refresh takes a new tile sample for the same
+held geometry using the current floating origin. Resuming playback or closing
+inspection clears the reading. The panel shares the recording's admission.
+
 The opening camera fits the measured vehicles and nearby route segments at the
 selected tick and centers the view in the simulation's WGS84 tangent frame.
 The simulation address stays intact while waiting for its first observation.

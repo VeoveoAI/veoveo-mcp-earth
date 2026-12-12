@@ -1,4 +1,6 @@
 //! Earth's host projection of one caller-authorized Sim view.
+mod inspection;
+
 use bevy::{
     camera::{Camera3dDepthLoadOp, visibility::RenderLayers},
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
@@ -21,6 +23,7 @@ use crate::{
     scene::Sun,
     simulation_window::{decode_live, opening_view, valid_live_window},
 };
+use inspection::InspectionCollider;
 
 const TINTS: [Color; 4] = [
     Color::srgb(0.16, 0.80, 0.71),
@@ -132,6 +135,9 @@ impl SimulationView {
     }
 
     pub(crate) fn install(app: &mut App, initial: Option<Self>) {
+        let inspectable = initial.as_ref().is_some_and(|view| {
+            matches!(&view.source, Source::Recording(replay) if replay.vehicles.iter().any(|vehicle| !vehicle.parts.is_empty()))
+        });
         if let Some(view) = initial {
             app.insert_resource(view);
         } else if read_text("earthSimulationMode").as_deref() == Some("live") && !live_unavailable()
@@ -160,6 +166,9 @@ impl SimulationView {
                 )
                     .run_if(resource_exists::<SimulationView>),
             );
+        if inspectable {
+            inspection::install(app);
+        }
     }
 
     fn anchor(&self) -> Option<&GeographicAnchor> {
@@ -234,7 +243,10 @@ fn spawn(
 ) {
     let anchor = view.anchor().expect("initialized geographic simulation");
     let run = match &view.source {
-        Source::Recording(replay) => replay.invocation,
+        Source::Recording(replay) => {
+            inspection::show_links(replay);
+            replay.invocation
+        }
         Source::Live(observations) => observations.run,
     };
     commands
@@ -331,6 +343,9 @@ fn spawn(
                             link,
                             collider,
                         );
+                    }
+                    if matches!(&view.source, Source::Recording(_)) {
+                        commands.entity(link).insert(InspectionCollider(collider));
                     }
                     part_index += 1;
                 }

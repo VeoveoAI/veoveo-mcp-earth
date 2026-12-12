@@ -93,6 +93,17 @@
     #simulation-reroute label { display: grid; gap: 2px; }
     #simulation-reroute input { width: 5rem; }
     #simulation-control-status { margin: 8px 0 0; }
+    #simulation:has(#simulation-inspection[open]) { max-height: min(48dvh, 22rem); overflow-y: auto; overscroll-behavior: contain; }
+    #simulation-inspection { border-top: 1px solid #48586f; margin-top: 8px; padding-top: 6px; }
+    #simulation-inspection summary { color: #acd0ff; cursor: pointer; width: fit-content; }
+    #simulation-inspection summary:focus-visible, #simulation-inspection select:focus-visible,
+    #simulation-inspection button:focus-visible { outline: 2px solid #7fb2ff; outline-offset: 2px; }
+    #simulation-inspection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+    #simulation-inspection-link { box-sizing: border-box; min-width: 0; max-width: 100%; font: inherit; }
+    #simulation-inspection p { color: #c6d2e1; margin: 6px 0; max-width: 34rem; }
+    #simulation-inspection-values:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: 5px 12px; margin: 8px 0 0; }
+    #simulation-inspection-values dt { color: #c6d2e1; }
+    #simulation-inspection-values dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   </style>
   <!-- The Draco decoder comes from this origin; the shims must know before they load. -->
   <script>window.__tt_draco_base = "/draco/";</script>
@@ -138,6 +149,23 @@
   </div>
   <p id="simulation-terrain" role="status">Refining map terrain…</p>
   <p id="simulation-appearance" role="status" hidden></p>
+  <details id="simulation-inspection" hidden>
+    <summary>Inspect vehicle</summary>
+    <div id="simulation-inspection-actions">
+      <label for="simulation-inspection-link">Vehicle link</label>
+      <select id="simulation-inspection-link"></select>
+      <button id="simulation-inspection-refresh" type="button">Refresh terrain sample</button>
+    </div>
+    <p>Loaded tile surface. It may change as tiles refine and can include roofs or bridges.</p>
+    <p id="simulation-inspection-status" role="status"></p>
+    <dl id="simulation-inspection-values" hidden>
+      <div><dt>Position XYZ</dt><dd id="simulation-inspection-position"></dd></div>
+      <div><dt>Rotation XYZW</dt><dd id="simulation-inspection-rotation"></dd></div>
+      <div><dt>Scene geometry</dt><dd id="simulation-inspection-geometry"></dd></div>
+      <div><dt>Lowest collider point above tile</dt><dd id="simulation-inspection-collider"></dd></div>
+      <div><dt>Lowest visual point above tile</dt><dd id="simulation-inspection-visual"></dd></div>
+    </dl>
+  </details>
   <form id="simulation-reroute" hidden>
     <label>Rover <select name="entity" required></select></label>
     <label>East (m) <input name="x" type="number" min="-100" max="100" step="any" required></label>

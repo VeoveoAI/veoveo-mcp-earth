@@ -29,8 +29,15 @@ export async function prepareSimulation() {
   const seek = document.getElementById("simulation-seek");
   const play = document.getElementById("simulation-play");
   const delivery = document.getElementById("simulation-delivery");
-  seek.addEventListener("input", () => { window.earthSimulationCommand = `seek:${seek.value}`; });
-  play.addEventListener("click", () => { window.earthSimulationCommand = "play"; });
+  let invalidateInspection = () => {};
+  seek.addEventListener("input", () => {
+    invalidateInspection();
+    window.earthSimulationCommand = `seek:${seek.value}`;
+  });
+  play.addEventListener("click", () => {
+    invalidateInspection();
+    window.earthSimulationCommand = "play";
+  });
   if (recording) {
     window.earthSimulationData = undefined;
     window.earthSimulationInitialTick = undefined;
@@ -54,7 +61,18 @@ export async function prepareSimulation() {
     window.earthSimulationInitialTick = tick;
     window.earthSimulationMode = "replay";
     controls.hidden = false;
+    const inspector = document.getElementById("simulation-inspection");
+    const values = document.getElementById("simulation-inspection-values");
+    const refresh = document.getElementById("simulation-inspection-refresh");
+    invalidateInspection = () => {
+      values.hidden = true;
+      if (inspector.open) refresh.setAttribute("data-requested", "");
+    };
+    inspector.addEventListener("toggle", invalidateInspection);
+    document.getElementById("simulation-inspection-link").addEventListener("change", invalidateInspection);
+    refresh.addEventListener("click", invalidateInspection);
     delivery.addEventListener("click", () => {
+      invalidateInspection();
       window.earthSimulationCommand = "delivery";
     });
     return;

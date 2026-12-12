@@ -1,11 +1,43 @@
 //! Validation of the advancing window before the globe acknowledges live data.
-use bevy::math::DVec3;
+use bevy::math::{DMat4, DVec3};
 use veoveo_mcp_sim::api::live::{GeographicAnchor, NEXUS_FRAME, ObservationState, RunObservations};
 
 use crate::{View, geo};
 
 // Sim's observation resource retains at most two seconds at 60 ticks per second.
 const SIM_WINDOW_FRAMES: usize = 120;
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum SurfaceGap {
+    MissingGeometry,
+    MissingTile,
+    Measured(f64),
+}
+
+/// Both heights are above the WGS84 ellipsoid. An absent tile hit must
+/// propagate as unavailable rather than assuming the ellipsoid is terrain.
+pub(crate) fn loaded_tile_gap(
+    point_m: Option<[f32; 3]>,
+    ecef_from_local: DMat4,
+    tile_height: impl FnOnce(f64, f64) -> Option<f64>,
+) -> SurfaceGap {
+    let Some(point) = point_m else {
+        return SurfaceGap::MissingGeometry;
+    };
+    let ecef = ecef_from_local.transform_point3(DVec3::from_array(point.map(f64::from)));
+    if !ecef.is_finite() {
+        return SurfaceGap::MissingTile;
+    }
+    let (lat, lon, height) = geo::geodetic(ecef);
+    if let Some(surface) = tile_height(lat, lon)
+        && let gap = height - surface
+        && gap.is_finite()
+    {
+        SurfaceGap::Measured(gap)
+    } else {
+        SurfaceGap::MissingTile
+    }
+}
 
 /// Fit current bodies plus a short length of the route ahead, so a long
 /// route does not turn an opening scene into an uninspectable overview.
@@ -96,6 +128,32 @@ pub(crate) fn valid_live_window(observations: &RunObservations, max_vehicles: us
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn each_low_point_gets_its_own_geographic_tile_hit_and_signed_gap() {
+        let frame = DMat4::from_rotation_translation(
+            geo::anchor_to_ecef(0.0, 0.0),
+            geo::ecef(0.0, 0.0, 25.0),
+        );
+        let collider = loaded_tile_gap(Some([5.0, 0.2, -2.0]), frame, |lat, lon| {
+            assert!(lat > 0.0 && lon > 0.0);
+            Some(25.0)
+        });
+        assert!(matches!(collider, SurfaceGap::Measured(gap) if (gap - 0.2).abs() < 1e-5));
+        let visual = loaded_tile_gap(Some([-5.0, 0.1, 3.0]), frame, |lat, lon| {
+            assert!(lat < 0.0 && lon < 0.0);
+            Some(25.15)
+        });
+        assert!(matches!(visual, SurfaceGap::Measured(gap) if (gap + 0.05).abs() < 1e-5));
+        assert_eq!(
+            loaded_tile_gap(Some([5.0, 0.2, -2.0]), frame, |_, _| None),
+            SurfaceGap::MissingTile
+        );
+        assert_eq!(
+            loaded_tile_gap(None, frame, |_, _| panic!("no geometry to sample")),
+            SurfaceGap::MissingGeometry
+        );
+    }
 
     fn window() -> RunObservations {
         let poses = ["rover", "cart"].map(|entity| {

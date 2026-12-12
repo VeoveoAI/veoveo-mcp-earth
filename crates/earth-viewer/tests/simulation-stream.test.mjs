@@ -17,10 +17,74 @@ test("terrain failure reports the geographic view unavailable and hides the simu
 
 test("simulation exposes an accessible terrain-depth choice and separate refinement status", async () => {
   const page = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
-  assert.match(page, /<label id="simulation-depth"[^>]*><input id="simulation-through-terrain" type="checkbox" checked> Show through terrain<\/label>/);
+  assert.match(page, /<label id="simulation-depth"[^>]*><input id="simulation-through-terrain" type="checkbox"> Show through terrain<\/label>/);
   assert.match(page, /body\[data-state="ready"\]\[data-tiles="refining"\] #simulation-terrain\s*\{\s*display: block/);
   assert.match(page, /<p id="simulation-terrain" role="status">Refining map terrain…<\/p>/);
 });
+
+for (const allowed of [true, false]) {
+  test(`the ${allowed ? "readable" : "refused"} replay scopes the inspector to the recording`, async (t) => {
+    const attributes = new Map();
+    const ids = new Map();
+    const element = (id) => {
+      if (!ids.has(id)) ids.set(id, Object.assign(new EventTarget(), {
+        hidden: true, open: false,
+        setAttribute(name, value) { attributes.set(`${id}/${name}`, value); },
+      }));
+      return ids.get(id);
+    };
+    const browser = {};
+    const globals = {
+      window: browser,
+      document: { getElementById: element },
+      location: { search: `?recording=${run}&tick=0` },
+      fetch: async (path, init) => {
+        assert.equal(path, `/simulation/recordings/${run}?tick=0`);
+        assert.equal(init.cache, "no-store");
+        return {ok: allowed, status: allowed ? 200 : 403, text: async () => "fixture recording"};
+      },
+    };
+    for (const [name, value] of Object.entries(globals)) {
+      const original = Object.getOwnPropertyDescriptor(globalThis, name);
+      Object.defineProperty(globalThis, name, { configurable: true, value });
+      t.after(() => original ? Object.defineProperty(globalThis, name, original) : delete globalThis[name]);
+    }
+    const panel = element("simulation-inspection");
+    const refresh = element("simulation-inspection-refresh");
+    const refreshKey = "simulation-inspection-refresh/data-requested";
+    const values = element("simulation-inspection-values");
+    if (!allowed) {
+      await assert.rejects(prepareSimulation(), /could not be opened/);
+      assert.equal(panel.hidden, true);
+      refresh.dispatchEvent(new Event("click"));
+      assert.equal(attributes.size, 0);
+      assert.equal(browser.earthSimulationData, undefined);
+      return;
+    }
+    await prepareSimulation();
+    assert.equal(panel.hidden, true, "only the typed viewer exposes its admitted links");
+    assert.equal(browser.earthSimulationInitialTick, "0");
+    panel.open = true;
+    for (const [id, event] of [["link", "change"], ["refresh", "click"]]) {
+      values.hidden = false;
+      attributes.clear();
+      element(`simulation-inspection-${id}`).dispatchEvent(new Event(event));
+      assert.equal(values.hidden, true);
+      assert.equal(attributes.has(refreshKey), true);
+      assert.equal(browser.earthSimulationCommand, undefined);
+    }
+    values.hidden = false;
+    element("simulation-play").dispatchEvent(new Event("click"));
+    assert.equal(values.hidden, true);
+    assert.equal(browser.earthSimulationCommand, "play");
+    values.hidden = false;
+    attributes.clear();
+    panel.open = false;
+    panel.dispatchEvent(new Event("toggle"));
+    assert.equal(values.hidden, true);
+    assert.equal(attributes.size, 0);
+  });
+}
 
 async function open(t, initial = {}) {
   const select = {
@@ -287,14 +351,19 @@ function recordingPage(t, query, fetch) {
   const controls = { hidden: false };
   const browser = { earthSimulationData: "prior recording", earthSimulationInitialTick: "42",
     earthSimulationMode: "replay", earthSimulationCommand: "play" };
+  const elements = {
+    simulation: new EventTarget(), "simulation-status": status, "simulation-controls": controls,
+    "simulation-seek": new EventTarget(), "simulation-play": new EventTarget(),
+    "simulation-delivery": new EventTarget(),
+    "simulation-inspection": Object.assign(new EventTarget(), { hidden: true, open: false }),
+    "simulation-inspection-values": { hidden: true },
+    "simulation-inspection-link": new EventTarget(),
+    "simulation-inspection-refresh": new EventTarget(),
+  };
   const globals = {
     window: browser,
     location: { search: `?recording=${run}${query}` },
-    document: { getElementById: (id) => ({
-      simulation: new EventTarget(), "simulation-status": status, "simulation-controls": controls,
-      "simulation-seek": new EventTarget(), "simulation-play": new EventTarget(),
-      "simulation-delivery": new EventTarget(),
-    })[id] },
+    document: { getElementById: (id) => elements[id] },
     fetch,
   };
   for (const [key, value] of Object.entries(globals)) {
