@@ -100,8 +100,13 @@ async function open(t, initial = {}) {
   });
   const controls = { hidden: true };
   const status = {};
+  const panel = Object.assign(new EventTarget(), {
+    hovered: false,
+    matches(selector) { return selector === ":hover" && this.hovered; },
+    contains(element) { return element != null && [...elements.values()].includes(element); },
+  });
   const elements = new Map([
-    ["simulation", new EventTarget()],
+    ["simulation", panel],
     ["simulation-status", status],
     ["simulation-controls", controls],
     ["simulation-reroute", form],
@@ -133,9 +138,10 @@ async function open(t, initial = {}) {
     }
   }
   const browser = new EventTarget();
+  const document = { activeElement: null, getElementById: (id) => elements.get(id) };
   const globals = {
     window: browser,
-    document: { getElementById: (id) => elements.get(id) },
+    document,
     location: { search: `?run=${run}` },
     EventSource: Stream,
     FormData: class {
@@ -167,8 +173,28 @@ async function open(t, initial = {}) {
   };
   frame(10, run, initial);
   await ready;
-  return { browser, stream, controls, status, form, button, frame, Stream };
+  return { browser, stream, controls, status, form, button, frame, Stream, panel, document };
 }
+
+test("simulation panel interaction leaves globe camera input captured by the controls", async (t) => {
+  const { browser, panel, document } = await open(t);
+  panel.hovered = true;
+  panel.dispatchEvent(new Event("pointerenter"));
+  await Promise.resolve();
+  assert.equal(browser.earthSimulationCapturing, true);
+
+  panel.hovered = false;
+  for (const id of ["simulation-play", "simulation-seek", "simulation-reroute"]) {
+    document.activeElement = document.getElementById(id);
+    panel.dispatchEvent(new Event("focusin"));
+    await Promise.resolve();
+    assert.equal(browser.earthSimulationCapturing, true, id);
+  }
+  document.activeElement = null;
+  panel.dispatchEvent(new Event("focusout"));
+  await Promise.resolve();
+  assert.equal(browser.earthSimulationCapturing, false);
+});
 
 test("reconnecting retires controls until the typed viewer accepts a new same-run frame", async (t) => {
   const { browser, stream, controls, status, form, button, frame, Stream } = await open(t);

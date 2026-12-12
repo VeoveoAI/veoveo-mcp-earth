@@ -283,7 +283,7 @@ fn page_turns(
                 (to, seconds, view.alt.is_none().then_some(view))
             }
         };
-        globe.opening = None;
+        globe.interrupt();
         globe.zoom = None;
         globe.turn = Some(Turn {
             from,

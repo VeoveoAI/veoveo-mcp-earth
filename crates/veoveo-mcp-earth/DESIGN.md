@@ -774,8 +774,8 @@ startup, a valid first observation may initialize the private view while the
 stream is reconnecting. Its meshes stay hidden until a newly accepted frame
 can be displayed. If the page starts with an invalid observation, its live
 view waits for a valid observation from the existing stream. The first valid
-observation installs the private layout and positions the camera at its
-anchor once. The same typed admission checks apply before and after startup.
+observation installs the private layout and opens its geographic view. The
+same typed admission checks apply before and after startup.
 An authorized advancing window with an explicit `geographicAnchor: null`
 describes a local-metre run. The page sends it to the typed viewer immediately.
 After validating the window, the viewer closes the Earth live stream and
@@ -821,10 +821,17 @@ refreshes the reading. A terrain refresh takes a new tile sample for the same
 held geometry using the current floating origin. Resuming playback or closing
 inspection clears the reading. The panel shares the recording's admission.
 
-The opening camera fits the measured vehicles and nearby route segments at the
-selected tick and centers the view in the simulation's WGS84 tangent frame.
-The simulation address stays intact while waiting for its first observation.
-Playback, seeking and live observations respect subsequent camera movement.
+The opening camera centers the measured vehicles and nearby route segments
+at the selected tick in the simulation's WGS84 tangent frame. The simulation
+address stays intact while waiting for its first observation. Until the person
+operates the globe camera, Earth keeps the displayed vehicle bounds inside
+an inset of the actual Bevy viewport above the controls. Playback, seeking,
+resize and live reconnection use the same fit. The camera translates only
+as needed and backs away when the bounds cannot fit at its current distance.
+It keeps the current shot while the bounds fit or the unobscured viewport is
+too small for a useful fit. Globe camera input hands the camera over for the
+rest of that view, including after a seek or reconnect. Simulation controls
+keep their own pointer and keyboard input.
 Simulations use the map's regular terrain depth by default. **Show through
 terrain** draws the vehicles and route in a separate Bevy depth pass after the
 map, preserving the map colour and letting simulated bodies occlude each

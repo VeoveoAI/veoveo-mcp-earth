@@ -261,6 +261,8 @@ impl Plugin for EarthPlugin {
 #[derive(Resource)]
 pub(crate) struct Globe {
     pub(crate) pose: Pose,
+    /// Whether the person has taken over automatic framing for this page.
+    pub(crate) manually_positioned: bool,
     pub(crate) world_from_ecef: DMat4,
     /// The ECEF point the origin stands on.
     pub(crate) origin: DVec3,
@@ -330,6 +332,7 @@ impl Globe {
         let (lat, lon, _) = geo::geodetic(pose.pos);
         Self {
             pose,
+            manually_positioned: false,
             world_from_ecef: geodesy::world_from_ecef(lat, lon, 0.0),
             origin: geo::ecef(lat, lon, 0.0),
             drag: None,
@@ -384,6 +387,7 @@ impl Globe {
 
     /// The person moved: the opening view and any turn give way.
     pub(crate) fn interrupt(&mut self) {
+        self.manually_positioned = true;
         self.opening = None;
         self.turn = None;
     }
@@ -567,11 +571,9 @@ fn control(
     let pressed = [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
         .into_iter()
         .find(|button| buttons.just_pressed(*button));
-    if pressed.is_some() {
+    if let (Some(button), Some(at)) = (pressed, pointer) {
         globe.interrupt();
         globe.zoom = None;
-    }
-    if let (Some(button), Some(at)) = (pressed, pointer) {
         let (origin, dir) = globe.ray(at, size);
         let now = time.elapsed_secs_f64();
         let double = button == MouseButton::Left

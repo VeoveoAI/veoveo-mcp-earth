@@ -5,6 +5,7 @@ use bevy::{
     camera::{Camera3dDepthLoadOp, visibility::RenderLayers},
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
     ecs::schedule::common_conditions::{resource_added, resource_exists},
+    math::{DVec2, DVec3},
     prelude::*,
     render::view::Msaa,
 };
@@ -19,9 +20,10 @@ use wasm_bindgen::{JsCast, JsValue};
 use crate::{
     EarthCamera, EarthInput, EarthSet, EarthStatus, GeoAnchor, SceneClock, SceneInput, View,
     camera::Pose,
+    geo,
     globe::Globe,
     scene::Sun,
-    simulation_window::{decode_live, opening_view, valid_live_window},
+    simulation_window::{VehicleBounds, decode_live, valid_live_window},
 };
 use inspection::InspectionCollider;
 
@@ -109,21 +111,6 @@ impl SimulationView {
 
     pub(crate) fn view(&self) -> View {
         let anchor = self.anchor().expect("initialized geographic simulation");
-        let frame = self.frame().expect("initialized simulation frame");
-        let vehicles =
-            frame
-                .poses
-                .iter()
-                .zip(self.layouts())
-                .enumerate()
-                .map(|(index, (pose, (half, _)))| {
-                    (
-                        pose.translation_m,
-                        half,
-                        self.route(index, frame.tick).map(|(_, end)| end),
-                    )
-                });
-        let parts = frame.part_poses.iter().map(|part| part.translation_m);
         let aspect = web_sys::window()
             .and_then(|window| {
                 let width = window.inner_width().ok()?.as_f64()?;
@@ -131,7 +118,53 @@ impl SimulationView {
                 (height > 0.0 && width > 0.0).then_some(width / height)
             })
             .unwrap_or(1.0);
-        opening_view(anchor, vehicles, parts, aspect).expect("initialized simulation vehicles")
+        self.vehicle_bounds(|point| point, true)
+            .expect("initialized simulation vehicles")
+            .opening_view(anchor, aspect)
+    }
+
+    fn vehicle_bounds(
+        &self,
+        project: impl Fn(DVec3) -> DVec3,
+        include_routes: bool,
+    ) -> Option<VehicleBounds> {
+        let frame = self.frame()?;
+        let layouts = self.layouts();
+        let mut bounds = VehicleBounds::new();
+        for (index, (pose, (half, _))) in frame.poses.iter().zip(&layouts).enumerate() {
+            let position = DVec3::from_array(pose.translation_m.map(f64::from));
+            bounds.include(
+                project(position),
+                DVec3::from_array(half.map(f64::from)).length(),
+            );
+            if include_routes && let Some((_, end)) = self.route(index, frame.tick) {
+                bounds.include_nearby_destination(position, end);
+            }
+        }
+        for (part, pose) in layouts
+            .into_iter()
+            .flat_map(|(_, parts)| parts)
+            .zip(&frame.part_poses)
+        {
+            let position = Vec3::from_array(pose.translation_m);
+            let rotation = Quat::from_array(pose.rotation_xyzw);
+            let centre = position + rotation * Vec3::from_array(part.collider_pose.translation_m);
+            let radius = match part.geometry {
+                PartGeometry::Cuboid { half_extents_m } => {
+                    Vec3::from_array(half_extents_m).length()
+                }
+                PartGeometry::Cylinder {
+                    radius_m,
+                    half_length_m,
+                } => radius_m.hypot(half_length_m),
+            };
+            bounds.include(project(centre.as_dvec3()), f64::from(radius));
+            if let Some(visual) = &part.visual {
+                let origin = position + rotation * Vec3::from_array(visual.origin.translation_m);
+                bounds.include(project(origin.as_dvec3()), f64::from(radius));
+            }
+        }
+        Some(bounds)
     }
 
     pub(crate) fn install(app: &mut App, initial: Option<Self>) {
@@ -150,6 +183,7 @@ impl SimulationView {
             .add_systems(
                 Update,
                 (
+                    camera_input,
                     wait_for_live.run_if(resource_exists::<AwaitingLive>),
                     spawn.run_if(resource_added::<SimulationView>),
                     update.run_if(resource_exists::<SimulationView>),
@@ -161,6 +195,9 @@ impl SimulationView {
             .add_systems(
                 Update,
                 (
+                    frame_vehicles
+                        .after(EarthSet::Scene)
+                        .before(EarthSet::Camera),
                     sync_view.after(EarthSet::Camera).before(EarthSet::Anchors),
                     show_appearance.after(EarthSet::Anchors),
                 )
@@ -221,15 +258,74 @@ fn live_unavailable() -> bool {
     read_value("earthSimulationUnavailable").and_then(|value| value.as_bool()) == Some(true)
 }
 
+fn camera_input(mut input: ResMut<EarthInput>) {
+    input.enabled =
+        read_value("earthSimulationCapturing").and_then(|value| value.as_bool()) != Some(true);
+}
+
 fn wait_for_live(mut commands: Commands, mut globe: ResMut<Globe>) {
     if live_unavailable() {
         commands.remove_resource::<AwaitingLive>();
     } else if let Some(view) = SimulationView::from_page() {
-        globe.interrupt();
-        globe.zoom = None;
-        globe.pose = Pose::from_view(view.view(), 0.0);
+        if !globe.manually_positioned {
+            globe.opening = None;
+            globe.pose = Pose::from_view(view.view(), 0.0);
+        }
         commands.remove_resource::<AwaitingLive>();
         commands.insert_resource(view);
+    }
+}
+
+fn frame_vehicles(
+    view: Res<SimulationView>,
+    mut globe: ResMut<Globe>,
+    camera: Single<(&Camera, &Projection), With<EarthCamera>>,
+) {
+    if globe.manually_positioned {
+        return;
+    }
+    let (camera, projection) = camera.into_inner();
+    let (Some(viewport), Projection::Perspective(lens)) =
+        (camera.logical_viewport_rect(), projection)
+    else {
+        return;
+    };
+    let Some(anchor) = view.anchor() else { return };
+    let pose = globe.pose;
+    let ecef_from_local = geo::anchor_to_ecef(anchor.latitude, anchor.longitude);
+    let origin = geo::ecef(anchor.latitude, anchor.longitude, anchor.ellipsoid_height_m);
+    let to_camera = pose.rot.inverse();
+    let Some(bounds) = view.vehicle_bounds(
+        |point| to_camera * (ecef_from_local * point + (origin - pose.pos)),
+        false,
+    ) else {
+        return;
+    };
+
+    // The fixed page controls and Bevy's logical viewport are both in CSS pixels.
+    let size = viewport.size().as_dvec2();
+    let panel =
+        |id| element(id).and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok());
+    let clear_width = panel("controls")
+        .filter(|controls| controls.offset_width() > 0)
+        .map_or(size.x, |controls| {
+            f64::from(controls.offset_left()) - f64::from(viewport.min.x)
+        });
+    let clear_height = panel("simulation")
+        .filter(|panel| panel.offset_height() > 0)
+        .map_or(size.y, |panel| {
+            f64::from(panel.offset_top()) - f64::from(viewport.min.y)
+        });
+    let clear = DVec2::new(clear_width, clear_height).min(size);
+    if let Some(position) = bounds.adjusted_eye(
+        pose,
+        size,
+        clear,
+        f64::from(lens.fov),
+        f64::from(lens.near),
+        globe.manually_positioned,
+    ) {
+        globe.pose.pos = position;
     }
 }
 
@@ -433,7 +529,6 @@ fn sync_view(
 fn update(
     mut view: ResMut<SimulationView>,
     time: Res<Time>,
-    mut input: ResMut<EarthInput>,
     mut clock: ResMut<SceneClock>,
     mut cuts: MessageWriter<SceneInput>,
     mut parts: Query<(&Part, &mut Transform, &mut Visibility)>,
@@ -453,9 +548,6 @@ fn update(
         return;
     }
 
-    input.enabled = !read_value("earthSimulationCapturing")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
     let command = take_text("earthSimulationCommand");
     let mut cut = false;
     let current_tick = view.sample.floor() as u32;

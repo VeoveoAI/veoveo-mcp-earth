@@ -1,11 +1,12 @@
 //! Validation of the advancing window before the globe acknowledges live data.
-use bevy::math::{DMat4, DVec3};
+use bevy::math::{DMat4, DVec2, DVec3};
 use veoveo_mcp_sim::api::live::{GeographicAnchor, NEXUS_FRAME, ObservationState, RunObservations};
 
-use crate::{View, geo};
+use crate::{View, camera::Pose, geo};
 
 // Sim's observation resource retains at most two seconds at 60 ticks per second.
 const SIM_WINDOW_FRAMES: usize = 120;
+const MIN_CLEAR_SIDE_PX: f64 = 48.0;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum SurfaceGap {
@@ -39,47 +40,95 @@ pub(crate) fn loaded_tile_gap(
     }
 }
 
-/// Fit current bodies plus a short length of the route ahead, so a long
-/// route does not turn an opening scene into an uninspectable overview.
-pub(crate) fn opening_view(
-    anchor: &GeographicAnchor,
-    vehicles: impl IntoIterator<Item = ([f32; 3], [f32; 3], Option<[f32; 2]>)>,
-    links: impl IntoIterator<Item = [f32; 3]>,
-    aspect: f64,
-) -> Option<View> {
-    let mut vehicles = vehicles.into_iter().peekable();
-    vehicles.peek()?;
-    let mut minimum = DVec3::splat(f64::INFINITY);
-    let mut maximum = DVec3::splat(f64::NEG_INFINITY);
-    let mut include = |point: DVec3, radius: f64| {
-        minimum = minimum.min(point - DVec3::splat(radius));
-        maximum = maximum.max(point + DVec3::splat(radius));
-    };
-    for (position, half_extents, destination) in vehicles {
-        let position = DVec3::from_array(position.map(f64::from));
-        let radius = DVec3::from_array(half_extents.map(f64::from)).length();
-        include(position, radius);
-        if let Some([x, z]) = destination {
-            let toward = DVec3::new(f64::from(x), position.y, f64::from(z)) - position;
-            include(position + toward.clamp_length_max(3.0), 0.0);
+/// Bounds expressed in either anchor metres or the current camera's axes.
+pub(crate) struct VehicleBounds {
+    minimum: DVec3,
+    maximum: DVec3,
+}
+
+impl VehicleBounds {
+    pub(crate) fn new() -> Self {
+        Self {
+            minimum: DVec3::splat(f64::INFINITY),
+            maximum: DVec3::splat(f64::NEG_INFINITY),
         }
     }
-    for link in links {
-        include(DVec3::from_array(link.map(f64::from)), 0.35);
+
+    pub(crate) fn include(&mut self, point: DVec3, radius: f64) {
+        self.minimum = self.minimum.min(point - DVec3::splat(radius));
+        self.maximum = self.maximum.max(point + DVec3::splat(radius));
     }
-    let centre = (minimum + maximum) * 0.5;
-    let origin = geo::ecef(anchor.latitude, anchor.longitude, anchor.ellipsoid_height_m);
-    let target = origin + geo::anchor_to_ecef(anchor.latitude, anchor.longitude) * centre;
-    let (lat, lon, height) = geo::geodetic(target);
-    let range = ((maximum - minimum).length() * 1.55 + 2.0).max(5.0) / aspect.clamp(0.35, 1.0);
-    Some(View {
-        lat,
-        lon,
-        alt: Some(height),
-        range,
-        heading: 0.0,
-        pitch: -42.0,
-    })
+
+    pub(crate) fn include_nearby_destination(&mut self, position: DVec3, [x, z]: [f32; 2]) {
+        let ahead = DVec3::new(f64::from(x), position.y, f64::from(z)) - position;
+        self.include(position + ahead.clamp_length_max(3.0), 0.0);
+    }
+
+    pub(crate) fn opening_view(&self, anchor: &GeographicAnchor, aspect: f64) -> View {
+        let centre = (self.minimum + self.maximum) * 0.5;
+        let origin = geo::ecef(anchor.latitude, anchor.longitude, anchor.ellipsoid_height_m);
+        let target = origin + geo::anchor_to_ecef(anchor.latitude, anchor.longitude) * centre;
+        let (lat, lon, height) = geo::geodetic(target);
+        let range = ((self.maximum - self.minimum).length() * 1.55 + 2.0).max(5.0)
+            / aspect.clamp(0.35, 1.0);
+        View {
+            lat,
+            lon,
+            alt: Some(height),
+            range,
+            heading: 0.0,
+            pitch: -42.0,
+        }
+    }
+
+    /// Translate just enough to contain the bounds in the unobscured viewport.
+    /// Leave the orientation and distance alone wherever a pan suffices.
+    pub(crate) fn adjusted_eye(
+        &self,
+        pose: Pose,
+        viewport: DVec2,
+        clear: DVec2,
+        fov: f64,
+        near: f64,
+        manually_positioned: bool,
+    ) -> Option<DVec3> {
+        if manually_positioned
+            || !self.minimum.is_finite()
+            || !clear.is_finite()
+            || clear.min_element() < MIN_CLEAR_SIDE_PX
+        {
+            return None;
+        }
+        let pad = (0.08 * clear.min_element()).min(30.0);
+        let tan_y = (fov * 0.5).tan();
+        let tan = DVec2::new(tan_y * viewport.x / viewport.y, tan_y);
+        let min_ray = DVec2::new(
+            2.0 * pad / viewport.x - 1.0,
+            1.0 - 2.0 * (clear.y - pad) / viewport.y,
+        ) * tan;
+        let max_ray = DVec2::new(
+            2.0 * (clear.x - pad) / viewport.x - 1.0,
+            1.0 - 2.0 * pad / viewport.y,
+        ) * tan;
+
+        // At each edge the nearer or farther plane is limiting, depending on
+        // which side of the lens axis the edge lies.
+        let closest = -self.maximum.z;
+        let furthest = -self.minimum.z;
+        let min_shift = self.maximum.truncate()
+            - (max_ray.max(DVec2::ZERO) * closest + max_ray.min(DVec2::ZERO) * furthest);
+        let max_shift = self.minimum.truncate()
+            - (min_ray.max(DVec2::ZERO) * furthest + min_ray.min(DVec2::ZERO) * closest);
+        let back = ((min_shift - max_shift) / (max_ray - min_ray))
+            .max_element()
+            .max(near + 0.05 - closest)
+            .max(0.0);
+        let pan = DVec2::ZERO
+            .max(min_shift - max_ray * back)
+            .min(max_shift - min_ray * back);
+        let offset = pan.extend(back);
+        (offset.length_squared() > 1e-6).then(|| pose.pos + pose.rot * offset)
+    }
 }
 
 pub(crate) fn decode_live(data: &str, max_vehicles: usize) -> Option<RunObservations> {
@@ -260,10 +309,16 @@ mod tests {
     fn opening_camera_centers_the_measured_vehicles_instead_of_the_route_origin() {
         let anchor = window().geographic_anchor.unwrap();
         let cars = [
-            ([8.0, 0.4, 1.5], [0.5, 0.2, 0.4], Some([8.0, 1.5])),
-            ([7.0, 0.4, -1.5], [0.5, 0.2, 0.4], Some([100.0, -1.5])),
+            (DVec3::new(8.0, 0.4, 1.5), [8.0, 1.5]),
+            (DVec3::new(7.0, 0.4, -1.5), [100.0, -1.5]),
         ];
-        let view = opening_view(&anchor, cars, [[8.3, 0.2, 1.8]], 1.5).unwrap();
+        let mut bounds = VehicleBounds::new();
+        for (position, destination) in cars {
+            bounds.include(position, DVec3::new(0.5, 0.2, 0.4).length());
+            bounds.include_nearby_destination(position, destination);
+        }
+        bounds.include(DVec3::new(8.3, 0.2, 1.8), 0.35);
+        let view = bounds.opening_view(&anchor, 1.5);
         let origin = geo::ecef(anchor.latitude, anchor.longitude, anchor.ellipsoid_height_m);
         let target = geo::ecef(view.lat, view.lon, view.alt.unwrap());
         let local =
@@ -271,8 +326,113 @@ mod tests {
         assert!((7.0..10.0).contains(&local.x), "{local:?}");
         assert!(local.z.abs() < 0.5, "{local:?}");
         assert!((5.0..14.0).contains(&view.range), "{view:?}");
-        let portrait = opening_view(&anchor, cars, [[8.3, 0.2, 1.8]], 0.5).unwrap();
+        let portrait = bounds.opening_view(&anchor, 0.5);
         assert_eq!(portrait.range, 2.0 * view.range);
-        assert!(opening_view(&anchor, [], [], 1.0).is_none());
+    }
+
+    #[test]
+    fn fits_advancing_and_sought_vehicles_then_keeps_a_stable_shot() {
+        let fov = std::f64::consts::FRAC_PI_3;
+        let near = 0.5;
+        for (viewport, clear) in [
+            (DVec2::new(1400.0, 740.0), DVec2::new(1348.0, 570.0)),
+            (DVec2::new(500.0, 647.0), DVec2::new(448.0, 462.0)),
+        ] {
+            let mut pose = street_camera();
+            for x in [0.0, 0.2, 0.4, 8.25, 0.0, 8.25] {
+                let cars = [DVec3::new(x, 0.4, -1.5), DVec3::new(x - 0.3, 0.4, 1.5)];
+                let bounds = camera_bounds(pose, cars);
+                if let Some(pos) = bounds.adjusted_eye(pose, viewport, clear, fov, near, false) {
+                    assert!((pose.rot.inverse() * (pos - pose.pos)).z >= -1e-9);
+                    pose.pos = pos;
+                }
+                assert_in_view(pose, cars, viewport, clear, fov, near);
+                assert!(
+                    camera_bounds(pose, cars)
+                        .adjusted_eye(pose, viewport, clear, fov, near, false)
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_resize_refits_an_automatic_view_without_overriding_a_manual_camera() {
+        let mut pose = street_camera();
+        let cars = [DVec3::new(0.0, 0.4, -1.5), DVec3::new(8.25, 0.4, 1.5)];
+        let fov = std::f64::consts::FRAC_PI_3;
+        let near = 0.5;
+        let wide = DVec2::new(1400.0, 740.0);
+        let wide_clear = DVec2::new(1348.0, 570.0);
+        if let Some(pos) =
+            camera_bounds(pose, cars).adjusted_eye(pose, wide, wide_clear, fov, near, false)
+        {
+            pose.pos = pos;
+        }
+        assert_in_view(pose, cars, wide, wide_clear, fov, near);
+
+        let narrow = DVec2::new(360.0, 690.0);
+        let narrow_clear = DVec2::new(308.0, 290.0);
+        let bounds = camera_bounds(pose, cars);
+        assert!(
+            bounds
+                .adjusted_eye(pose, narrow, narrow_clear, fov, near, true)
+                .is_none()
+        );
+        assert!(
+            bounds
+                .adjusted_eye(pose, narrow, DVec2::new(308.0, 12.0), fov, near, false)
+                .is_none()
+        );
+        let pos = bounds
+            .adjusted_eye(pose, narrow, narrow_clear, fov, near, false)
+            .unwrap();
+        assert!((pose.rot.inverse() * (pos - pose.pos)).z > 0.0);
+        pose.pos = pos;
+        assert_in_view(pose, cars, narrow, narrow_clear, fov, near);
+    }
+
+    fn street_camera() -> Pose {
+        Pose {
+            pos: DVec3::new(0.0, 7.0, 9.0),
+            rot: bevy::math::DQuat::from_rotation_x((-42.0_f64).to_radians()),
+        }
+    }
+
+    fn camera_bounds(pose: Pose, cars: [DVec3; 2]) -> VehicleBounds {
+        let mut bounds = VehicleBounds::new();
+        for car in cars {
+            bounds.include(pose.rot.inverse() * (car - pose.pos), 0.65);
+        }
+        bounds
+    }
+
+    fn assert_in_view(
+        pose: Pose,
+        cars: [DVec3; 2],
+        viewport: DVec2,
+        clear: DVec2,
+        fov: f64,
+        near: f64,
+    ) {
+        let tan_y = (fov * 0.5).tan();
+        let tan_x = tan_y * viewport.x / viewport.y;
+        for car in cars {
+            let center = pose.rot.inverse() * (car - pose.pos);
+            for dx in [-0.65, 0.65] {
+                for dy in [-0.65, 0.65] {
+                    for dz in [-0.65, 0.65] {
+                        let corner = center + DVec3::new(dx, dy, dz);
+                        let depth = -corner.z;
+                        let x = (1.0 + corner.x / (depth * tan_x)) * viewport.x * 0.5;
+                        let y = (1.0 - corner.y / (depth * tan_y)) * viewport.y * 0.5;
+                        assert!(
+                            depth > near && x > 0.0 && x < clear.x && y > 0.0 && y < clear.y,
+                            "{corner:?} projects to {x}, {y} in {clear:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
