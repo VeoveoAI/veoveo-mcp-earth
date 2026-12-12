@@ -23,7 +23,7 @@ use crate::{
     geo,
     globe::Globe,
     scene::Sun,
-    simulation_window::{VehicleBounds, decode_live, valid_live_window},
+    simulation_window::{FinalWindow, VehicleBounds, decode_live, finish_live},
 };
 use inspection::InspectionCollider;
 
@@ -48,6 +48,7 @@ pub(crate) struct SimulationView {
     sample: f64,
     playing: bool,
     live_cursor: LiveCursor,
+    final_has_frames: bool,
 }
 
 #[derive(Resource)]
@@ -69,18 +70,39 @@ enum Part {
 impl SimulationView {
     pub(crate) fn from_page() -> Option<Self> {
         let latest = take_text("earthSimulationData");
+        let mut final_has_frames = false;
         let source = match read_text("earthSimulationMode")?.as_str() {
             "replay" => Source::Recording(Replay::read(latest?.as_bytes()).ok()?),
             "live" if !live_unavailable() => {
-                let parse = |data: &str| decode_live(data, TINTS.len());
-                let bootstrap = take_text("earthSimulationBootstrap");
-                let initialized = if let Some(latest) = latest.as_deref().and_then(parse) {
-                    accept_live(&latest);
-                    latest
-                } else {
-                    bootstrap.as_deref().and_then(parse)?
-                };
-                Source::Live(initialized)
+                let run = read_text("earthSimulationRun")?;
+                let parse = |data: &str| active_window(data, &run);
+                let mut initialized = take_text("earthSimulationBootstrap")
+                    .as_deref()
+                    .and_then(parse);
+                let accepted_latest = latest.as_deref().and_then(parse).is_some_and(|latest| {
+                    if let Some(current) = &mut initialized {
+                        current.update_window(latest)
+                    } else {
+                        initialized = Some(latest);
+                        true
+                    }
+                });
+                if let Some(data) = take_text("earthSimulationFinal") {
+                    let (outcome, initial) =
+                        finish_live(&data, &run, TINTS.len(), initialized.as_mut());
+                    report_final(&run, outcome);
+                    match outcome {
+                        FinalWindow::Recorded => {
+                            initialized = initial.or(initialized);
+                            final_has_frames = true;
+                        }
+                        FinalWindow::Observed => {}
+                        _ => return None,
+                    }
+                } else if accepted_latest && let Some(current) = &initialized {
+                    accept_live(current);
+                }
+                Source::Live(initialized?)
             }
             _ => return None,
         };
@@ -99,6 +121,7 @@ impl SimulationView {
             sample,
             playing: false,
             live_cursor: LiveCursor::default(),
+            final_has_frames,
         };
         simulation.anchor()?;
         simulation.frame()?;
@@ -340,6 +363,11 @@ fn spawn(
     let anchor = view.anchor().expect("initialized geographic simulation");
     let run = match &view.source {
         Source::Recording(replay) => {
+            if !replay.deliveries.is_empty()
+                && let Some(button) = element("simulation-delivery")
+            {
+                let _ = button.remove_attribute("hidden");
+            }
             inspection::show_links(replay);
             replay.invocation
         }
@@ -534,6 +562,23 @@ fn update(
     mut parts: Query<(&Part, &mut Transform, &mut Visibility)>,
 ) {
     let view = view.as_mut();
+    if !live_unavailable()
+        && let Source::Live(current) = &mut view.source
+    {
+        if let Some(next) = take_text("earthSimulationData")
+            .as_deref()
+            .and_then(|data| active_window(data, &current.run.to_string()))
+            && current.update_window(next)
+        {
+            accept_live(current);
+        }
+        if let Some(data) = take_text("earthSimulationFinal") {
+            let run = current.run.to_string();
+            let (outcome, _) = finish_live(&data, &run, TINTS.len(), Some(current));
+            view.final_has_frames = outcome == FinalWindow::Recorded;
+            report_final(&run, outcome);
+        }
+    }
     if live_unavailable() {
         if let Source::Live(observation) = &mut view.source {
             observation.frames.clear();
@@ -587,21 +632,6 @@ fn update(
             }
         }
         Source::Live(current) => {
-            if let Some(text) = take_text("earthSimulationData")
-                && let Ok(next) = serde_json::from_str::<RunObservations>(&text)
-                && next.run == current.run
-            {
-                if next.state == ObservationState::Stopped {
-                    current.state = next.state;
-                } else if next.geographic_anchor == current.geographic_anchor
-                    && current.same_part_layout(&next)
-                    && valid_live_window(&next, TINTS.len())
-                    && next.last_tick >= current.last_tick
-                {
-                    *current = next;
-                    accept_live(current);
-                }
-            }
             if read_value("earthSimulationReconnecting").and_then(|value| value.as_bool())
                 == Some(true)
             {
@@ -678,6 +708,29 @@ fn update(
     show_status(view, tick);
 }
 
+fn active_window(data: &str, run: &str) -> Option<RunObservations> {
+    decode_live(data, run, TINTS.len()).filter(|next| next.state == ObservationState::Advancing)
+}
+
+fn report_final(run: &str, outcome: FinalWindow) {
+    if let Some(finish) = read_value("earthSimulationFinished")
+        .and_then(|value| value.dyn_into::<js_sys::Function>().ok())
+    {
+        let outcome = match outcome {
+            FinalWindow::Recorded => "recorded",
+            FinalWindow::Observed => "observed",
+            FinalWindow::Empty => "empty",
+            FinalWindow::Local => "local",
+            FinalWindow::Refused => "refused",
+        };
+        let _ = finish.call2(
+            &JsValue::UNDEFINED,
+            &JsValue::from_str(run),
+            &JsValue::from_str(outcome),
+        );
+    }
+}
+
 fn accept_live(observations: &RunObservations) {
     if let Some(tick) = observations.last_tick
         && let Some(accept) = read_value("earthSimulationAccepted")
@@ -700,19 +753,24 @@ fn show_status(view: &SimulationView, tick: u32) {
                 if view.playing { "Pause" } else { "Play" },
             );
             update_slider(0, replay.last_tick(), tick);
-            let deliveries = replay
-                .deliveries
-                .iter()
-                .filter(|event| event.tick <= tick)
-                .map(|event| format!("{} delivered at {}", event.entity, event.tick))
-                .collect::<Vec<_>>()
-                .join(" · ");
+            let deliveries = if replay.deliveries.is_empty() {
+                "· No deliveries recorded".to_owned()
+            } else {
+                replay
+                    .deliveries
+                    .iter()
+                    .filter(|event| event.tick <= tick)
+                    .map(|event| format!("{} delivered at {}", event.entity, event.tick))
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            };
             text(
                 "simulation-status",
                 &format!("Tick {tick} / {} {deliveries}", replay.last_tick()),
             );
         }
         Source::Live(current) => {
+            let stopped = current.state == ObservationState::Stopped;
             let lifecycle = match (current.state, view.live_cursor) {
                 (ObservationState::Stopped, _) => "Stopped",
                 (_, LiveCursor::Following) => "Live",
@@ -722,10 +780,10 @@ fn show_status(view: &SimulationView, tick: u32) {
             update_slider(current.first_tick.unwrap_or(tick), newest, tick);
             text(
                 "simulation-play",
-                if view.live_cursor == LiveCursor::Following {
-                    "Hold"
-                } else {
-                    "Resume live"
+                match (stopped, view.live_cursor) {
+                    (_, LiveCursor::Following) => "Hold",
+                    (true, LiveCursor::Held(_)) => "Latest observed",
+                    (false, LiveCursor::Held(_)) => "Resume live",
                 },
             );
             if let Some(status) = element("simulation-status") {
@@ -749,9 +807,16 @@ fn show_status(view: &SimulationView, tick: u32) {
                 })
                 .collect::<Vec<_>>()
                 .join(" · ");
+            let final_status = if stopped && !view.final_has_frames {
+                " · No final observation window"
+            } else {
+                ""
+            };
             text(
                 "simulation-status",
-                &format!("{lifecycle} · Tick {tick} / {newest}{dropped} {deliveries}"),
+                &format!(
+                    "{lifecycle} · Tick {tick} / {newest}{dropped}{final_status} {deliveries}"
+                ),
             );
         }
     }

@@ -183,7 +183,7 @@ async fn observations(
     let caller = source.caller(&identity, &bearer)?;
     let close_at = Instant::now() + observation_lifetime(identity.expires_at, Utc::now());
     let updates = caller.read(ReadObservations { run }).updates();
-    Ok(Sse::new(observation_events(updates, close_at))
+    Ok(Sse::new(observation_events(run, updates, close_at))
         .keep_alive(KeepAlive::default())
         .into_response())
 }
@@ -196,6 +196,7 @@ fn observation_lifetime(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> Durati
 }
 
 fn observation_events(
+    run: TaskId,
     updates: impl Stream<Item = Result<RunObservations, CallError>> + Unpin,
     close_at: Instant,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
@@ -212,14 +213,20 @@ fn observation_events(
                 update = updates.next() => update?,
             };
             let (event, terminal) = match update {
-                Ok(observations) => match serde_json::to_string(&observations) {
-                    Ok(data) => (
-                        Event::default().data(data),
-                        observations.state == ObservationState::Stopped,
-                    ),
-                    Err(_) => (unavailable(), true),
-                },
-                Err(_) => (unavailable(), true),
+                Ok(observations)
+                    if observations.run == run
+                        && (observations.state != ObservationState::Stopped
+                            || observations.valid_window(run)) =>
+                {
+                    match serde_json::to_string(&observations) {
+                        Ok(data) => (
+                            Event::default().data(data),
+                            observations.state == ObservationState::Stopped,
+                        ),
+                        Err(_) => (unavailable(), true),
+                    }
+                }
+                _ => (unavailable(), true),
             };
             Some((Ok(event), (!terminal).then_some((updates, cutoff))))
         },
@@ -298,7 +305,7 @@ mod tests {
                 receiver.poll_recv(cx)
             }
         });
-        let events = observation_events(updates, close_at);
+        let events = observation_events(fixture_run(), updates, close_at);
         futures::pin_mut!(events);
 
         sender
@@ -336,7 +343,7 @@ mod tests {
             ),
         ] {
             let updates = stream::iter([update]).chain(stream::pending());
-            let body = Sse::new(observation_events(updates, close_at))
+            let body = Sse::new(observation_events(fixture_run(), updates, close_at))
                 .into_response()
                 .into_body();
             let bytes = time::timeout(Duration::from_secs(1), axum::body::to_bytes(body, 2048))
@@ -350,10 +357,64 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_measured_terminal_event_sends_the_final_delivery_and_ends_the_subscription() {
+        use veoveo_mcp_sim::api::live::{ObservationFrame, ObservedVehicle, PoseObservation};
+
+        let mut tail = observed(ObservationState::Stopped);
+        tail.first_tick = Some(417);
+        tail.last_tick = Some(417);
+        tail.vehicles.push(ObservedVehicle {
+            entity: "rover".into(),
+            half_extents_m: [0.5; 3],
+            start_xz_m: [0.; 2],
+            destination_xz_m: [8., 0.],
+            delivered_tick: Some(417),
+            parts: Vec::new(),
+            delivery_link: None,
+        });
+        tail.frames.push(ObservationFrame {
+            tick: 417,
+            poses: vec![PoseObservation {
+                entity: "rover".into(),
+                translation_m: [8., 0.5, 0.],
+                rotation_xyzw: [0., 0., 0., 1.],
+                velocity_mps: [0.; 3],
+            }],
+            part_poses: Vec::new(),
+        });
+        let mut malformed = tail.clone();
+        malformed.frames[0].tick = 416;
+        for (update, expected, forbidden) in [
+            (tail, r#""deliveredTick":417"#, "event: unavailable"),
+            (malformed, "event: unavailable", r#""deliveredTick""#),
+        ] {
+            let updates = stream::iter([Ok(update)]).chain(stream::pending());
+            let body = Sse::new(observation_events(
+                fixture_run(),
+                updates,
+                Instant::now() + Duration::from_secs(20),
+            ))
+            .into_response()
+            .into_body();
+            let bytes = time::timeout(Duration::from_secs(1), axum::body::to_bytes(body, 4096))
+                .await
+                .unwrap()
+                .unwrap();
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert!(text.contains(expected));
+            assert!(!text.contains(forbidden));
+        }
+    }
+
+    fn fixture_run() -> TaskId {
+        TaskId::from_uuid(uuid::Uuid::nil())
+    }
+
     fn observed(state: ObservationState) -> RunObservations {
         RunObservations {
-            run: TaskId::from_uuid(uuid::Uuid::nil()),
-            frame: "local".into(),
+            run: fixture_run(),
+            frame: veoveo_mcp_sim::api::live::NEXUS_FRAME.into(),
             state,
             ticks_per_second: 60,
             geographic_anchor: None,

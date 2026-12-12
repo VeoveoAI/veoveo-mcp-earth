@@ -735,6 +735,9 @@ sample, including tick zero; its slider and SceneClock describe the same
 pose. An out-of-range tick is reported only after an authorized recording
 read. Live sources do not accept a starting tick. Existing links with no
 tick open at the beginning.
+The validated replay enables **Next delivery** when it contains a delivery.
+An empty delivery list shows **No deliveries recorded** and keeps the normal
+playback and seek controls.
 
 The server and globe build against the public Sim crate's `contract` feature
 with default features disabled, at the Git revision pinned in Cargo.toml and
@@ -763,12 +766,11 @@ expires and drops its Sim subscription. EventSource reconnects through Hub,
 which authorizes a new request. An upstream refusal or error still sends a
 terminal unavailable event. When the connection enters its retry state, the
 page shows that it is reconnecting and disables the live controls. The last
-visible pose and scene clock stay
-at their previous sample until the typed Earth viewer accepts a fresh frame
-for the same run and sealed layout. Each accepted window has at most 120
-consecutive frames with matching first and last ticks. The root poses in
-every frame correspond to the declared vehicle order, and the shared Sim
-contract validates the part poses against the admitted shape table.
+visible pose and scene clock stay at their previous sample until the typed
+Earth viewer accepts a fresh window. The shared Sim validator bounds and
+validates all measured frames, including the final window. Earth requires
+the requested run, a geographic anchor, and a window that agrees with the
+sealed layout, anchor and overlapping measurements when replacing one.
 Merely opening the connection again does not resume commands. During Wasm
 startup, a valid first observation may initialize the private view while the
 stream is reconnecting. Its meshes stay hidden until a newly accepted frame
@@ -776,14 +778,20 @@ can be displayed. If the page starts with an invalid observation, its live
 view waits for a valid observation from the existing stream. The first valid
 observation installs the private layout and opens its geographic view. The
 same typed admission checks apply before and after startup.
-An authorized advancing window with an explicit `geographicAnchor: null`
+An authorized measured window with an explicit `geographicAnchor: null`
 describes a local-metre run. The page sends it to the typed viewer immediately.
 After validating the window, the viewer closes the Earth live stream and
 directs the person to the local Bevy viewer. Waiting and malformed observations
 remain eligible for a valid later window.
 A closed stream or explicit observation refusal ends that wait and clears
-the live poses and controls. An intentional terminal Sim update stops control
-while preserving the already observed frames for playback. A lost connection
+the live poses and controls. A stopped Sim update closes the stream and
+disables reroutes immediately. Earth may open directly on an authorized
+final window or accept it after live observations, including during startup
+or reconnection. Following shows the latest measured tick and its deliveries.
+A held tick keeps its pose while it remains available, and the existing
+camera continues with the displayed pose. An empty stopped update preserves
+available observations and identifies that no final window was supplied.
+A lost connection
 does not automatically retry a reroute. A person's retry can reuse the same
 command ID if there was no confirmed receipt.
 

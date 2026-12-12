@@ -79,6 +79,7 @@ export async function prepareSimulation() {
   }
   play.textContent = "Hold";
   delivery.hidden = true;
+  window.earthSimulationRun = run;
   window.earthSimulationReconnecting = true;
   const control = rerouteControl(run);
   await new Promise((resolve, reject) => {
@@ -87,17 +88,21 @@ export async function prepareSimulation() {
     let ended = false;
     let newest;
     let pendingFrame;
-    const close = () => {
+    const stop = () => {
       ended = true;
       pendingFrame = undefined;
       window.earthSimulationAccepted = undefined;
-      window.earthSimulationBootstrap = undefined;
       stream.close();
       control.stop();
       clearTimeout(timer);
     };
+    const close = () => {
+      stop();
+      window.earthSimulationBootstrap = undefined;
+      window.earthSimulationFinal = undefined;
+      window.earthSimulationFinished = undefined;
+    };
     const unavailable = (message) => {
-      if (ended) return;
       close();
       controls.hidden = true;
       window.earthSimulationReconnecting = false;
@@ -108,7 +113,9 @@ export async function prepareSimulation() {
       if (!prepared) reject(new Error(message));
     };
     const timer = setTimeout(() => unavailable("The simulation has no geographic observation yet."), 90000);
-    stream.addEventListener("unavailable", () => unavailable("Simulation observations are unavailable."));
+    stream.addEventListener("unavailable", () => {
+      if (!ended) unavailable("Simulation observations are unavailable.");
+    });
     stream.onerror = () => {
       if (ended) return;
       if (stream.readyState === EventSource.CLOSED) {
@@ -140,20 +147,38 @@ export async function prepareSimulation() {
       window.earthSimulationBootstrap = undefined;
       clearTimeout(timer);
     };
+    window.earthSimulationFinished = (acceptedRun, outcome) => {
+      if (!ended || acceptedRun !== run || window.earthSimulationFinished === undefined) return;
+      close();
+      if (outcome === "recorded" || outcome === "observed") {
+        controls.hidden = false;
+        status.textContent = outcome === "recorded"
+          ? "The simulation has stopped. Showing its recorded observations…"
+          : "The simulation has stopped. No final observation window is available.";
+      } else if (outcome === "empty") {
+        window.earthSimulationMode = undefined;
+        status.textContent = "The simulation has stopped. No final observation window is available.";
+      } else if (outcome === "local") {
+        unavailable("This run uses local metres. Follow it in the local Bevy viewer.");
+      } else {
+        unavailable("Simulation observations are unavailable.");
+      }
+    };
     stream.onmessage = (event) => {
       if (ended) return;
       let data;
       try { data = JSON.parse(event.data); } catch { return; }
       if (data?.run !== run) return;
       if (data.state === "stopped") {
-        if (newest === undefined) {
-          unavailable("The simulation has stopped. Open its retained recording to replay.");
-          return;
-        }
-        close();
-        controls.hidden = false;
+        stop();
         window.earthSimulationReconnecting = false;
-        window.earthSimulationData = event.data;
+        status.textContent = "The simulation has stopped. Checking its final observations…";
+        window.earthSimulationFinal = event.data;
+        window.earthSimulationMode = "live";
+        if (!prepared) {
+          prepared = true;
+          resolve();
+        }
         return;
       }
       if (

@@ -22,6 +22,14 @@ test("simulation exposes an accessible terrain-depth choice and separate refinem
   assert.match(page, /<p id="simulation-terrain" role="status">Refining map terrain…<\/p>/);
 });
 
+test("Next delivery starts hidden and only the typed retained replay can expose it", async () => {
+  const page = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
+  const viewer = await readFile(new URL("../src/simulation.rs", import.meta.url), "utf8");
+  assert.match(page, /<button id="simulation-delivery" type="button" hidden>Next delivery<\/button>/);
+  assert.match(viewer, /Source::Recording\(replay\) => \{\s*if !replay\.deliveries\.is_empty\(\)\s*&& let Some\(button\) = element\("simulation-delivery"\)\s*\{\s*let _ = button\.remove_attribute\("hidden"\)/);
+  assert.match(viewer, /let deliveries = if replay\.deliveries\.is_empty\(\) \{\s*"· No deliveries recorded"/);
+});
+
 for (const allowed of [true, false]) {
   test(`the ${allowed ? "readable" : "refused"} replay scopes the inspector to the recording`, async (t) => {
     const attributes = new Map();
@@ -328,17 +336,69 @@ for (const failure of ["closed", "unavailable"]) {
 }
 
 test("an intentional stopped update preserves playback but ends live control", async (t) => {
-  const { browser, stream, controls, form, button, Stream } = await open(t);
+  const { browser, stream, controls, form, button, status, Stream } = await open(t);
   browser.earthSimulationAccepted(run, 10, true);
   stream.fail(Stream.CONNECTING);
   stream.message({ run, state: "stopped" });
   stream.fail(Stream.CLOSED);
   assert.equal(browser.earthSimulationUnavailable, undefined);
   assert.equal(browser.earthSimulationReconnecting, false);
-  assert.equal(JSON.parse(browser.earthSimulationData).state, "stopped");
+  assert.equal(JSON.parse(browser.earthSimulationFinal).state, "stopped");
+  assert.equal(controls.hidden, true);
+  browser.earthSimulationFinished(run, "observed");
+  assert.equal(browser.earthSimulationFinal, undefined);
+  assert.match(status.textContent, /No final observation window/);
   assert.equal(controls.hidden, false);
   assert.equal(form.hidden, true);
   assert.equal(button.disabled, true);
+});
+
+test("Earth can open directly on the validated final poses of a stopped run", async (t) => {
+  const { browser, stream, controls, form, frame, status, Stream } = await open(t, {
+    state: "stopped", lastTick: 417, frames: [{ tick: 417 }],
+    vehicles: [{ entity: "cart", deliveredTick: 417 }],
+  });
+  assert.equal(stream.readyState, Stream.CLOSED);
+  assert.equal(browser.earthSimulationRun, run);
+  assert.equal(JSON.parse(browser.earthSimulationFinal).vehicles[0].deliveredTick, 417);
+  assert.equal(controls.hidden, true);
+  stream.fail(Stream.CONNECTING);
+  frame(418);
+  assert.equal(browser.earthSimulationData, undefined);
+  browser.earthSimulationFinished(other, "recorded");
+  assert.equal(controls.hidden, true);
+  browser.earthSimulationFinished(run, "recorded");
+  assert.equal(browser.earthSimulationFinal, undefined);
+  assert.equal(controls.hidden, false);
+  assert.equal(form.hidden, true);
+  assert.match(status.textContent, /recorded observations/);
+});
+
+test("the terminal window queues separately from live bootstrap during viewer startup", async (t) => {
+  const { browser, stream, controls, form, frame, Stream } = await open(t);
+  stream.fail(Stream.CONNECTING);
+  frame(417, run, { state: "stopped" });
+  assert.equal(JSON.parse(browser.earthSimulationBootstrap).lastTick, 10);
+  assert.equal(JSON.parse(browser.earthSimulationFinal).lastTick, 417);
+  assert.equal(controls.hidden, true);
+  assert.equal(form.hidden, true);
+  browser.earthSimulationFinished(run, "refused");
+  assert.equal(browser.earthSimulationUnavailable, true);
+  assert.equal(browser.earthSimulationData, undefined);
+  assert.equal(browser.earthSimulationBootstrap, undefined);
+  assert.equal(browser.earthSimulationFinal, undefined);
+  assert.equal(controls.hidden, true);
+});
+
+test("a first empty stop does not claim a recorded frame or enable controls", async (t) => {
+  const { browser, controls, form, status } = await open(t, {
+    state: "stopped", frames: [], vehicles: [], lastTick: null,
+  });
+  browser.earthSimulationFinished(run, "empty");
+  assert.equal(browser.earthSimulationMode, undefined);
+  assert.match(status.textContent, /No final observation window/);
+  assert.equal(controls.hidden, true);
+  assert.equal(form.hidden, true);
 });
 
 test("a reconnect never dispatches a pending command but an explicit retry retains its ID", async (t) => {
