@@ -103,7 +103,7 @@ tempfile.workspace = true
 tower = { workspace = true }
 veoveo-hub-sdk = { workspace = true, features = ["server", "testing"] }
 serde_json.workspace = true
-tokio = { workspace = true, features = ["full"] }
+tokio = { workspace = true, features = ["full", "test-util"] }
 # A scene's test client: the release axum's WebSocket support already brings, so the tree
 # holds one.
 tokio-tungstenite = "0.29.0"

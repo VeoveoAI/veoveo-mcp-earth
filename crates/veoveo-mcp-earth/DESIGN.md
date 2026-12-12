@@ -757,9 +757,13 @@ viewer identifies it as unavailable and uses the earliest remaining sample.
 Each held or sought pose is paired with the route and delivery status at
 that tick in Sim's observations. The same recording still has its full range.
 
-The live page follows the browser's EventSource reconnect lifecycle. When
-the connection enters its retry state, the page shows that it is reconnecting
-and disables the live controls. The last visible pose and scene clock stay
+The live page follows the browser's EventSource reconnect lifecycle. Earth
+ends the response cleanly shortly before the verified Hub request identity
+expires and drops its Sim subscription. EventSource reconnects through Hub,
+which authorizes a new request. An upstream refusal or error still sends a
+terminal unavailable event. When the connection enters its retry state, the
+page shows that it is reconnecting and disables the live controls. The last
+visible pose and scene clock stay
 at their previous sample until the typed Earth viewer accepts a fresh frame
 for the same run and sealed layout. Each accepted window has at most 120
 consecutive frames with matching first and last ticks. The root poses in

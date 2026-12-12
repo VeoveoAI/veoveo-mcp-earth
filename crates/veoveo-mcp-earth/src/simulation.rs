@@ -12,10 +12,14 @@ use axum::{
     routing::get,
 };
 use base64::Engine as _;
-use futures::StreamExt;
+use chrono::{DateTime, Utc};
+use futures::{Stream, StreamExt, stream};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
-use tokio::io::AsyncReadExt;
+use tokio::{
+    io::AsyncReadExt,
+    time::{self, Instant},
+};
 use tower_http::set_header::SetResponseHeaderLayer;
 use veoveo_hub_sdk::{
     HubInternalIdentity,
@@ -25,12 +29,14 @@ use veoveo_hub_sdk::{
 use veoveo_mcp_artifact::{client::ArtifactClient, contract::ArtifactId};
 use veoveo_mcp_sim::api::{
     live::{
-        AppliedReroute, MAX_VEHICLE_VISUAL_BYTES, ReadObservations, ReadVehicleVisual,
-        RerouteVehicle, VehicleVisual,
+        AppliedReroute, MAX_VEHICLE_VISUAL_BYTES, ObservationState, ReadObservations,
+        ReadVehicleVisual, RerouteVehicle, RunObservations, VehicleVisual,
     },
     replay::{MAX_RECORDING_BYTES, Replay},
 };
 use veoveo_types::TaskId;
+
+const OBSERVATION_RECONNECT_MARGIN: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub(crate) struct Simulation {
@@ -122,7 +128,7 @@ async fn recording(
 ) -> Result<Response, StatusCode> {
     let caller = source.caller(&identity, &bearer)?;
     let artifacts = ArtifactClient::new(caller, source.http);
-    let (download, unavailable) = tokio::time::timeout(Duration::from_secs(30), async {
+    let (download, unavailable) = time::timeout(Duration::from_secs(30), async {
         let download = artifacts
             .download(artifact)
             .await
@@ -175,20 +181,49 @@ async fn observations(
     Extension(bearer): Extension<ForwardedBearer>,
 ) -> Result<Response, StatusCode> {
     let caller = source.caller(&identity, &bearer)?;
-    let updates = caller
-        .read(ReadObservations { run })
-        .updates()
-        .map(|update| {
-            let event = match update {
-                Ok(observations) => serde_json::to_string(&observations)
-                    .map_or_else(|_| unavailable(), |data| Event::default().data(data)),
-                Err(_) => unavailable(),
-            };
-            Ok::<_, Infallible>(event)
-        });
-    Ok(Sse::new(updates)
+    let close_at = Instant::now() + observation_lifetime(identity.expires_at, Utc::now());
+    let updates = caller.read(ReadObservations { run }).updates();
+    Ok(Sse::new(observation_events(updates, close_at))
         .keep_alive(KeepAlive::default())
         .into_response())
+}
+
+fn observation_lifetime(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> Duration {
+    (expires_at - now)
+        .to_std()
+        .unwrap_or_default()
+        .saturating_sub(OBSERVATION_RECONNECT_MARGIN)
+}
+
+fn observation_events(
+    updates: impl Stream<Item = Result<RunObservations, CallError>> + Unpin,
+    close_at: Instant,
+) -> impl Stream<Item = Result<Event, Infallible>> {
+    stream::unfold(
+        Some((updates, Box::pin(time::sleep_until(close_at)))),
+        move |state| async move {
+            let (mut updates, mut cutoff) = state?;
+            if Instant::now() >= close_at {
+                return None;
+            }
+            let update = tokio::select! {
+                biased;
+                () = &mut cutoff => return None,
+                update = updates.next() => update?,
+            };
+            let (event, terminal) = match update {
+                Ok(observations) => match serde_json::to_string(&observations) {
+                    Ok(data) => (
+                        Event::default().data(data),
+                        observations.state == ObservationState::Stopped,
+                    ),
+                    Err(_) => (unavailable(), true),
+                },
+                Err(_) => (unavailable(), true),
+            };
+            Some((Ok(event), (!terminal).then_some((updates, cutoff))))
+        },
+    )
 }
 
 pub(crate) async fn command(
@@ -244,6 +279,91 @@ fn unavailable() -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    #[tokio::test(start_paused = true)]
+    async fn observation_expiry_ends_cleanly_without_polling_and_drops_the_subscription() {
+        let now = DateTime::UNIX_EPOCH;
+        let expiry = now + chrono::TimeDelta::seconds(25);
+        let lifetime = observation_lifetime(expiry, now);
+        assert_eq!(lifetime, Duration::from_secs(20));
+        assert_eq!(observation_lifetime(now, now), Duration::ZERO);
+        let close_at = Instant::now() + lifetime;
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let polls = Cell::new(0);
+        let updates = stream::poll_fn({
+            let polls = &polls;
+            move |cx| {
+                polls.set(polls.get() + 1);
+                receiver.poll_recv(cx)
+            }
+        });
+        let events = observation_events(updates, close_at);
+        futures::pin_mut!(events);
+
+        sender
+            .send(Ok(observed(ObservationState::Advancing)))
+            .unwrap();
+        assert!(matches!(events.next().await, Some(Ok(_))));
+        let mut end = events.next();
+        assert!(futures::poll!(&mut end).is_pending());
+        let before_cutoff = polls.get();
+        time::advance(lifetime).await;
+        sender
+            .send(Ok(observed(ObservationState::Advancing)))
+            .unwrap();
+        assert!(end.await.is_none());
+        assert_eq!(polls.get(), before_cutoff);
+        assert!(sender.is_closed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refused_and_stopped_observations_keep_their_terminal_events() {
+        let close_at = Instant::now() + Duration::from_secs(20);
+        for (update, expected, forbidden) in [
+            (
+                Err(CallError::Rejected {
+                    code: -32600,
+                    message: "private provider rejection".into(),
+                }),
+                "event: unavailable",
+                "private provider rejection",
+            ),
+            (
+                Ok(observed(ObservationState::Stopped)),
+                r#""state":"stopped""#,
+                "event: unavailable",
+            ),
+        ] {
+            let updates = stream::iter([update]).chain(stream::pending());
+            let body = Sse::new(observation_events(updates, close_at))
+                .into_response()
+                .into_body();
+            let bytes = time::timeout(Duration::from_secs(1), axum::body::to_bytes(body, 2048))
+                .await
+                .unwrap()
+                .unwrap();
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert!(text.contains(expected));
+            assert!(!text.contains(forbidden));
+            assert!(Instant::now() < close_at);
+        }
+    }
+
+    fn observed(state: ObservationState) -> RunObservations {
+        RunObservations {
+            run: TaskId::from_uuid(uuid::Uuid::nil()),
+            frame: "local".into(),
+            state,
+            ticks_per_second: 60,
+            geographic_anchor: None,
+            vehicles: Vec::new(),
+            first_tick: None,
+            last_tick: None,
+            frames: Vec::new(),
+            routes: Vec::new(),
+        }
+    }
 
     #[test]
     fn a_visual_reply_must_match_the_requested_digest_and_glb_profile() {
