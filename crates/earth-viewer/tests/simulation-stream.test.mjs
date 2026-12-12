@@ -15,8 +15,14 @@ test("terrain failure reports the geographic view unavailable and hides the simu
   assert.match(page, /<div id="loading" role="status">.*<span class="terrain">Map terrain is unavailable\./);
 });
 
-test("simulation exposes an accessible terrain-depth choice and separate refinement status", async () => {
+test("simulation groups route visibility and depth separately from transport controls", async () => {
   const page = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
+  const transport = /<div id="simulation-controls" hidden>([\s\S]*?)<\/div>/.exec(page)?.[1];
+  const display = /<div id="simulation-display" role="group" aria-label="Simulation display" hidden>([\s\S]*?)<\/div>/.exec(page)?.[1];
+  assert.match(transport, /id="simulation-seek"/);
+  assert.doesNotMatch(transport, /simulation-show-routes|simulation-through-terrain/);
+  assert.match(display, /<label[^>]*><input id="simulation-show-routes" type="checkbox"> Show routes<\/label>/);
+  assert.match(display, /<input id="simulation-through-terrain" type="checkbox"> Show through terrain/);
   assert.match(page, /<label id="simulation-depth"[^>]*><input id="simulation-through-terrain" type="checkbox"> Show through terrain<\/label>/);
   assert.match(page, /body\[data-state="ready"\]\[data-tiles="refining"\] #simulation-terrain\s*\{\s*display: block/);
   assert.match(page, /<p id="simulation-terrain" role="status">Refining map terrain…<\/p>/);
@@ -72,6 +78,14 @@ for (const allowed of [true, false]) {
     await prepareSimulation();
     assert.equal(panel.hidden, true, "only the typed viewer exposes its admitted links");
     assert.equal(browser.earthSimulationInitialTick, "0");
+    const routes = element("simulation-show-routes");
+    const depth = element("simulation-through-terrain");
+    routes.checked = true;
+    depth.checked = false;
+    routes.dispatchEvent(new Event("change"));
+    assert.equal(browser.earthSimulationCommand, undefined);
+    assert.equal(browser.earthSimulationInitialTick, "0");
+    assert.equal(depth.checked, false);
     panel.open = true;
     for (const [id, event] of [["link", "change"], ["refresh", "click"]]) {
       values.hidden = false;
@@ -107,6 +121,8 @@ async function open(t, initial = {}) {
     reportValidity: () => true,
   });
   const controls = { hidden: true };
+  const display = { hidden: true };
+  const routes = Object.assign(new EventTarget(), { checked: false });
   const status = {};
   const panel = Object.assign(new EventTarget(), {
     hovered: false,
@@ -117,6 +133,8 @@ async function open(t, initial = {}) {
     ["simulation", panel],
     ["simulation-status", status],
     ["simulation-controls", controls],
+    ["simulation-display", display],
+    ["simulation-show-routes", routes],
     ["simulation-reroute", form],
     ["simulation-control-status", {}],
     ["simulation-play", new EventTarget()],
@@ -181,7 +199,7 @@ async function open(t, initial = {}) {
   };
   frame(10, run, initial);
   await ready;
-  return { browser, stream, controls, status, form, button, frame, Stream, panel, document };
+  return { browser, stream, controls, display, routes, status, form, button, frame, Stream, panel, document };
 }
 
 test("simulation panel interaction leaves globe camera input captured by the controls", async (t) => {
@@ -205,13 +223,14 @@ test("simulation panel interaction leaves globe camera input captured by the con
 });
 
 test("reconnecting retires controls until the typed viewer accepts a new same-run frame", async (t) => {
-  const { browser, stream, controls, status, form, button, frame, Stream } = await open(t);
+  const { browser, stream, controls, display, routes, status, form, button, frame, Stream } = await open(t);
   assert.equal(controls.hidden, true);
   browser.earthSimulationAccepted(other, 10, true);
   assert.equal(form.hidden, true);
   browser.earthSimulationAccepted(run, 10, true);
   assert.equal(controls.hidden, false);
   assert.equal(button.disabled, false);
+  display.hidden = false; // The typed viewer has rendered the first admitted frame.
 
   browser.earthSimulationCommand = "seek:9";
   stream.fail(Stream.CONNECTING);
@@ -222,6 +241,10 @@ test("reconnecting retires controls until the typed viewer accepts a new same-ru
   assert.equal(controls.hidden, true);
   assert.equal(form.hidden, true);
   assert.equal(button.disabled, true);
+  assert.equal(display.hidden, false);
+  routes.checked = true;
+  routes.dispatchEvent(new Event("change"));
+  assert.equal(browser.earthSimulationCommand, undefined);
 
   stream.readyState = Stream.OPEN;
   frame(11, other);
@@ -238,6 +261,7 @@ test("reconnecting retires controls until the typed viewer accepts a new same-ru
   assert.equal(controls.hidden, false);
   assert.equal(form.hidden, false);
   assert.equal(button.disabled, false);
+  assert.equal(routes.checked, true);
 });
 
 test("a disconnect during Wasm startup keeps a private bootstrap without confirming stale controls", async (t) => {

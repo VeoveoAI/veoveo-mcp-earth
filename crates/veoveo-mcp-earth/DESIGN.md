@@ -765,9 +765,9 @@ ends the response cleanly shortly before the verified Hub request identity
 expires and drops its Sim subscription. EventSource reconnects through Hub,
 which authorizes a new request. An upstream refusal or error still sends a
 terminal unavailable event. When the connection enters its retry state, the
-page shows that it is reconnecting and disables the live controls. The last
-visible pose and scene clock stay at their previous sample until the typed
-Earth viewer accepts a fresh window. The shared Sim validator bounds and
+page shows that it is reconnecting and disables live transport and rerouting.
+The last visible pose, routes and scene clock stay at their previous sample
+until the typed Earth viewer accepts a fresh window. The shared Sim validator bounds and
 validates all measured frames, including the final window. Earth requires
 the requested run, a geographic anchor, and a window that agrees with the
 sealed layout, anchor and overlapping measurements when replacing one.
@@ -796,6 +796,16 @@ does not automatically retry a reroute. A person's retry can reuse the same
 command ID if there was no confirmed receipt.
 
 The host attaches route and rover meshes to the recording's `GeoAnchor`.
+Route guides are thin, translucent Bevy meshes close to the simulation's
+tangent plane. The line stops at a low open destination ring sized to the
+vehicle. A zero-length route has only the ring. Missing or unavailable
+samples hide their guides. **Show routes** defaults off when the admitted
+layout includes articulated vehicles and on for other simulations. Once a
+typed frame is displayed, this control and **Show through terrain** are
+available beside each other, including during live reconnection. Changing
+route visibility changes only the guide group in the displayed frame. It
+leaves the camera, depth mode, tick and measured poses alone. The guide
+height is relative to the simulation anchor and does not follow tiles.
 Playback uses Sim's metre-axis poses at one displayed tick. It uses the existing
 `SceneClock` and marks a seek with `SceneInput::Replace`. Tile, floating origin
 and camera behavior come from the existing Earth plugin. The private poses

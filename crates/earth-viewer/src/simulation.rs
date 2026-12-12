@@ -23,6 +23,7 @@ use crate::{
     geo,
     globe::Globe,
     scene::Sun,
+    simulation_guides::{RouteGuide, show_by_default},
     simulation_window::{FinalWindow, VehicleBounds, decode_live, finish_live},
 };
 use inspection::InspectionCollider;
@@ -41,6 +42,9 @@ struct SimulationCamera;
 
 #[derive(Component)]
 struct SimulationMesh;
+
+#[derive(Component)]
+struct RouteGuides;
 
 #[derive(Resource)]
 pub(crate) struct SimulationView {
@@ -63,8 +67,7 @@ enum Source {
 enum Part {
     Rover(usize),
     Link(usize),
-    Route(usize),
-    Destination(usize),
+    Guide(usize, RouteGuide),
 }
 
 impl SimulationView {
@@ -210,6 +213,7 @@ impl SimulationView {
                     wait_for_live.run_if(resource_exists::<AwaitingLive>),
                     spawn.run_if(resource_added::<SimulationView>),
                     update.run_if(resource_exists::<SimulationView>),
+                    show_guides.run_if(resource_exists::<SimulationView>),
                 )
                     .chain()
                     .before(EarthSet::Controls)
@@ -266,11 +270,11 @@ impl SimulationView {
     fn route(&self, index: usize, tick: u32) -> Option<([f32; 2], [f32; 2])> {
         match &self.source {
             Source::Recording(replay) => {
-                let vehicle = &replay.vehicles[index];
+                let vehicle = replay.vehicles.get(index)?;
                 Some((vehicle.start_xz_m, replay.destination(vehicle, tick)))
             }
             Source::Live(observations) => {
-                let vehicle = &observations.vehicles[index];
+                let vehicle = observations.vehicles.get(index)?;
                 Some((vehicle.start_xz_m, observations.destination(vehicle, tick)?))
             }
         }
@@ -361,6 +365,11 @@ fn spawn(
     sun: Single<Entity, With<Sun>>,
 ) {
     let anchor = view.anchor().expect("initialized geographic simulation");
+    let layouts = view.layouts();
+    if let Some(input) = element("simulation-show-routes") {
+        let show = show_by_default(layouts.iter().map(|(_, assembly)| !assembly.is_empty()));
+        let _ = js_sys::Reflect::set(&input, &"checked".into(), &JsValue::from_bool(show));
+    }
     let run = match &view.source {
         Source::Recording(replay) => {
             if !replay.deliveries.is_empty()
@@ -373,6 +382,8 @@ fn spawn(
         }
         Source::Live(observations) => observations.run,
     };
+    let line = meshes.add(Cuboid::from_size(Vec3::ONE));
+    let ring = meshes.add(Annulus::new(0.84, 1.0));
     commands
         .entity(*sun)
         .insert(RenderLayers::layer(0).with(SIMULATION_LAYER));
@@ -401,8 +412,11 @@ fn spawn(
             height: anchor.ellipsoid_height_m,
         })
         .with_children(|children| {
+            let guides = children
+                .spawn((RouteGuides, Transform::IDENTITY, Visibility::Hidden))
+                .id();
             let mut part_index = 0;
-            for (index, (half, assembly)) in view.layouts().into_iter().enumerate() {
+            for (index, (half, assembly)) in layouts.into_iter().enumerate() {
                 let material = materials.add(StandardMaterial {
                     base_color: TINTS[index],
                     unlit: true,
@@ -473,26 +487,46 @@ fn spawn(
                     }
                     part_index += 1;
                 }
-                children.spawn((
-                    Part::Route(index),
-                    SimulationMesh,
-                    RenderLayers::layer(SIMULATION_LAYER),
-                    Mesh3d(meshes.add(Cuboid::from_size(Vec3::ONE))),
-                    MeshMaterial3d(material.clone()),
-                    Transform::default(),
-                    Visibility::Hidden,
-                ));
-                children.spawn((
-                    Part::Destination(index),
-                    SimulationMesh,
-                    RenderLayers::layer(SIMULATION_LAYER),
-                    Mesh3d(meshes.add(Cuboid::new(0.14, 0.8, 0.14))),
-                    MeshMaterial3d(material),
-                    Transform::default(),
-                    Visibility::Hidden,
-                ));
+                if let Some([segment, destination]) = RouteGuide::for_vehicle(half) {
+                    let surface = materials.add(StandardMaterial {
+                        base_color: TINTS[index].with_alpha(0.38),
+                        alpha_mode: AlphaMode::Blend,
+                        unlit: true,
+                        ..default()
+                    });
+                    for (guide, mesh) in [(segment, line.clone()), (destination, ring.clone())] {
+                        children.commands().spawn((
+                            ChildOf(guides),
+                            Part::Guide(index, guide),
+                            SimulationMesh,
+                            RenderLayers::layer(SIMULATION_LAYER),
+                            Mesh3d(mesh),
+                            MeshMaterial3d(surface.clone()),
+                            Transform::default(),
+                            Visibility::Hidden,
+                        ));
+                    }
+                }
             }
         });
+}
+
+fn show_guides(mut visibility: Single<&mut Visibility, With<RouteGuides>>) {
+    let frame_visible =
+        element("simulation-display").is_some_and(|display| !display.has_attribute("hidden"));
+    visibility.set_if_neq(if frame_visible && checked("simulation-show-routes") {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+}
+
+fn show_display_controls(show: bool) {
+    if let Some(display) = element("simulation-display")
+        && display.has_attribute("hidden") == show
+    {
+        let _ = display.toggle_attribute_with_force("hidden", !show);
+    }
 }
 
 fn show_appearance(status: Res<LinkVisualStatus>) {
@@ -527,10 +561,7 @@ fn sync_view(
     status: Res<EarthStatus>,
     mut previous_layer: Local<Option<usize>>,
 ) {
-    let through_terrain = element("simulation-through-terrain")
-        .and_then(|input| js_sys::Reflect::get(&input, &"checked".into()).ok())
-        .and_then(|checked| checked.as_bool())
-        .unwrap_or(false);
+    let through_terrain = checked("simulation-through-terrain");
     let ready = *status == EarthStatus::Ready && !live_unavailable();
     let layer = if ready && !through_terrain {
         0
@@ -580,6 +611,7 @@ fn update(
         }
     }
     if live_unavailable() {
+        show_display_controls(false);
         if let Source::Live(observation) = &mut view.source {
             observation.frames.clear();
             observation.routes.clear();
@@ -651,8 +683,10 @@ fn update(
         }
     }
     let Some(frame) = view.frame() else {
+        show_display_controls(false);
         return;
     };
+    show_display_controls(true);
     let tick = frame.tick;
     let rate = match &view.source {
         Source::Recording(replay) => replay.ticks_per_second,
@@ -667,7 +701,6 @@ fn update(
         });
     }
     for (part, mut transform, mut visibility) in &mut parts {
-        visibility.set_if_neq(Visibility::Inherited);
         match *part {
             Part::Rover(index) => {
                 let Some(pose) = frame.poses.get(index) else {
@@ -685,25 +718,16 @@ fn update(
                 transform.translation = Vec3::from_array(pose.translation_m);
                 transform.rotation = Quat::from_array(pose.rotation_xyzw);
             }
-            Part::Route(index) => {
-                let Some((start, end)) = view.route(index, tick) else {
+            Part::Guide(index, guide) => {
+                let route = frame.poses.get(index).and_then(|_| view.route(index, tick));
+                let Some(position) = guide.transform(route) else {
                     visibility.set_if_neq(Visibility::Hidden);
                     continue;
                 };
-                let ahead = Vec2::from_array(end) - Vec2::from_array(start);
-                transform.translation =
-                    Vec3::new((start[0] + end[0]) * 0.5, 0.10, (start[1] + end[1]) * 0.5);
-                transform.rotation = Quat::from_rotation_y(-ahead.y.atan2(ahead.x));
-                transform.scale = Vec3::new(ahead.length(), 0.045, 0.12);
-            }
-            Part::Destination(index) => {
-                let Some((_, [x, z])) = view.route(index, tick) else {
-                    visibility.set_if_neq(Visibility::Hidden);
-                    continue;
-                };
-                transform.translation = Vec3::new(x, 0.4, z);
+                transform.set_if_neq(position);
             }
         }
+        visibility.set_if_neq(Visibility::Inherited);
     }
     show_status(view, tick);
 }
@@ -832,6 +856,13 @@ fn update_slider(first: u32, last: u32, shown: u32) {
 
 fn element(id: &str) -> Option<web_sys::Element> {
     web_sys::window()?.document()?.get_element_by_id(id)
+}
+
+fn checked(id: &str) -> bool {
+    element(id)
+        .and_then(|input| js_sys::Reflect::get(&input, &"checked".into()).ok())
+        .and_then(|checked| checked.as_bool())
+        .unwrap_or(false)
 }
 
 fn text(id: &str, value: &str) {
