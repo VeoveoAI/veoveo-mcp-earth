@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use bevy::{asset::AssetMetaCheck, math::DVec3, prelude::*, window::PrimaryWindow};
 use bevy_3d_tiles::{Tiles3dSet, Tiles3dSets};
 use earth_scene::{EntityId, Message};
+use veoveo_mcp_sim::link_visuals::LinkVisualSource;
 use wasm_bindgen::{JsCast as _, JsValue};
 
 use crate::{
@@ -44,6 +45,7 @@ pub fn run() {
         .as_ref()
         .map_or_else(page_view, crate::simulation::SimulationView::view);
     let mut app = App::new();
+    LinkVisualSource::register_browser(&mut app);
     app.insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
         .add_plugins(EarthSources::this_origin())
         .add_plugins(
@@ -628,9 +630,11 @@ fn follow_address(
     mut since: Local<f32>,
     mut written: Local<Option<String>>,
     mut search: Local<Option<bool>>,
-    simulation: Option<Res<crate::simulation::SimulationView>>,
+    mut simulation_address: Local<Option<bool>>,
 ) {
-    if simulation.is_some() {
+    if *simulation_address
+        .get_or_insert_with(|| page::query("run").is_some() || page::query("recording").is_some())
+    {
         return;
     }
     *since += time.delta_secs();

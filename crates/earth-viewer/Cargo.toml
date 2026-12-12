@@ -28,7 +28,7 @@ veoveo-mcp-sim.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bevy = { workspace = true, features = ["default_app", "bevy_window", "bevy_winit", "webgpu", "bevy_gltf", "png"] }
 bevy_3d_tiles.workspace = true
-veoveo-mcp-sim.workspace = true
+veoveo-mcp-sim = { workspace = true, features = ["link-visuals"] }
 js-sys = "0.3.106"
 wasm-bindgen = "0.2.129"
 web-sys = { version = "0.3.106", features = [

@@ -11,12 +11,14 @@ use veoveo_mcp_sim::api::{
     live::{GeographicAnchor, LiveCursor, ObservationFrame, ObservationState, RunObservations},
     replay::Replay,
 };
+use veoveo_mcp_sim::link_visuals::{self, LinkVisualPlugin, LinkVisualStatus};
 use wasm_bindgen::{JsCast, JsValue};
 
 use crate::{
     EarthCamera, EarthInput, EarthSet, EarthStatus, GeoAnchor, SceneClock, SceneInput, View,
     camera::Pose,
     globe::Globe,
+    scene::Sun,
     simulation_window::{decode_live, opening_view, valid_live_window},
 };
 
@@ -138,24 +140,26 @@ impl SimulationView {
         } else {
             return;
         }
-        app.add_systems(
-            Update,
-            (
-                wait_for_live.run_if(resource_exists::<AwaitingLive>),
-                spawn.run_if(resource_added::<SimulationView>),
-                update.run_if(resource_exists::<SimulationView>),
+        app.add_plugins(LinkVisualPlugin)
+            .add_systems(
+                Update,
+                (
+                    wait_for_live.run_if(resource_exists::<AwaitingLive>),
+                    spawn.run_if(resource_added::<SimulationView>),
+                    update.run_if(resource_exists::<SimulationView>),
+                )
+                    .chain()
+                    .before(EarthSet::Controls)
+                    .before(EarthSet::Scene),
             )
-                .chain()
-                .before(EarthSet::Controls)
-                .before(EarthSet::Scene),
-        )
-        .add_systems(
-            Update,
-            sync_view
-                .run_if(resource_exists::<SimulationView>)
-                .after(EarthSet::Camera)
-                .before(EarthSet::Anchors),
-        );
+            .add_systems(
+                Update,
+                (
+                    sync_view.after(EarthSet::Camera).before(EarthSet::Anchors),
+                    show_appearance.after(EarthSet::Anchors),
+                )
+                    .run_if(resource_exists::<SimulationView>),
+            );
     }
 
     fn anchor(&self) -> Option<&GeographicAnchor> {
@@ -225,8 +229,17 @@ fn spawn(
     view: Res<SimulationView>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    assets: Res<AssetServer>,
+    sun: Single<Entity, With<Sun>>,
 ) {
     let anchor = view.anchor().expect("initialized geographic simulation");
+    let run = match &view.source {
+        Source::Recording(replay) => replay.invocation,
+        Source::Live(observations) => observations.run,
+    };
+    commands
+        .entity(*sun)
+        .insert(RenderLayers::layer(0).with(SIMULATION_LAYER));
     commands.spawn((
         SimulationCamera,
         Camera3d {
@@ -288,21 +301,37 @@ fn spawn(
                             }),
                         ),
                     };
-                    children.spawn((
-                        Part::Link(part_index),
-                        Transform::default(),
-                        Visibility::Hidden,
-                        children![(
+                    let link = children
+                        .spawn((
+                            Part::Link(part_index),
+                            Transform::default(),
+                            Visibility::Hidden,
+                        ))
+                        .id();
+                    let mut commands = children.commands();
+                    let collider = commands
+                        .spawn((
+                            ChildOf(link),
                             SimulationMesh,
                             RenderLayers::layer(SIMULATION_LAYER),
                             Mesh3d(mesh),
                             MeshMaterial3d(surface),
                             Transform::from_translation(Vec3::from_array(
-                                part.collider_pose.translation_m
+                                part.collider_pose.translation_m,
                             ))
                             .with_rotation(Quat::from_array(part.collider_pose.rotation_xyzw)),
-                        )],
-                    ));
+                        ))
+                        .id();
+                    if let Some(visual) = &part.visual {
+                        link_visuals::attach(
+                            &mut commands,
+                            Some(&assets),
+                            run,
+                            visual,
+                            link,
+                            collider,
+                        );
+                    }
                     part_index += 1;
                 }
                 children.spawn((
@@ -325,6 +354,24 @@ fn spawn(
                 ));
             }
         });
+}
+
+fn show_appearance(status: Res<LinkVisualStatus>) {
+    let message = if live_unavailable() {
+        ""
+    } else if status.unavailable > 0 {
+        "Some vehicle visuals are unavailable. Showing collision shapes."
+    } else if status.pending > 0 {
+        "Loading vehicle visuals…"
+    } else {
+        ""
+    };
+    if let Some(element) = element("simulation-appearance") {
+        if element.text_content().as_deref() != Some(message) {
+            element.set_text_content(Some(message));
+        }
+        let _ = element.toggle_attribute_with_force("hidden", message.is_empty());
+    }
 }
 
 #[allow(clippy::type_complexity)]

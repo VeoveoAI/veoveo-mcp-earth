@@ -11,8 +11,10 @@ use axum::{
     },
     routing::get,
 };
+use base64::Engine as _;
 use futures::StreamExt;
 use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncReadExt;
 use tower_http::set_header::SetResponseHeaderLayer;
 use veoveo_hub_sdk::{
@@ -22,7 +24,10 @@ use veoveo_hub_sdk::{
 };
 use veoveo_mcp_artifact::{client::ArtifactClient, contract::ArtifactId};
 use veoveo_mcp_sim::api::{
-    live::{AppliedReroute, ReadObservations, RerouteVehicle},
+    live::{
+        AppliedReroute, MAX_VEHICLE_VISUAL_BYTES, ReadObservations, ReadVehicleVisual,
+        RerouteVehicle, VehicleVisual,
+    },
     replay::{MAX_RECORDING_BYTES, Replay},
 };
 use veoveo_types::TaskId;
@@ -42,6 +47,7 @@ impl Simulation {
         Router::new()
             .route("/simulation/recordings/{artifact}", get(recording))
             .route("/simulation/runs/{run}", get(observations).post(reroute))
+            .route("/simulation/visuals/{run}/{file}", get(visual))
             .layer(SetResponseHeaderLayer::overriding(
                 header::CACHE_CONTROL,
                 header::HeaderValue::from_static("private, no-store"),
@@ -58,6 +64,48 @@ impl Simulation {
             .for_request(identity, bearer)
             .map_err(|_| StatusCode::NOT_FOUND)
     }
+}
+
+async fn visual(
+    State(source): State<Simulation>,
+    Path((run, file)): Path<(String, String)>,
+    Extension(identity): Extension<HubInternalIdentity>,
+    Extension(bearer): Extension<ForwardedBearer>,
+) -> Result<Response, StatusCode> {
+    let request = ReadVehicleVisual::from_asset_path(&format!("{run}/{file}"))
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let caller = source.caller(&identity, &bearer)?;
+    let digest = request.sha256.clone();
+    let content = caller
+        .read(request)
+        .timeout(Duration::from_secs(30))
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    let bytes = visual_payload(&digest, content).ok_or(StatusCode::NOT_FOUND)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "model/gltf-binary"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+fn visual_payload(digest: &veoveo_mcp_sim::api::Digest, content: VehicleVisual) -> Option<Vec<u8>> {
+    if &content.sha256 != digest
+        || content.glb_base64.len() > MAX_VEHICLE_VISUAL_BYTES.div_ceil(3) * 4
+    {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(content.glb_base64)
+        .ok()?;
+    let measured = veoveo_types::Sha256Digest::from_bytes(Sha256::digest(&bytes).into());
+    (bytes.len() <= MAX_VEHICLE_VISUAL_BYTES
+        && bytes.starts_with(b"glTF\x02\0\0\0")
+        && measured.hex() == digest.as_str())
+    .then_some(bytes)
 }
 
 #[derive(Deserialize)]
@@ -191,4 +239,36 @@ fn unavailable() -> Event {
     Event::default()
         .event("unavailable")
         .data("Simulation observations are unavailable.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_visual_reply_must_match_the_requested_digest_and_glb_profile() {
+        let bytes = b"glTF\x02\0\0\0visual";
+        let digest: veoveo_mcp_sim::api::Digest =
+            veoveo_types::Sha256Digest::from_bytes(Sha256::digest(bytes).into())
+                .hex()
+                .to_owned()
+                .try_into()
+                .unwrap();
+        let result = VehicleVisual {
+            sha256: digest.clone(),
+            glb_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        };
+        assert_eq!(visual_payload(&digest, result.clone()).unwrap(), bytes);
+        let mut changed = result.clone();
+        changed.glb_base64 =
+            base64::engine::general_purpose::STANDARD.encode(b"glTF\x02\0\0\0other");
+        assert!(visual_payload(&digest, changed).is_none());
+        let oversized = VehicleVisual {
+            sha256: digest.clone(),
+            glb_base64: "A".repeat((MAX_VEHICLE_VISUAL_BYTES + 3).div_ceil(3) * 4),
+        };
+        assert!(visual_payload(&digest, oversized).is_none());
+        let other = "ab".repeat(32).try_into().unwrap();
+        assert!(visual_payload(&other, result).is_none());
+    }
 }

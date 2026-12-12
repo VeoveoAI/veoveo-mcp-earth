@@ -792,14 +792,19 @@ An articulated ground assembly supplies the admitted primitive layout and
 per-link transforms in Sim's shared observation and recording contract. Earth
 renders its boxes and cylinders beneath the same geographic anchor as its
 route. Every link applies the transform sampled at the displayed tick, and
-its mesh uses the supplied collider transform within that link frame. The
-private view reads these data through the existing Sim/Artifact grants and
-uses the recorded geometry even when the original vehicle package is no
-longer readable. The link order is sealed by the run, and an inconsistent live
-part frame cannot update the viewer's layout or clock.
+its mesh uses the supplied collider transform within that link frame. When a
+part names an authored GLB, Earth reads the run-bound typed resource from Sim
+as the current caller and serves those bytes at its own authenticated origin.
+The shared Bevy link binding loads the scene and its materials, composes the
+recorded link pose and authored visual origin, and mirrors the collider's
+depth layer. Pending or unavailable appearances are identified while the
+admitted collision shapes remain visible. The link order is sealed by the
+run, and an inconsistent live part frame cannot update the viewer's layout
+or clock.
 
 The opening camera fits the measured vehicles and nearby route segments at the
 selected tick and centers the view in the simulation's WGS84 tangent frame.
+The simulation address stays intact while waiting for its first observation.
 Playback, seeking and live observations respect subsequent camera movement.
 Simulations use the map's regular terrain depth by default. **Show through
 terrain** draws the vehicles and route in a separate Bevy depth pass after the
@@ -810,12 +815,11 @@ measured poses. The second camera exists only on the page with an admitted
 simulation and never selects tiles. Initial terrain loading, active refinement
 and terrain refusal are reported separately from the selected simulation tick.
 
-Earth's server and Wasm viewer pin the same producer-owned Sim `contract`
-feature by Git revision. The pin can advance to the articulated wire definitions
-and validators independently of the revision serving Sim physics. Building a
-private preview requires authorized Git read access to that pin. The private
-source remains with its producer, outside Earth's public repository and Factory
-toolchain image.
+Earth's server and Wasm viewer pin the same producer-owned Sim contract by
+Git revision. The Wasm viewer also uses its shared link-visual feature. The
+public source dependency supplies wire definitions, validation and the
+renderer binding. Scenario inputs, recordings and visual bytes remain
+caller-authorized reads at runtime.
 
 `open_simulation` opens that view through the Earth App. A validated live
 link from either an App call or a tool result enables the selected run's
