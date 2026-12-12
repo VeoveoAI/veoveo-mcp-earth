@@ -1,8 +1,54 @@
 //! Validation of the advancing window before the globe acknowledges live data.
-use veoveo_mcp_sim::api::live::{NEXUS_FRAME, ObservationState, RunObservations};
+use bevy::math::DVec3;
+use veoveo_mcp_sim::api::live::{GeographicAnchor, NEXUS_FRAME, ObservationState, RunObservations};
+
+use crate::{View, geo};
 
 // Sim's observation resource retains at most two seconds at 60 ticks per second.
 const SIM_WINDOW_FRAMES: usize = 120;
+
+/// Fit current bodies plus a short length of the route ahead, so a long
+/// route does not turn an opening scene into an uninspectable overview.
+pub(crate) fn opening_view(
+    anchor: &GeographicAnchor,
+    vehicles: impl IntoIterator<Item = ([f32; 3], [f32; 3], Option<[f32; 2]>)>,
+    links: impl IntoIterator<Item = [f32; 3]>,
+    aspect: f64,
+) -> Option<View> {
+    let mut vehicles = vehicles.into_iter().peekable();
+    vehicles.peek()?;
+    let mut minimum = DVec3::splat(f64::INFINITY);
+    let mut maximum = DVec3::splat(f64::NEG_INFINITY);
+    let mut include = |point: DVec3, radius: f64| {
+        minimum = minimum.min(point - DVec3::splat(radius));
+        maximum = maximum.max(point + DVec3::splat(radius));
+    };
+    for (position, half_extents, destination) in vehicles {
+        let position = DVec3::from_array(position.map(f64::from));
+        let radius = DVec3::from_array(half_extents.map(f64::from)).length();
+        include(position, radius);
+        if let Some([x, z]) = destination {
+            let toward = DVec3::new(f64::from(x), position.y, f64::from(z)) - position;
+            include(position + toward.clamp_length_max(3.0), 0.0);
+        }
+    }
+    for link in links {
+        include(DVec3::from_array(link.map(f64::from)), 0.35);
+    }
+    let centre = (minimum + maximum) * 0.5;
+    let origin = geo::ecef(anchor.latitude, anchor.longitude, anchor.ellipsoid_height_m);
+    let target = origin + geo::anchor_to_ecef(anchor.latitude, anchor.longitude) * centre;
+    let (lat, lon, height) = geo::geodetic(target);
+    let range = ((maximum - minimum).length() * 1.55 + 2.0).max(5.0) / aspect.clamp(0.35, 1.0);
+    Some(View {
+        lat,
+        lon,
+        alt: Some(height),
+        range,
+        heading: 0.0,
+        pitch: -42.0,
+    })
+}
 
 pub(crate) fn decode_live(data: &str, max_vehicles: usize) -> Option<RunObservations> {
     let observations = serde_json::from_str(data).ok()?;
@@ -150,5 +196,25 @@ mod tests {
         assert!(decode_live(&serde_json::to_string(&waiting).unwrap(), 4).is_none());
         local.frames[0].poses.clear();
         assert!(decode_live(&serde_json::to_string(&local).unwrap(), 4).is_none());
+    }
+
+    #[test]
+    fn opening_camera_centers_the_measured_vehicles_instead_of_the_route_origin() {
+        let anchor = window().geographic_anchor.unwrap();
+        let cars = [
+            ([8.0, 0.4, 1.5], [0.5, 0.2, 0.4], Some([8.0, 1.5])),
+            ([7.0, 0.4, -1.5], [0.5, 0.2, 0.4], Some([100.0, -1.5])),
+        ];
+        let view = opening_view(&anchor, cars, [[8.3, 0.2, 1.8]], 1.5).unwrap();
+        let origin = geo::ecef(anchor.latitude, anchor.longitude, anchor.ellipsoid_height_m);
+        let target = geo::ecef(view.lat, view.lon, view.alt.unwrap());
+        let local =
+            geo::anchor_to_ecef(anchor.latitude, anchor.longitude).inverse() * (target - origin);
+        assert!((7.0..10.0).contains(&local.x), "{local:?}");
+        assert!(local.z.abs() < 0.5, "{local:?}");
+        assert!((5.0..14.0).contains(&view.range), "{view:?}");
+        let portrait = opening_view(&anchor, cars, [[8.3, 0.2, 1.8]], 0.5).unwrap();
+        assert_eq!(portrait.range, 2.0 * view.range);
+        assert!(opening_view(&anchor, [], [], 1.0).is_none());
     }
 }

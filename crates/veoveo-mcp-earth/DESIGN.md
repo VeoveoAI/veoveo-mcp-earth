@@ -798,15 +798,17 @@ uses the recorded geometry even when the original vehicle package is no
 longer readable. The link order is sealed by the run, and an inconsistent live
 part frame cannot update the viewer's layout or clock.
 
-By default **Show through terrain** draws the vehicles and route in a separate
-Bevy depth pass after the map. It preserves the map colour and lets simulated
-bodies occlude each other. Both passes use the same Earth camera pose and
-projection in the same floating-origin frame. The switch returns simulation
-meshes to the map's regular terrain depth test. Neither mode changes the
-anchor, height, routes or measured poses. The second camera exists only on
-the page with an admitted simulation and never selects tiles. Initial terrain
-loading, active refinement and terrain refusal are reported separately from
-the selected simulation tick.
+The opening camera fits the measured vehicles and nearby route segments at the
+selected tick and centers the view in the simulation's WGS84 tangent frame.
+Playback, seeking and live observations respect subsequent camera movement.
+Simulations use the map's regular terrain depth by default. **Show through
+terrain** draws the vehicles and route in a separate Bevy depth pass after the
+map, preserving the map colour and letting simulated bodies occlude each
+other. Both passes use the same camera pose and projection in the same
+floating-origin frame. Neither mode changes the anchor, height, routes or
+measured poses. The second camera exists only on the page with an admitted
+simulation and never selects tiles. Initial terrain loading, active refinement
+and terrain refusal are reported separately from the selected simulation tick.
 
 Earth's server and Wasm viewer pin the same producer-owned Sim `contract`
 feature by Git revision. The pin can advance to the articulated wire definitions

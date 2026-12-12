@@ -17,7 +17,7 @@ use crate::{
     EarthCamera, EarthInput, EarthSet, EarthStatus, GeoAnchor, SceneClock, SceneInput, View,
     camera::Pose,
     globe::Globe,
-    simulation_window::{decode_live, valid_live_window},
+    simulation_window::{decode_live, opening_view, valid_live_window},
 };
 
 const TINTS: [Color; 4] = [
@@ -104,14 +104,29 @@ impl SimulationView {
 
     pub(crate) fn view(&self) -> View {
         let anchor = self.anchor().expect("initialized geographic simulation");
-        View {
-            lat: anchor.latitude,
-            lon: anchor.longitude,
-            alt: Some(anchor.ellipsoid_height_m),
-            range: 54.0,
-            heading: 0.0,
-            pitch: -52.0,
-        }
+        let frame = self.frame().expect("initialized simulation frame");
+        let vehicles =
+            frame
+                .poses
+                .iter()
+                .zip(self.layouts())
+                .enumerate()
+                .map(|(index, (pose, (half, _)))| {
+                    (
+                        pose.translation_m,
+                        half,
+                        self.route(index, frame.tick).map(|(_, end)| end),
+                    )
+                });
+        let parts = frame.part_poses.iter().map(|part| part.translation_m);
+        let aspect = web_sys::window()
+            .and_then(|window| {
+                let width = window.inner_width().ok()?.as_f64()?;
+                let height = window.inner_height().ok()?.as_f64()?;
+                (height > 0.0 && width > 0.0).then_some(width / height)
+            })
+            .unwrap_or(1.0);
+        opening_view(anchor, vehicles, parts, aspect).expect("initialized simulation vehicles")
     }
 
     pub(crate) fn install(app: &mut App, initial: Option<Self>) {
@@ -329,7 +344,7 @@ fn sync_view(
     let through_terrain = element("simulation-through-terrain")
         .and_then(|input| js_sys::Reflect::get(&input, &"checked".into()).ok())
         .and_then(|checked| checked.as_bool())
-        .unwrap_or(true);
+        .unwrap_or(false);
     let ready = *status == EarthStatus::Ready && !live_unavailable();
     let layer = if ready && !through_terrain {
         0
