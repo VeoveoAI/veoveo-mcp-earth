@@ -103,9 +103,15 @@
     #simulation-inspection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
     #simulation-inspection-link { box-sizing: border-box; min-width: 0; max-width: 100%; font: inherit; }
     #simulation-inspection p { color: #c6d2e1; margin: 6px 0; max-width: 34rem; }
-    #simulation-inspection-values:not([hidden]) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: 5px 12px; margin: 8px 0 0; }
+    #simulation-inspection-values dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: 5px 12px; margin: 8px 0; }
     #simulation-inspection-values dt { color: #c6d2e1; }
     #simulation-inspection-values dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    #simulation-inspection-values table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+    #simulation-inspection-values caption { font-weight: 600; text-align: left; }
+    #simulation-inspection-values th, #simulation-inspection-values td {
+      padding: 4px 6px; border-bottom: 1px solid #48586f; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+    #simulation-inspection-values th[scope="row"] { font-weight: 500; }
+    #simulation-inspection-values td { font-variant-numeric: tabular-nums; }
   </style>
   <!-- The Draco decoder comes from this origin; the shims must know before they load. -->
   <script>window.__tt_draco_base = "/draco/";</script>
@@ -165,15 +171,32 @@
       <select id="simulation-inspection-link"></select>
       <button id="simulation-inspection-refresh" type="button">Refresh terrain sample</button>
     </div>
-    <p>Loaded tile surface. It may change as tiles refine and can include roofs or bridges.</p>
     <p id="simulation-inspection-status" role="status"></p>
-    <dl id="simulation-inspection-values" hidden>
-      <div><dt>Position XYZ</dt><dd id="simulation-inspection-position"></dd></div>
-      <div><dt>Rotation XYZW</dt><dd id="simulation-inspection-rotation"></dd></div>
-      <div><dt>Scene geometry</dt><dd id="simulation-inspection-geometry"></dd></div>
-      <div><dt>Lowest collider point above tile</dt><dd id="simulation-inspection-collider"></dd></div>
-      <div><dt>Lowest visual point above tile</dt><dd id="simulation-inspection-visual"></dd></div>
-    </dl>
+    <div id="simulation-inspection-values" hidden>
+      <dl>
+        <div><dt>Position XYZ</dt><dd id="simulation-inspection-position"></dd></div>
+        <div><dt>Rotation XYZW</dt><dd id="simulation-inspection-rotation"></dd></div>
+        <div><dt>Scene geometry</dt><dd id="simulation-inspection-geometry"></dd></div>
+      </dl>
+      <table aria-describedby="simulation-inspection-clearance-help">
+        <caption>Lowest-point clearance</caption>
+        <thead><tr><th scope="col">Geometry</th><th scope="col">Sim ground</th><th scope="col">Earth tile</th></tr></thead>
+        <tbody>
+          <tr>
+            <th scope="row">Visible mesh</th>
+            <td id="simulation-inspection-visual-ground"></td>
+            <td id="simulation-inspection-visual"></td>
+          </tr>
+          <tr>
+            <th scope="row">Collider</th>
+            <td id="simulation-inspection-collider-ground"></td>
+            <td id="simulation-inspection-collider"></td>
+          </tr>
+        </tbody>
+      </table>
+      <p id="simulation-inspection-clearance-help">Positive is above the surface. Negative is below it.
+        Loaded tiles can refine and may include roofs or bridges.</p>
+    </div>
   </details>
   <form id="simulation-reroute" hidden>
     <label>Rover <select name="entity" required></select></label>

@@ -757,8 +757,9 @@ recording whose route history attributes a change to the wrong invocation.
 The same Artifact authorization, held seek and local frame behavior apply.
 The Sim contract validates an optional authored ground grid in recordings
 and observation windows. Earth displays the measured frame in the same
-anchor coordinates with the recorded height. Earth's terrain and inspection
-surface come from loaded map tiles.
+anchor coordinates with the recorded height. The globe terrain comes from
+loaded map tiles. The held link inspector also reads the recording's ground
+for the separate Sim clearance measurement.
 
 At runtime, the same-origin route exchanges the current caller's credential
 through the SDK and reads the private Sim resource or recording as that caller. Each source applies its
@@ -846,16 +847,26 @@ In a held articulated recording, **Inspect vehicle** shows the selected
 link's propagated position in simulation metres and its XYZW rotation. Earth
 uses the shared Bevy link inspector with the inverse of the recording's
 propagated geographic anchor. The link's current scene geometry identifies a
-loaded GLB, the admitted collision primitive or absent geometry. Earth measures
-each available lowest point against the loaded tile surface at that point's
-geographic footprint. The signed gap uses ellipsoid-relative heights on both
-sides. A missing tile hit remains unavailable. The values describe the tile
-surface currently loaded, which may be a roof or bridge and may still refine.
-They leave the vehicle and solver state untouched and carry no contact or
-screen-pixel claim. Selecting a link, holding a new tick or loading its visual
-refreshes the reading. A terrain refresh takes a new tile sample for the same
-held geometry using the current floating origin. Resuming playback or closing
-inspection clears the reading. The panel shares the recording's admission.
+loaded GLB, the admitted collision primitive or absent geometry. The inspector
+shows the signed clearances of the visible mesh and collider side by side
+against Sim ground and the loaded Earth tile. Both references use the same
+lowest point of each geometry. Sim clearance subtracts the authored ground
+height at the point's local X and Z using Sim's triangle interpolation. A
+recording without authored ground uses the flat Y-zero surface. Tile clearance
+subtracts the loaded tile height at the point's geographic footprint using
+ellipsoid-relative heights. An out-of-bounds ground sample leaves the Sim
+value unavailable. A missing tile hit leaves the Earth value unavailable.
+Missing geometry leaves both unavailable. Positive means above the reference
+surface and negative means below it. Tile values describe the currently loaded
+surface, which may include a roof or bridge and may still refine. These
+geometric readings leave the vehicle and solver untouched and carry no contact
+or force claim.
+
+Selecting a link, holding a new tick or loading its visual refreshes both
+readings. A terrain refresh samples the current tiles for the same held
+geometry using the current floating origin. Resuming playback or closing
+inspection clears both readings. Camera focus leaves the selection and
+tick intact. The panel shares the recording's admission.
 
 The opening camera centers the measured vehicles and nearby route segments
 at the selected tick in the simulation's WGS84 tangent frame. The simulation

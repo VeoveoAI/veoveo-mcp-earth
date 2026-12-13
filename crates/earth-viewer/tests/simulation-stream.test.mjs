@@ -38,6 +38,17 @@ test("Next delivery starts hidden and only the typed retained replay can expose 
   assert.match(viewer, /let deliveries = if replay\.deliveries\.is_empty\(\) \{\s*"· No deliveries recorded"/);
 });
 
+test("held link clearances pair both surfaces under one hidden, labelled inspector group", async () => {
+  const page = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
+  const values = /<div id="simulation-inspection-values" hidden>([\s\S]*?)<\/details>/.exec(page)?.[1];
+  assert.match(values, /<table aria-describedby="simulation-inspection-clearance-help">/);
+  assert.match(values, /<caption>Lowest-point clearance<\/caption>/);
+  assert.match(values, /<th scope="col">Sim ground<\/th><th scope="col">Earth tile<\/th>/);
+  assert.match(values, /<th scope="row">Visible mesh<\/th>\s*<td id="simulation-inspection-visual-ground"><\/td>\s*<td id="simulation-inspection-visual"><\/td>/);
+  assert.match(values, /<th scope="row">Collider<\/th>\s*<td id="simulation-inspection-collider-ground"><\/td>\s*<td id="simulation-inspection-collider"><\/td>/);
+  assert.match(values, /id="simulation-inspection-clearance-help">Positive is above the surface\. Negative is below it\./);
+});
+
 for (const allowed of [true, false]) {
   test(`the ${allowed ? "readable" : "refused"} replay scopes the inspector to the recording`, async (t) => {
     const attributes = new Map();
@@ -94,8 +105,10 @@ for (const allowed of [true, false]) {
     camera.disabled = false;
     routes.checked = true;
     depth.checked = false;
+    values.hidden = false;
     camera.dispatchEvent(new Event("change"));
     assert.equal(browser.earthSimulationCameraCommand, "1");
+    assert.equal(values.hidden, false, "changing camera focus preserves the held readings");
     routes.dispatchEvent(new Event("change"));
     assert.equal(browser.earthSimulationCommand, undefined);
     assert.equal(browser.earthSimulationInitialTick, "0");
@@ -111,10 +124,17 @@ for (const allowed of [true, false]) {
       assert.equal(attributes.has(refreshKey), true);
       assert.equal(browser.earthSimulationCommand, undefined);
     }
-    values.hidden = false;
-    element("simulation-play").dispatchEvent(new Event("click"));
-    assert.equal(values.hidden, true);
-    assert.equal(browser.earthSimulationCommand, "play");
+    for (const [id, event, command] of [
+      ["simulation-seek", "input", "seek:15"],
+      ["simulation-delivery", "click", "delivery"],
+      ["simulation-play", "click", "play"],
+    ]) {
+      values.hidden = false;
+      element(id).value = "15";
+      element(id).dispatchEvent(new Event(event));
+      assert.equal(values.hidden, true);
+      assert.equal(browser.earthSimulationCommand, command);
+    }
     values.hidden = false;
     attributes.clear();
     panel.open = false;

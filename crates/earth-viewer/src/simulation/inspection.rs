@@ -8,7 +8,7 @@ use super::{Part, SimulationView, Source, element, text};
 use crate::{
     EarthStatus, GeoAnchor, WorldFrame,
     globe::{Globe, PickTiles, surface_under},
-    simulation_window::{SurfaceGap, loaded_tile_gap},
+    simulation_window::{SurfaceGap, loaded_tile_gap, sim_ground_gap},
 };
 
 const PANEL: &str = "simulation-inspection";
@@ -21,6 +21,8 @@ const ROTATION: &str = "simulation-inspection-rotation";
 const GEOMETRY: &str = "simulation-inspection-geometry";
 const COLLIDER: &str = "simulation-inspection-collider";
 const VISUAL: &str = "simulation-inspection-visual";
+const COLLIDER_GROUND: &str = "simulation-inspection-collider-ground";
+const VISUAL_GROUND: &str = "simulation-inspection-visual-ground";
 
 #[derive(Component)]
 pub(super) struct InspectionCollider(pub Entity);
@@ -189,6 +191,15 @@ fn show_inspection(
     );
     show_gap(COLLIDER, terrain_gap(sample.collider_lowest_m));
     show_gap(VISUAL, terrain_gap(sample.visual_lowest_m));
+    let ground = replay.ground.as_ref();
+    show_gap(
+        COLLIDER_GROUND,
+        sim_ground_gap(sample.collider_lowest_m, ground),
+    );
+    show_gap(
+        VISUAL_GROUND,
+        sim_ground_gap(sample.visual_lowest_m, ground),
+    );
     text(STATUS, &format!("Held at tick {tick}"));
     set_attribute(VALUES, "hidden", false);
 }
@@ -196,6 +207,7 @@ fn show_inspection(
 fn show_gap(id: &str, gap: SurfaceGap) {
     match gap {
         SurfaceGap::MissingGeometry => text(id, "Geometry unavailable"),
+        SurfaceGap::OutsideGround => text(id, "Outside Sim ground"),
         SurfaceGap::MissingTile => text(id, "No loaded tile at this point"),
         SurfaceGap::Measured(gap) => text(id, &format!("{gap:+.3} m")),
     }
@@ -203,7 +215,15 @@ fn show_gap(id: &str, gap: SurfaceGap) {
 
 fn clear(message: &str) {
     set_attribute(VALUES, "hidden", true);
-    for id in [POSITION, ROTATION, GEOMETRY, COLLIDER, VISUAL] {
+    for id in [
+        POSITION,
+        ROTATION,
+        GEOMETRY,
+        COLLIDER,
+        VISUAL,
+        COLLIDER_GROUND,
+        VISUAL_GROUND,
+    ] {
         text(id, "");
     }
     text(STATUS, message);

@@ -4,6 +4,7 @@ use std::ops::RangeInclusive;
 use bevy::math::{DMat4, DVec2, DVec3};
 use veoveo_mcp_sim::api::{
     assembly::{PartGeometry, PartLayout, PartTransform},
+    ground::GroundGrid,
     live::{GeographicAnchor, ObservationState, RunObservations},
 };
 
@@ -14,8 +15,25 @@ const MIN_CLEAR_SIDE_PX: f64 = 48.0;
 #[derive(Debug, PartialEq)]
 pub(crate) enum SurfaceGap {
     MissingGeometry,
+    OutsideGround,
     MissingTile,
     Measured(f64),
+}
+
+/// Sim's exact ground surface at the same local lowest point used for the tile reading.
+pub(crate) fn sim_ground_gap(point_m: Option<[f32; 3]>, ground: Option<&GroundGrid>) -> SurfaceGap {
+    let Some([x, y, z]) = point_m.filter(|point| point.iter().all(|value| value.is_finite()))
+    else {
+        return SurfaceGap::MissingGeometry;
+    };
+    match ground {
+        Some(ground) => ground
+            .height_at([x, z])
+            .map_or(SurfaceGap::OutsideGround, |height| {
+                SurfaceGap::Measured(f64::from(y - height))
+            }),
+        None => SurfaceGap::Measured(f64::from(y)),
+    }
 }
 
 /// Both heights are above the WGS84 ellipsoid. An absent tile hit must
@@ -250,7 +268,6 @@ mod tests {
     use super::*;
     use serde_json::json;
     use veoveo_mcp_sim::api::{
-        ground::GroundGrid,
         live::{LIVE_WINDOW_FRAMES, LiveCursor, NEXUS_FRAME},
         replay::{RECORDING_FORMAT, Replay},
     };
@@ -324,6 +341,46 @@ mod tests {
     }
 
     #[test]
+    fn sim_clearance_uses_local_flat_height_or_authored_triangle_at_each_low_point() {
+        let ground = crown();
+        let collider = Some([0.75, 0.0078125, 3.25]);
+        let mesh = Some([1.25, 0.125, 3.5]);
+        assert_eq!(
+            sim_ground_gap(collider, None),
+            SurfaceGap::Measured(0.0078125)
+        );
+        assert_eq!(
+            sim_ground_gap(collider, Some(&ground)),
+            SurfaceGap::Measured(-0.0078125)
+        );
+        assert_eq!(
+            sim_ground_gap(mesh, Some(&ground)),
+            SurfaceGap::Measured(0.0625)
+        );
+        assert_eq!(
+            sim_ground_gap(Some([100.0, 0.25, 3.5]), Some(&ground)),
+            SurfaceGap::Measured(0.25)
+        );
+    }
+
+    #[test]
+    fn sim_clearance_distinguishes_missing_geometry_and_outside_ground() {
+        let ground = crown();
+        assert_eq!(
+            sim_ground_gap(None, Some(&ground)),
+            SurfaceGap::MissingGeometry
+        );
+        assert_eq!(
+            sim_ground_gap(Some([0.0, f32::NAN, 0.0]), None),
+            SurfaceGap::MissingGeometry
+        );
+        assert_eq!(
+            sim_ground_gap(Some([106.0, 1.0, 3.5]), Some(&ground)),
+            SurfaceGap::OutsideGround
+        );
+    }
+
+    #[test]
     fn reconnecting_with_authored_ground_keeps_held_y_and_uses_measured_advancing_y() {
         let mut live = window();
         live.ground = Some(crown());
@@ -383,6 +440,10 @@ mod tests {
         );
         let point = replay.frame(0).poses[0].translation_m;
         assert_eq!(point, translated);
+        assert_eq!(
+            sim_ground_gap(Some(point), replay.ground.as_ref()),
+            SurfaceGap::Measured(f64::from(point[1] - 0.0625))
+        );
         assert_eq!(
             loaded_tile_gap(Some(point), anchor_frame, |_, _| None),
             SurfaceGap::MissingTile
