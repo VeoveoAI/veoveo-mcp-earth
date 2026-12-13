@@ -16,7 +16,7 @@ function link(source) {
   return { source, app: "ui://earth/globe", url: origin + "/?" + new URLSearchParams(source) };
 }
 
-function setup(handler, { holdPing = false } = {}) {
+function setup(handler, { holdConnection = false } = {}) {
   const fields = new Map([["entity", "rover-east"], ["x", "12.5"], ["z", "-1.5"]]);
   const makeElement = () => ({
     events: {}, addEventListener(name, action) { this.events[name] = action; },
@@ -31,18 +31,15 @@ function setup(handler, { holdPing = false } = {}) {
   window.parent = {};
   const calls = [];
   const opened = [];
-  const bridge = [];
-  let releasePing;
+  let releaseConnection;
   let commandIds = 0;
   const context = vm.createContext({
     URL, window, FormData: class { get(name) { return fields.get(name); } },
     crypto: { randomUUID: () => "local-command-id-" + ++commandIds },
     document: { createElement: makeElement, getElementById: (id) => elements.get(id) },
     veoveoApp: {
-      connect: async () => {},
-      request: async (method) => {
-        bridge.push(method);
-        if (holdPing) await new Promise(resolve => { releasePing = resolve; });
+      connect: async () => {
+        if (holdConnection) await new Promise(resolve => { releaseConnection = resolve; });
       },
       tool: async (tool, args) => { calls.push([tool, { ...args }]); return handler(tool, args); },
       openLink: async (url) => opened.push(url),
@@ -52,8 +49,8 @@ function setup(handler, { holdPing = false } = {}) {
   const message = (method, params) => window.events.message({
     source: window.parent, data: { jsonrpc: "2.0", method, params },
   });
-  return { elements, calls, opened, bridge, message, open: () => elements.get("open").events.click(),
-    settle: () => new Promise(resolve => setImmediate(resolve)), release: () => releasePing() };
+  return { elements, calls, opened, message, open: () => elements.get("open").events.click(),
+    settle: () => new Promise(resolve => setImmediate(resolve)), release: () => releaseConnection() };
 }
 
 test("tool results keep their explicit open actions", async () => {
@@ -74,116 +71,70 @@ test("tool results keep their explicit open actions", async () => {
   assert.equal(app.elements.get("fields").hidden, true);
 });
 
-test("an addressed live run opens once after initialization and retries only on failure", async () => {
-  let attempts = 0;
-  const app = setup((_tool, source) => {
-    if (++attempts === 1) throw new Error("Live view refused");
-    return link(source);
-  }, { holdPing: true });
+test("initialization and valid tool input never call a tool or navigate", async () => {
+  const app = setup(() => { throw new Error("Unexpected tool call"); }, { holdConnection: true });
   await app.settle();
-  app.message(argsName, { arguments: { run } });
-  app.message(argsName, { arguments: { run } });
   assert.equal(app.elements.get("open").hidden, true);
-  assert.deepEqual(app.calls, []);
-  app.release();
-  await app.settle();
-  assert.equal(app.elements.get("open").textContent, "Retry live view");
-  assert.equal(app.elements.get("open").hidden, false);
   app.message(argsName, { arguments: { run } });
-  assert.deepEqual(app.calls, [["open_simulation", { run }]]);
-  await app.open();
-  assert.deepEqual(app.calls, [["open_simulation", { run }], ["open_simulation", { run }]]);
-  assert.deepEqual(app.opened, [link({ run }).url]);
+  assert.equal(app.elements.get("place").textContent, "Live simulation");
   assert.equal(app.elements.get("open").hidden, true);
-});
-
-test("invalid IDs and a wrong returned selection cannot navigate", async () => {
-  const app = setup(() => link({ run }));
-  await app.settle();
-  app.message(argsName, { arguments: { recording, run } });
-  await app.open();
-  app.message(argsName, { arguments: { recording: "https://example.invalid/" } });
-  await app.open();
-  assert.deepEqual(app.calls, []);
-  await app.message(argsName, { arguments: { recording } });
-  assert.deepEqual(app.opened, []);
-  assert.match(app.elements.get("status").textContent, /current selection/);
-});
-
-test("addressed recordings launch after initialization without showing a launcher, including tick zero", async () => {
-  assert.match(html, /<button id="open" type="button" hidden>/);
-  const app = setup((_tool, source) => link(source), { holdPing: true });
-  await app.settle();
-  assert.deepEqual(app.bridge, ["ping"]);
+  assert.equal(app.elements.get("reroute").hidden, true);
   app.message(argsName, { arguments: { recording, tick: "0" } });
   app.message(argsName, { arguments: { recording, tick: 0 } });
-  assert.equal(app.elements.get("open").hidden, true);
-  assert.equal(app.calls.length, 0);
   app.release();
   await app.settle();
-  await app.message(argsName, { arguments: { recording, tick: 299 } });
-  await app.message(argsName, { arguments: { recording, tick: "299" } });
   assert.equal(app.elements.get("open").hidden, true);
-  assert.deepEqual(app.calls, [
-    ["open_simulation", { recording, tick: 0 }], ["open_simulation", { recording, tick: 299 }],
-  ]);
-  assert.deepEqual(app.opened, [link({ recording, tick: 0 }).url, link({ recording, tick: 299 }).url]);
-  for (const input of [{ run, tick: "0" }, { recording, tick: -1 }, { recording, tick: "4294967296" }]) {
-    app.message(argsName, { arguments: input });
-    await app.open();
-  }
-  assert.equal(app.calls.length, 2);
-  const mismatched = setup(() => ({ ...link({ recording, tick: 299 }), url: link({ recording, tick: 0 }).url }));
-  await mismatched.settle();
-  await mismatched.message(argsName, { arguments: { recording, tick: "299" } });
-  assert.deepEqual(mismatched.opened, []);
-  assert.equal(mismatched.elements.get("open").textContent, "Retry replay");
-  assert.equal(mismatched.elements.get("open").hidden, false);
-  assert.match(mismatched.elements.get("status").textContent, /current selection/);
+  assert.equal(app.elements.get("place").textContent, "Sim recording · tick 0");
+  await app.open();
+  app.message(resultName, { structuredContent: link({ recording, tick: 0 }) });
+  assert.equal(app.elements.get("open").hidden, false);
+  assert.deepEqual(app.opened, []);
+  await app.open();
+  assert.deepEqual(app.calls, []);
+  assert.deepEqual(app.opened, [link({ recording, tick: 0 }).url]);
 });
 
-test("superseded recordings do not navigate and only a failure offers explicit retry", async () => {
-  let release;
-  let first = true;
-  const app = setup((tool, args) => {
-    assert.equal(tool, "open_simulation");
-    if (args.tick === 0) return new Promise(resolve => { release = () => resolve(link(args)); });
-    if (first) { first = false; throw new Error("Recording refused"); }
-    return link(args);
-  });
+test("an empty App and invalid or superseded inputs cannot launch", async () => {
+  const app = setup(() => { throw new Error("Unexpected tool call"); });
   await app.settle();
-  const pending = app.message(argsName, { arguments: { recording, tick: 0 } });
-  await app.message(argsName, { arguments: { recording, tick: 299 } });
-  release();
-  await pending;
+  await app.open();
+  assert.equal(app.elements.get("open").hidden, true);
+  for (const input of [{ recording, run }, { run, tick: "0" }, { recording, tick: -1 },
+    { recording, tick: "4294967296" }, { recording: "https://example.invalid/" }]) {
+    app.message(argsName, { arguments: input });
+    app.message(resultName, { structuredContent: link({ recording, tick: 0 }) });
+    await app.open();
+    assert.equal(app.elements.get("open").hidden, true);
+  }
+  app.message(argsName, { arguments: { recording, tick: 0 } });
+  app.message(argsName, { arguments: { recording, tick: 299 } });
+  app.message(resultName, { structuredContent: link({ recording, tick: 0 }) });
+  app.message(resultName, { structuredContent: { ...link({ recording, tick: 299 }), url: link({ recording, tick: 0 }).url } });
+  await app.open();
   assert.deepEqual(app.opened, []);
-  await app.message(argsName, { arguments: { recording, tick: 299 } });
-  assert.equal(app.calls.length, 2);
+  app.message(resultName, { structuredContent: link({ recording, tick: 299 }) });
   await app.open();
   assert.deepEqual(app.opened, [link({ recording, tick: 299 }).url]);
-  assert.equal(app.elements.get("open").hidden, true);
+  assert.deepEqual(app.calls, []);
 });
 
-test("a prior live result and pending open cannot replace a newer map selection", async () => {
-  let finish;
-  const app = setup((tool) => tool === "open_simulation"
-    ? new Promise((resolve) => { finish = resolve; })
-    : { url: origin + "/?lat=48&lon=2", view: mapView });
+test("a prior live result cannot replace a newer map view", async () => {
+  const app = setup(() => { throw new Error("Unexpected tool call"); });
   await app.settle();
-  const old = app.message(argsName, { arguments: { run } });
+  app.message(argsName, { arguments: { run } });
   app.message(resultName, { structuredContent: link({ run }) });
   assert.equal(app.elements.get("reroute").hidden, false);
   app.message(argsName, { arguments: { lat: "48", lon: "2" } });
   app.message(resultName, { structuredContent: link({ run }) });
-  finish(link({ run }));
-  await old;
   assert.equal(app.elements.get("reroute").hidden, true);
-  assert.deepEqual(app.opened, []);
   await app.open();
-  assert.equal(app.calls.at(-1)[0], "open_view");
-  assert.deepEqual(app.opened, [origin + "/?lat=48&lon=2"]);
+  assert.deepEqual(app.opened, []);
+  const url = origin + "/?lat=48&lon=2";
+  app.message(resultName, { structuredContent: { app: "ui://earth/globe", url, view: mapView } });
+  await app.open();
+  assert.deepEqual(app.calls, []);
+  assert.deepEqual(app.opened, [url]);
 });
-
 
 test("the live App reroute control sends exactly one validated command for a click or Enter", async () => {
   assert.match(html, /<button id="reroute-action" type="button">Reroute<\/button>/);
@@ -196,31 +147,31 @@ test("the live App reroute control sends exactly one validated command for a cli
   assert.equal(form.events.submit, undefined);
   await button.events.click();
   assert.equal(app.calls.length, 0);
-  await app.message(argsName, { arguments: { run } });
+  app.message(resultName, { structuredContent: link({ run }) });
   assert.equal(form.hidden, false);
   form.reportValidity = () => false;
   await button.events.click();
-  assert.equal(app.calls.length, 1);
+  assert.equal(app.calls.length, 0);
   form.reportValidity = () => true;
   const first = button.events.click();
   await button.events.click();
-  assert.equal(app.calls.length, 2, "a pending click must not send another move");
+  assert.equal(app.calls.length, 1, "a pending click must not send another move");
   assert.equal(button.disabled, true);
   const enter = { key: "Enter", preventDefault() { this.prevented = true; },
     target: { matches: (type) => type === "input" } };
   await form.events.keydown(enter);
-  assert.equal(app.calls.length, 2, "pending Enter must not send another move");
+  assert.equal(app.calls.length, 1, "pending Enter must not send another move");
   resolveMove();
   await first;
   assert.equal(button.disabled, false);
   assert.match(app.elements.get("command-status").textContent, /tick 24/);
   await form.events.keydown({ ...enter, repeat: true });
-  assert.equal(app.calls.length, 2);
+  assert.equal(app.calls.length, 1);
   const second = form.events.keydown(enter);
   assert.equal(enter.prevented, true);
-  assert.equal(app.calls.length, 3);
-  assert.notEqual(app.calls[1][1].commandId, app.calls[2][1].commandId);
-  for (const [tool, request] of app.calls.slice(1)) {
+  assert.equal(app.calls.length, 2);
+  assert.notEqual(app.calls[0][1].commandId, app.calls[1][1].commandId);
+  for (const [tool, request] of app.calls) {
     assert.equal(tool, "reroute_simulation");
     assert.equal(request.run, run);
     assert.equal(request.entity, "rover-east");
@@ -238,7 +189,7 @@ test("an ordinary denial leaves the live view open and a replay selection disabl
     return { ...args, effectiveTick: 31 };
   });
   await app.settle();
-  await app.message(argsName, { arguments: { run } });
+  app.message(resultName, { structuredContent: link({ run }) });
   const button = app.elements.get("reroute-action");
   await button.events.click();
   assert.equal(app.elements.get("reroute").hidden, false);

@@ -196,7 +196,7 @@ static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
             |_, request, _| async move { Ok(edit::validate(&request.script)) },
         )
         .tool::<OpenSimulation, _, _>(
-            "Open a geographic Sim run or its retained pose recording in the Earth app. A recording can open held at an exact tick.",
+            "Return an Earth link for a geographic Sim run or its retained pose recording. A recording can open held at an exact tick.",
             policy(),
             |domain, request, _| async move { domain.open_simulation(request) },
         )
@@ -208,7 +208,7 @@ static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
             },
         )
         .tool::<OpenViewRequest, _, _>(
-            "Make the link that opens the Earth globe of 3D tiles at a view: the camera looks at the point `lat`, `lon` (at `alt` metres above the ellipsoid, or on the surface when omitted) from `range` metres away, facing `heading` degrees from north and looking `pitch` degrees below the horizon, showing the `scene` it names, if any. It changes nothing in the scene. A signed-in person opens `url`; the App opens it for them.",
+            "Make the link that opens the Earth globe of 3D tiles at a view: the camera looks at the point `lat`, `lon` (at `alt` metres above the ellipsoid, or on the surface when omitted) from `range` metres away, facing `heading` degrees from north and looking `pitch` degrees below the horizon, showing the `scene` it names, if any. A signed-in person opens `url`.",
             policy(),
             |domain, request, context| async move { domain.open_view(request, context).await },
         )
@@ -226,7 +226,8 @@ static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
         .app(
             AppBuilder::new(app(), APP_NAME)
                 .title(app::APP_TITLE)
-                .description("A place on the Earth and the button that opens the globe there, where you fly over 3D tiles.")
+                .description("Fly over the Earth in 3D and view geographic scenes and simulations.")
+                .app_origin_entry()
                 .policy(policy())
                 .reader(|domain: EarthMcp, _| async move { Ok(domain.app.clone()) }),
         )

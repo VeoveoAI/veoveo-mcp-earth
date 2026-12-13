@@ -267,7 +267,7 @@ async fn recording_links_keep_an_exact_optional_tick_and_live_links_reject_it() 
 }
 
 #[tokio::test]
-async fn the_app_opens_the_globe_with_a_link() {
+async fn the_app_declares_direct_entry_and_keeps_its_inline_tool_result() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let viewer = hub(&[GlobeView], Some(ORIGIN));
         let resources = viewer.rpc("resources/list", json!({})).await;
@@ -278,6 +278,10 @@ async fn the_app_opens_the_globe_with_a_link() {
             .find(|resource| resource["uri"] == "ui://earth/globe")
             .expect("the App is listed");
         assert_eq!(app["mimeType"], "text/html;profile=mcp-app");
+        assert_eq!(
+            app["_meta"]["ai.veoveo/app-entry"],
+            json!({"target": "app-origin"})
+        );
         let document = viewer
             .rpc("resources/read", json!({"uri": "ui://earth/globe"}))
             .await;
@@ -288,10 +292,11 @@ async fn the_app_opens_the_globe_with_a_link() {
             "ui/initialize",
             "ui/open-link",
             "ui/notifications/tool-input",
-            "open_view",
+            "ui/notifications/tool-result",
         ] {
             assert!(html.contains(needle), "{needle}");
         }
+        assert!(!html.contains("Opening the recording"));
         let tools = viewer.rpc("tools/list", json!({})).await;
         let open = tools["result"]["tools"]
             .as_array()

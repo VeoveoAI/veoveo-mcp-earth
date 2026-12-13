@@ -27,7 +27,7 @@
 <body>
 <main>
   <h1>Earth</h1>
-  <p id="place">The whole Earth</p>
+  <p id="place">Earth globe</p>
   <dl id="fields" hidden></dl>
   <button id="open" type="button" hidden>Open the globe</button>
   <p id="status" role="status"></p>
@@ -43,13 +43,11 @@
 /*APP_SCRIPT*/
 (() => {
   "use strict";
-  // The whole Earth, when nothing names a place.
-  const WHOLE_EARTH = { lat: 20, lon: 0, range: 20000000, heading: 0, pitch: -90 };
   let asked = null;
   let simulation = null;
   let selection = 0;
   let connected = false;
-  let automaticSelection;
+  let currentLink;
   let invalidSimulation = false;
   let simulationRun = null;
   let pendingCommand;
@@ -117,7 +115,7 @@
     $("place").textContent = live ? "Live simulation" :
       simulation.tick === undefined ? "Sim recording" : `Sim recording · tick ${simulation.tick}`;
     $("fields").hidden = true;
-    if (!automaticSelection) $("open").textContent = live ? "Follow in Earth" : "Replay in Earth";
+    $("open").textContent = live ? "Follow in Earth" : "Replay in Earth";
     $("reroute").hidden = !simulationRun;
   };
   const selectInput = (args) => {
@@ -127,7 +125,7 @@
     if (invalid === invalidSimulation && sameSimulation(nextSimulation || null, simulation) &&
         JSON.stringify(nextView) === JSON.stringify(asked)) return;
     ++selection;
-    automaticSelection = undefined;
+    currentLink = undefined;
     asked = nextView;
     simulation = nextSimulation || null;
     invalidSimulation = invalid;
@@ -138,24 +136,29 @@
     $("reroute-action").disabled = false;
     $("command-status").hidden = true;
     $("command-status").textContent = "";
-    $("open").disabled = invalidSimulation;
-    $("open").hidden = !connected;
+    $("open").disabled = false;
+    $("open").hidden = true;
     $("status").textContent = invalidSimulation ? "Choose one valid simulation run or recording." : "";
     if (simulation) {
       showSimulation();
     } else {
-      $("open").textContent = "Open the globe";
       if (asked) show({ heading: 0, pitch: -45, range: 1500, ...asked }, asked.scene);
       else {
-        $("place").textContent = "The whole Earth";
+        $("place").textContent = "Earth globe";
         $("fields").hidden = true;
       }
     }
   };
-  const startSelection = () => {
-    if (!connected || !automaticSelection || automaticSelection.started) return;
-    automaticSelection.started = true;
-    return openSelected();
+  const showLink = (url) => {
+    currentLink = url;
+    $("open").hidden = !connected;
+  };
+  const mapUrl = (text) => {
+    try {
+      const url = new URL(text);
+      return ["http:", "https:"].includes(url.protocol) && !url.username && !url.password
+        && !url.hash && url.pathname === "/" ? url.href : null;
+    } catch { return null; }
   };
   window.addEventListener("message", (event) => {
     if (event.source !== window.parent) return;
@@ -163,63 +166,42 @@
     if (!message || message.jsonrpc !== "2.0") return;
     if (message.method === "ui/notifications/tool-input") {
       selectInput(message.params?.arguments);
-      if (simulation && !automaticSelection) {
-        automaticSelection = { started: false };
-        $("open").hidden = true;
-        $("status").textContent = simulation.kind === "run" ? "Opening the live view…" : "Opening the recording…";
-        return startSelection();
-      }
       return;
     }
     if (message.method !== "ui/notifications/tool-result" || message.params?.isError) return;
     const result = message.params?.structuredContent;
     const source = resultSource(result);
-    if (!selection && source && simulationUrl(result, source)) {
-      selectInput(result.source);
-    }
-    if (simulation && simulationUrl(result, simulation)) {
-      simulationRun = simulation.kind === "run" ? simulation.id : null;
+    if (source) {
+      const url = simulationUrl(result, source);
+      if (!url || (selection && !sameSimulation(simulation, source))) return;
+      if (!selection) selectInput(result.source);
+      simulationRun = source.kind === "run" ? source.id : null;
       showSimulation();
-    } else if (!simulation && !invalidSimulation && result?.view &&
+      showLink(url);
+    } else if (source === null && !simulation && !invalidSimulation &&
+        result?.app === "ui://earth/globe" && result.view &&
         ((!asked && !selection) || (asked?.lat === result.view.lat && asked?.lon === result.view.lon &&
           (asked.scene ?? null) === (result.scene ?? null)))) {
       const view = admit({ ...result.view, scene: result.scene });
-      if (view) {
+      const url = mapUrl(result.url);
+      if (view && url) {
         asked = view;
         show(result.view, result.scene);
+        $("open").textContent = "Open in Earth";
+        showLink(url);
       }
     }
   });
   const openSelected = async () => {
-    if ($("open").disabled || invalidSimulation) return;
-    const selected = simulation, generation = selection;
-    const automatic = automaticSelection;
+    const link = currentLink, generation = selection;
+    if (!connected || !link || $("open").disabled) return;
     $("open").disabled = true;
-    if (automatic) $("open").hidden = true;
-    $("status").textContent = selected?.kind === "run" ? "Opening the live view…"
-      : selected ? "Opening the recording…" : "Opening the globe…";
     try {
-      const result = selected
-        ? await veoveoApp.tool("open_simulation", {
-          [selected.kind]: selected.id,
-          ...(selected.tick === undefined ? {} : { tick: selected.tick }),
-        })
-        : await veoveoApp.tool("open_view", asked || WHOLE_EARTH);
-      if (generation !== selection) return;
-      const url = selected ? simulationUrl(result, selected) : result?.url;
-      if (!url) throw new Error("The current selection could not be opened.");
-      if (selected?.kind === "run") {
-        simulationRun = selected.id;
-        showSimulation();
-      } else if (!selected) show(result.view, result.scene);
-      await veoveoApp.openLink(url);
-      if (generation === selection && !automatic) $("status").textContent = "";
+      await veoveoApp.openLink(link);
+      if (generation === selection && link === currentLink) $("status").textContent = "";
     } catch (error) {
-      if (generation !== selection) return;
-      $("status").textContent = String(error.message || error);
-      if (automatic) {
-        $("open").textContent = selected?.kind === "run" ? "Retry live view" : "Retry replay";
-        $("open").hidden = false;
+      if (generation === selection && link === currentLink) {
+        $("status").textContent = String(error.message || error);
       }
     } finally {
       if (generation === selection) $("open").disabled = false;
@@ -263,13 +245,9 @@
     event.preventDefault();
     return reroute();
   });
-  veoveoApp.connect("earth-globe").then(async () => {
-    // The host sends the addressed tool input while handling initialized, before
-    // it replies to the next bridge request. Keep the launcher hidden until then.
-    await veoveoApp.request("ping", {});
+  veoveoApp.connect("earth-globe").then(() => {
     connected = true;
-    if (automaticSelection) await startSelection();
-    else $("open").hidden = false;
+    if (currentLink) $("open").hidden = false;
   }).catch((error) => {
     $("status").textContent = String(error.message || error);
   });
