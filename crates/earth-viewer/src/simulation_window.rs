@@ -189,7 +189,11 @@ pub(crate) fn finish_live(
 mod tests {
     use super::*;
     use serde_json::json;
-    use veoveo_mcp_sim::api::live::{LIVE_WINDOW_FRAMES, NEXUS_FRAME};
+    use veoveo_mcp_sim::api::{
+        ground::GroundGrid,
+        live::{LIVE_WINDOW_FRAMES, LiveCursor, NEXUS_FRAME},
+        replay::{RECORDING_FORMAT, Replay},
+    };
 
     const RUN: &str = "01234567-89ab-cdef-0123-456789abcdef";
 
@@ -247,6 +251,82 @@ mod tests {
             "firstTick": 12, "lastTick": 14, "frames": frames,
         }))
         .unwrap()
+    }
+
+    fn crown() -> GroundGrid {
+        GroundGrid {
+            origin_xz_m: [0.25, 2.5],
+            spacing_m: 1.0,
+            columns: 3,
+            rows: 3,
+            heights_m: vec![0.0, 0.0, 0.0, 0.0, 0.0625, 0.0, 0.0, 0.0, 0.0],
+        }
+    }
+
+    #[test]
+    fn reconnecting_with_authored_ground_keeps_held_y_and_uses_measured_advancing_y() {
+        let mut live = window();
+        live.ground = Some(crown());
+        let wire = serde_json::to_string(&live).unwrap();
+        let mut live = decode_live(&wire, RUN, 4).unwrap();
+        let held = LiveCursor::Held(13);
+        let original = held.select(&live).unwrap().frame.clone();
+
+        let mut next = live.clone();
+        next.frames.rotate_left(1);
+        next.frames[2].tick = 15;
+        next.frames[2].poses[0].translation_m[1] = 0.5625;
+        next.first_tick = Some(13);
+        next.last_tick = Some(15);
+        let mut altered = next.clone();
+        altered.ground.as_mut().unwrap().heights_m[4] = 0.125;
+        let mut mismeasured = next.clone();
+        mismeasured.frames[0].poses[0].translation_m[1] = 0.5;
+        for update in [altered, mismeasured] {
+            let decoded = decode_live(&serde_json::to_string(&update).unwrap(), RUN, 4).unwrap();
+            assert!(!live.update_window(decoded));
+            assert_eq!(live.last_tick, Some(14));
+            assert_eq!(held.select(&live).unwrap().frame, &original);
+        }
+
+        let decoded = decode_live(&serde_json::to_string(&next).unwrap(), RUN, 4).unwrap();
+        assert!(live.update_window(decoded));
+        assert_eq!(held.select(&live).unwrap().frame, &original);
+        let advancing = LiveCursor::Following.select(&live).unwrap().frame;
+        assert_eq!(advancing.tick, 15);
+        assert_eq!(advancing.poses[0].translation_m[1], 0.5625);
+    }
+
+    #[test]
+    fn a_retained_crown_does_not_supply_a_missing_tile_height() {
+        let window = window();
+        let mut frame = window.frames[0].clone();
+        frame.tick = 0;
+        let translated = frame.poses[0].translation_m;
+        let ground = crown();
+        let [x, _, z] = translated;
+        assert_eq!(ground.height_at([x, z]), Some(0.0625));
+        let bytes = serde_json::to_vec(&json!({
+            "format": RECORDING_FORMAT, "frame": NEXUS_FRAME,
+            "invocation": RUN, "ticksPerSecond": 60,
+            "ground": ground, "geographicAnchor": window.geographic_anchor,
+            "vehicles": window.vehicles, "frames": [frame],
+            "deliveries": [], "reroutes": [],
+        }))
+        .unwrap();
+        let replay = Replay::read(&bytes).unwrap();
+        assert_eq!(replay.ground, Some(ground));
+        let anchor = replay.geographic_anchor.as_ref().unwrap();
+        let anchor_frame = DMat4::from_rotation_translation(
+            geo::anchor_to_ecef(anchor.latitude, anchor.longitude),
+            geo::ecef(anchor.latitude, anchor.longitude, anchor.ellipsoid_height_m),
+        );
+        let point = replay.frame(0).poses[0].translation_m;
+        assert_eq!(point, translated);
+        assert_eq!(
+            loaded_tile_gap(Some(point), anchor_frame, |_, _| None),
+            SurfaceGap::MissingTile
+        );
     }
 
     #[test]
@@ -327,21 +407,21 @@ mod tests {
 
     #[test]
     fn a_final_window_opens_at_delivery_and_preserves_a_held_pose_when_replacing_live() {
-        use veoveo_mcp_sim::api::live::LiveCursor;
-
         let mut live = window();
+        live.ground = Some(crown());
         let mut terminal = live.clone();
         terminal.state = ObservationState::Stopped;
         terminal.last_tick = Some(15);
         terminal.vehicles[0].delivered_tick = Some(15);
         let mut last = terminal.frames[2].clone();
         last.tick = 15;
-        last.poses[0].translation_m[0] = 2.5;
+        last.poses[0].translation_m = [2.5, 0.5625, 3.5];
         terminal.frames.push(last);
         let wire = serde_json::to_string(&terminal).unwrap();
         let (outcome, opened) = finish_live(&wire, RUN, 4, None);
         assert_eq!(outcome, FinalWindow::Recorded);
         let opened = opened.unwrap();
+        assert_eq!(opened.ground, live.ground);
         assert_eq!(opened.vehicles[0].delivered_tick, Some(15));
         assert_eq!(
             LiveCursor::Following.select(&opened).unwrap().frame.tick,
@@ -357,10 +437,13 @@ mod tests {
         );
         assert_eq!(held.select(&live).unwrap().frame, &pose);
         held.toggle(&live);
-        assert_eq!(held.select(&live).unwrap().frame.tick, 15);
+        let final_frame = held.select(&live).unwrap().frame;
+        assert_eq!(final_frame.tick, 15);
+        assert_eq!(final_frame.poses[0].translation_m[1], 0.5625);
 
         let mut empty = terminal.clone();
         empty.geographic_anchor = None;
+        empty.ground = None;
         empty.frames.clear();
         empty.vehicles.clear();
         empty.first_tick = None;

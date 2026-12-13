@@ -359,9 +359,24 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_measured_terminal_event_sends_the_final_delivery_and_ends_the_subscription() {
-        use veoveo_mcp_sim::api::live::{ObservationFrame, ObservedVehicle, PoseObservation};
+        use veoveo_mcp_sim::api::{
+            ground::GroundGrid,
+            live::{GeographicAnchor, ObservationFrame, ObservedVehicle, PoseObservation},
+        };
 
         let mut tail = observed(ObservationState::Stopped);
+        tail.geographic_anchor = Some(GeographicAnchor {
+            latitude: 59.3,
+            longitude: 18.1,
+            ellipsoid_height_m: 40.0,
+        });
+        tail.ground = Some(GroundGrid {
+            origin_xz_m: [7.0, -1.0],
+            spacing_m: 1.0,
+            columns: 3,
+            rows: 3,
+            heights_m: vec![0.0, 0.0, 0.0, 0.0, 0.0625, 0.0, 0.0, 0.0, 0.0],
+        });
         tail.first_tick = Some(417);
         tail.last_tick = Some(417);
         tail.vehicles.push(ObservedVehicle {
@@ -377,12 +392,42 @@ mod tests {
             tick: 417,
             poses: vec![PoseObservation {
                 entity: "rover".into(),
-                translation_m: [8., 0.5, 0.],
+                translation_m: [8., 0.5625, 0.],
                 rotation_xyzw: [0., 0., 0., 1.],
                 velocity_mps: [0.; 3],
             }],
             part_poses: Vec::new(),
         });
+        let mut active = tail.clone();
+        active.state = ObservationState::Advancing;
+        active.vehicles[0].delivered_tick = None;
+        active.frames[0].poses[0].translation_m[1] = 0.5;
+        active.frames[0].tick = 416;
+        active.first_tick = Some(416);
+        active.last_tick = Some(416);
+        assert!(active.valid_window(fixture_run()));
+        assert!(tail.valid_window(fixture_run()));
+        let updates = stream::iter([Ok(active.clone()), Ok(tail.clone())]).chain(stream::pending());
+        let close_at = Instant::now() + Duration::from_secs(20);
+        let body = Sse::new(observation_events(fixture_run(), updates, close_at))
+            .into_response()
+            .into_body();
+        let bytes = time::timeout(Duration::from_secs(1), axum::body::to_bytes(body, 4096))
+            .await
+            .unwrap()
+            .unwrap();
+        let windows: Vec<serde_json::Value> = std::str::from_utf8(&bytes)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str(data).unwrap())
+            .collect();
+        assert_eq!(
+            windows,
+            [active, tail.clone()].map(|view| serde_json::to_value(view).unwrap())
+        );
+        assert!(Instant::now() < close_at);
+
         let mut malformed = tail.clone();
         malformed.frames[0].tick = 416;
         for (update, expected, forbidden) in [
@@ -418,6 +463,7 @@ mod tests {
             state,
             ticks_per_second: 60,
             geographic_anchor: None,
+            ground: None,
             vehicles: Vec::new(),
             first_tick: None,
             last_tick: None,

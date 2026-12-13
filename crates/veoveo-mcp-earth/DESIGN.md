@@ -750,6 +750,10 @@ route acknowledgements. Earth draws the route using the actual invocation and
 tick of each accepted change, including the parent prefix. It rejects a
 recording whose route history attributes a change to the wrong invocation.
 The same Artifact authorization, held seek and local frame behavior apply.
+The Sim contract validates an optional authored ground grid in recordings
+and observation windows. Earth displays the measured frame in the same
+anchor coordinates with the recorded height. Earth's terrain and inspection
+surface come from loaded map tiles.
 
 At runtime, the same-origin route exchanges the current caller's credential
 through the SDK and reads the private Sim resource or recording as that caller. Each source applies its
@@ -773,7 +777,8 @@ The last visible pose, routes and scene clock stay at their previous sample
 until the typed Earth viewer accepts a fresh window. The shared Sim validator bounds and
 validates all measured frames, including the final window. Earth requires
 the requested run, a geographic anchor, and a window that agrees with the
-sealed layout, anchor and overlapping measurements when replacing one.
+sealed layout, anchor, optional ground and overlapping measurements when
+replacing one.
 Merely opening the connection again does not resume commands. During Wasm
 startup, a valid first observation may initialize the private view while the
 stream is reconnecting. Its meshes stay hidden until a newly accepted frame
@@ -787,7 +792,7 @@ After validating the window, the viewer closes the Earth live stream and
 directs the person to the local Bevy viewer. Waiting and malformed observations
 remain eligible for a valid later window.
 A closed stream or explicit observation refusal ends that wait and clears
-the live poses and controls. A stopped Sim update closes the stream and
+the live poses, ground and controls. A stopped Sim update closes the stream and
 disables reroutes immediately. Earth may open directly on an authorized
 final window or accept it after live observations, including during startup
 or reconnection. Following shows the latest measured tick and its deliveries.

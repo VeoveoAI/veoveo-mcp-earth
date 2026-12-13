@@ -617,6 +617,7 @@ fn update(
     if live_unavailable() {
         show_display_controls(false);
         if let Source::Live(observation) = &mut view.source {
+            observation.ground = None;
             observation.frames.clear();
             observation.routes.clear();
             observation.vehicles.clear();
