@@ -87,6 +87,8 @@
     #simulation-terrain { display: none; margin: 8px 0 0; color: #c6d2e1; }
     body[data-state="ready"][data-tiles="refining"] #simulation-terrain { display: block; }
     #simulation-display label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+    #simulation-camera { min-width: 0; max-width: min(13rem, 60vw); font: inherit; }
+    #simulation-camera:focus-visible { outline: 2px solid #7fb2ff; outline-offset: 2px; }
     #simulation button { border-radius: 6px; padding: 6px 9px; background: #243145; color: #f0f5fc; border: 1px solid #48586f; }
     #simulation-seek { min-width: 72px; width: min(34vw, 240px); }
     #simulation-reroute:not([hidden]) { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 8px; }
@@ -147,6 +149,10 @@
     <button id="simulation-delivery" type="button" hidden>Next delivery</button>
   </div>
   <div id="simulation-display" role="group" aria-label="Simulation display" hidden>
+    <label>Camera <select id="simulation-camera" disabled>
+      <option value="all">All vehicles</option>
+      <option value="free">Free camera</option>
+    </select></label>
     <label title="Show a guide and a destination ring for each vehicle."><input id="simulation-show-routes" type="checkbox"> Show routes</label>
     <label id="simulation-depth" title="Show the vehicles and any visible route guides where terrain would hide them."><input id="simulation-through-terrain" type="checkbox"> Show through terrain</label>
   </div>

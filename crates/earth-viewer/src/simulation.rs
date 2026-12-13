@@ -18,14 +18,14 @@ use veoveo_mcp_sim::link_visuals::{self, LinkVisualPlugin, LinkVisualStatus};
 use wasm_bindgen::{JsCast, JsValue};
 
 use crate::{
-    EarthCamera, EarthSet, EarthStatus, GeoAnchor, SceneClock, SceneInput, View,
-    camera::Pose,
+    EarthCamera, EarthSet, EarthStatus, GeoAnchor, SceneClock, SceneInput, View, attitude,
+    cameras::CameraHost,
     geo,
-    globe::Globe,
+    globe::{FOV_DEG, Globe},
     input::ControlCapture,
     scene::Sun,
     simulation_guides::{RouteGuide, show_by_default},
-    simulation_window::{FinalWindow, VehicleBounds, decode_live, finish_live},
+    simulation_window::{FinalWindow, SimulationViewport, VehicleBounds, decode_live, finish_live},
 };
 use inspection::InspectionCollider;
 
@@ -37,6 +37,7 @@ const TINTS: [Color; 4] = [
 ];
 /// Separate from Earth's ordinary layer and the tiles' surface-depth pass.
 const SIMULATION_LAYER: usize = 8;
+const CAMERA_SELECT: &str = "simulation-camera";
 
 #[derive(Component)]
 struct SimulationCamera;
@@ -54,6 +55,7 @@ pub(crate) struct SimulationView {
     playing: bool,
     live_cursor: LiveCursor,
     final_has_frames: bool,
+    displayed_tick: Option<u32>,
 }
 
 #[derive(Resource)]
@@ -126,6 +128,7 @@ impl SimulationView {
             playing: false,
             live_cursor: LiveCursor::default(),
             final_has_frames,
+            displayed_tick: None,
         };
         simulation.anchor()?;
         simulation.frame()?;
@@ -145,9 +148,72 @@ impl SimulationView {
                 (height > 0.0 && width > 0.0).then_some(width / height)
             })
             .unwrap_or(1.0);
-        self.vehicle_bounds(|point| point, true)
+        self.overview(anchor, aspect)
             .expect("initialized simulation vehicles")
-            .opening_view(anchor, aspect)
+    }
+
+    fn overview(&self, anchor: &GeographicAnchor, aspect: f64) -> Option<View> {
+        Some(
+            self.vehicle_bounds(|point| point, true)?
+                .opening_view(anchor, aspect),
+        )
+    }
+
+    fn displayed_frame(&self) -> Option<&ObservationFrame> {
+        self.frame()
+            .filter(|frame| Some(frame.tick) == self.displayed_tick)
+    }
+
+    fn camera_options(&self) {
+        let Some(select) = element(CAMERA_SELECT) else {
+            return;
+        };
+        let Some(document) = select.owner_document() else {
+            return;
+        };
+        let labels: Vec<_> = match &self.source {
+            Source::Recording(replay) => replay
+                .vehicles
+                .iter()
+                .map(|vehicle| &vehicle.entity)
+                .collect(),
+            Source::Live(live) => live
+                .vehicles
+                .iter()
+                .map(|vehicle| &vehicle.entity)
+                .collect(),
+        };
+        for (index, label) in labels.into_iter().enumerate() {
+            let Ok(option) = document.create_element("option") else {
+                return;
+            };
+            let _ = option.set_attribute("value", &index.to_string());
+            option.set_text_content(Some(label));
+            let _ = select.append_child(&option);
+        }
+        let _ = select.remove_attribute("disabled");
+    }
+
+    fn focus_bounds(&self, index: usize) -> Option<VehicleBounds> {
+        let frame = self.displayed_frame()?;
+        let layouts = self.layouts();
+        let (half, assembly) = *layouts.get(index)?;
+        let root = frame.poses.get(index)?;
+        let mut bounds = VehicleBounds::new();
+        bounds.include(
+            DVec3::from_array(root.translation_m.map(f64::from)),
+            DVec3::from_array(half.map(f64::from)).length(),
+        );
+        let first: usize = layouts[..index].iter().map(|(_, links)| links.len()).sum();
+        let poses = frame.part_poses.get(first..first + assembly.len())?;
+        for (part, pose) in assembly.iter().zip(poses) {
+            bounds.focus_part(part, pose);
+        }
+        Some(bounds)
+    }
+
+    pub(crate) fn focus_target(&self, index: usize) -> Option<DVec3> {
+        Some(self.focus_bounds(index)?.centre(self.anchor()?))
     }
 
     fn vehicle_bounds(
@@ -227,6 +293,7 @@ impl SimulationView {
                         .after(EarthSet::Scene)
                         .before(EarthSet::Camera),
                     sync_view.after(EarthSet::Camera).before(EarthSet::Anchors),
+                    show_camera_choice.after(EarthSet::Camera),
                     show_appearance.after(EarthSet::Anchors),
                 )
                     .run_if(resource_exists::<SimulationView>),
@@ -299,8 +366,7 @@ fn wait_for_live(mut commands: Commands, mut globe: ResMut<Globe>) {
         commands.remove_resource::<AwaitingLive>();
     } else if let Some(view) = SimulationView::from_page() {
         if !globe.manually_positioned {
-            globe.opening = None;
-            globe.pose = Pose::from_view(view.view(), 0.0);
+            globe.simulation_overview(view.view());
         }
         commands.remove_resource::<AwaitingLive>();
         commands.insert_resource(view);
@@ -310,18 +376,57 @@ fn wait_for_live(mut commands: Commands, mut globe: ResMut<Globe>) {
 fn frame_vehicles(
     view: Res<SimulationView>,
     mut globe: ResMut<Globe>,
+    mut host: ResMut<CameraHost>,
     camera: Single<(&Camera, &Projection), With<EarthCamera>>,
 ) {
-    if globe.manually_positioned {
+    let command = take_text("earthSimulationCameraCommand");
+    if live_unavailable() {
+        if host.focused_vehicle().is_some() {
+            host.stop();
+            globe.fov_deg = FOV_DEG;
+        }
+        return;
+    }
+    if command.is_none() && (globe.manually_positioned || host.running()) {
         return;
     }
     let (camera, projection) = camera.into_inner();
-    let (Some(viewport), Projection::Perspective(lens)) =
-        (camera.logical_viewport_rect(), projection)
+    let (Some(viewport), Projection::Perspective(lens), Some(anchor)) =
+        (simulation_viewport(camera), projection, view.anchor())
     else {
         return;
     };
-    let Some(anchor) = view.anchor() else { return };
+    if let Some(command) = command.as_deref()
+        && view.displayed_frame().is_some()
+    {
+        match command {
+            "all" => {
+                if let Some(overview) = view.overview(anchor, viewport.size.x / viewport.size.y) {
+                    host.stop();
+                    globe.simulation_overview(overview);
+                }
+            }
+            "free" => {
+                host.stop();
+                globe.fov_deg = FOV_DEG;
+                globe.interrupt();
+            }
+            slot => {
+                if let Ok(index) = slot.parse::<usize>()
+                    && let Some(bounds) = view.focus_bounds(index)
+                {
+                    let (range, limits) = viewport.focus_range(&bounds, FOV_DEG.to_radians());
+                    let (heading, _, _) = attitude::of_camera(&globe.pose);
+                    if host.start_focus(index, heading, range, limits).is_ok() {
+                        globe.interrupt();
+                    }
+                }
+            }
+        }
+    }
+    if globe.manually_positioned || host.running() {
+        return;
+    }
     let pose = globe.pose;
     let ecef_from_local = geo::anchor_to_ecef(anchor.latitude, anchor.longitude);
     let origin = geo::ecef(anchor.latitude, anchor.longitude, anchor.ellipsoid_height_m);
@@ -333,8 +438,25 @@ fn frame_vehicles(
         return;
     };
 
+    if let Some(position) = bounds.adjusted_eye(
+        pose,
+        viewport.size,
+        viewport.clear,
+        globe.fov_deg.to_radians(),
+        f64::from(lens.near),
+        false,
+    ) {
+        globe.pose.pos = position;
+    }
+}
+
+pub(crate) fn simulation_viewport(camera: &Camera) -> Option<SimulationViewport> {
     // The fixed page controls and Bevy's logical viewport are both in CSS pixels.
+    let viewport = camera.logical_viewport_rect()?;
     let size = viewport.size().as_dvec2();
+    if !size.is_finite() || size.min_element() <= 0.0 {
+        return None;
+    }
     let panel =
         |id| element(id).and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok());
     let clear_width = panel("controls")
@@ -347,17 +469,38 @@ fn frame_vehicles(
         .map_or(size.y, |panel| {
             f64::from(panel.offset_top()) - f64::from(viewport.min.y)
         });
-    let clear = DVec2::new(clear_width, clear_height).min(size);
-    if let Some(position) = bounds.adjusted_eye(
-        pose,
+    Some(SimulationViewport {
         size,
-        clear,
-        f64::from(lens.fov),
-        f64::from(lens.near),
-        globe.manually_positioned,
-    ) {
-        globe.pose.pos = position;
+        clear: DVec2::new(clear_width, clear_height).clamp(DVec2::ZERO, size),
+    })
+}
+
+fn show_camera_choice(
+    view: Res<SimulationView>,
+    globe: Res<Globe>,
+    host: Res<CameraHost>,
+    mut previous: Local<Option<(Option<usize>, bool)>>,
+) {
+    if view.displayed_tick.is_none() {
+        *previous = None;
+        return;
     }
+    let current = (host.focused_vehicle(), globe.manually_positioned);
+    if *previous == Some(current) {
+        return;
+    }
+    let Some(select) = element(CAMERA_SELECT) else {
+        return;
+    };
+    let choice = if let Some(index) = current.0 {
+        index.to_string()
+    } else if current.1 {
+        "free".to_owned()
+    } else {
+        "all".to_owned()
+    };
+    let _ = js_sys::Reflect::set(&select, &"value".into(), &JsValue::from_str(&choice));
+    *previous = Some(current);
 }
 
 fn spawn(
@@ -616,6 +759,12 @@ fn update(
     }
     if live_unavailable() {
         show_display_controls(false);
+        if view.displayed_tick.take().is_some()
+            && let Some(select) = element(CAMERA_SELECT)
+        {
+            select.set_text_content(None);
+            let _ = select.set_attribute("disabled", "");
+        }
         if let Source::Live(observation) = &mut view.source {
             observation.ground = None;
             observation.frames.clear();
@@ -735,6 +884,9 @@ fn update(
         visibility.set_if_neq(Visibility::Inherited);
     }
     show_status(view, tick);
+    if view.displayed_tick.replace(tick).is_none() {
+        view.camera_options();
+    }
 }
 
 fn active_window(data: &str, run: &str) -> Option<RunObservations> {

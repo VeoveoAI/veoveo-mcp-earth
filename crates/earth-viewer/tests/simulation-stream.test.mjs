@@ -23,6 +23,8 @@ test("simulation groups route visibility and depth separately from transport con
   assert.doesNotMatch(transport, /simulation-show-routes|simulation-through-terrain/);
   assert.match(display, /<label[^>]*><input id="simulation-show-routes" type="checkbox"> Show routes<\/label>/);
   assert.match(display, /<input id="simulation-through-terrain" type="checkbox"> Show through terrain/);
+  assert.match(display, /<label>Camera <select id="simulation-camera" disabled>/);
+  assert.match(display, /<option value="all">All vehicles<\/option>/);
   assert.match(page, /<label id="simulation-depth"[^>]*><input id="simulation-through-terrain" type="checkbox"> Show through terrain<\/label>/);
   assert.match(page, /body\[data-state="ready"\]\[data-tiles="refining"\] #simulation-terrain\s*\{\s*display: block/);
   assert.match(page, /<p id="simulation-terrain" role="status">Refining map terrain…<\/p>/);
@@ -82,12 +84,24 @@ for (const allowed of [true, false]) {
     assert.equal(browser.earthSimulationInitialTick, "0");
     const routes = element("simulation-show-routes");
     const depth = element("simulation-through-terrain");
+    const display = element("simulation-display");
+    const camera = element("simulation-camera");
+    camera.value = "1";
+    camera.disabled = true;
+    camera.dispatchEvent(new Event("change"));
+    assert.equal(browser.earthSimulationCameraCommand, undefined);
+    display.hidden = false;
+    camera.disabled = false;
     routes.checked = true;
     depth.checked = false;
+    camera.dispatchEvent(new Event("change"));
+    assert.equal(browser.earthSimulationCameraCommand, "1");
     routes.dispatchEvent(new Event("change"));
     assert.equal(browser.earthSimulationCommand, undefined);
     assert.equal(browser.earthSimulationInitialTick, "0");
     assert.equal(depth.checked, false);
+    assert.equal(routes.checked, true);
+    assert.equal(location.search, `?recording=${run}&tick=0`);
     panel.open = true;
     for (const [id, event] of [["link", "change"], ["refresh", "click"]]) {
       values.hidden = false;
@@ -125,6 +139,7 @@ async function open(t, initial = {}) {
   const controls = { hidden: true };
   const display = { hidden: true };
   const routes = Object.assign(new EventTarget(), { checked: false });
+  const camera = Object.assign(new EventTarget(), { value: "all", disabled: true });
   const status = {};
   const controlStatus = { hidden: true, textContent: "" };
   const destination = { x: "1", z: "2" };
@@ -139,6 +154,7 @@ async function open(t, initial = {}) {
     ["simulation-controls", controls],
     ["simulation-display", display],
     ["simulation-show-routes", routes],
+    ["simulation-camera", camera],
     ["simulation-reroute", form],
     ["simulation-control-status", controlStatus],
     ["simulation-play", new EventTarget()],
@@ -203,8 +219,40 @@ async function open(t, initial = {}) {
   };
   frame(10, run, initial);
   await ready;
-  return { browser, stream, controls, display, routes, status, controlStatus, destination, form, button, frame, Stream, panel, document };
+  return { browser, stream, controls, display, routes, camera, status, controlStatus, destination, form, button, frame, Stream, panel, document };
 }
+
+test("live vehicle focus and automatic overview leave transport and reroute state alone", async (t) => {
+  const { browser, display, camera, controls, frame, form, routes } = await open(t);
+  const choose = (value) => {
+    camera.value = value;
+    camera.dispatchEvent(new Event("change"));
+  };
+  choose("0");
+  assert.equal(browser.earthSimulationCameraCommand, undefined);
+  browser.earthSimulationAccepted(run, 10, true);
+  display.hidden = false; // The admitted frame makes the typed viewer's camera control available.
+  camera.disabled = false;
+  routes.checked = true;
+  browser.earthSimulationCommand = "seek:8";
+  const rerouteHidden = form.hidden;
+  choose("0");
+  assert.equal(browser.earthSimulationCameraCommand, "0");
+  frame(11);
+  browser.earthSimulationAccepted(run, 11, true);
+  assert.equal(camera.value, "0");
+  choose("all");
+  assert.equal(browser.earthSimulationCameraCommand, "all");
+  choose("free");
+  assert.equal(browser.earthSimulationCameraCommand, "free");
+  choose("other-runs/rover");
+  assert.equal(browser.earthSimulationCameraCommand, "free");
+  assert.equal(browser.earthSimulationCommand, "seek:8");
+  assert.equal(controls.hidden, false);
+  assert.equal(form.hidden, rerouteHidden);
+  assert.equal(routes.checked, true);
+  assert.equal(location.search, `?run=${run}`);
+});
 
 test("a focused simulation control reserves keys while the canvas can still zoom", async (t) => {
   const { browser, panel, document } = await open(t);
@@ -214,7 +262,7 @@ test("a focused simulation control reserves keys while the canvas can still zoom
   panel.dispatchEvent(new Event("pointerenter"));
   assert.deepEqual(captured(), [true, false]);
 
-  for (const id of ["simulation-play", "simulation-seek", "simulation-reroute"]) {
+  for (const id of ["simulation-play", "simulation-seek", "simulation-camera", "simulation-reroute"]) {
     document.activeElement = document.getElementById(id);
     panel.dispatchEvent(new Event("focusin"));
     await Promise.resolve();
@@ -689,6 +737,8 @@ function recordingPage(t, query, fetch) {
   const elements = {
     simulation: Object.assign(new EventTarget(), { matches: () => false, contains: () => false }),
     "simulation-status": status, "simulation-controls": controls,
+    "simulation-display": { hidden: true },
+    "simulation-camera": Object.assign(new EventTarget(), { disabled: true }),
     "simulation-seek": new EventTarget(), "simulation-play": new EventTarget(),
     "simulation-delivery": new EventTarget(),
     "simulation-inspection": Object.assign(new EventTarget(), { hidden: true, open: false }),

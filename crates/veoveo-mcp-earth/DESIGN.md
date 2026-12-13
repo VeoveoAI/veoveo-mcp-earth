@@ -562,6 +562,12 @@ entity, and `C` moves to the next. The address bar adds `camera={name}`, with `t
 apply, beside the view, so a copied link opens the same camera once its entity is in the scene. These functions and helpers
 are the interface scripts are written against, and a change to them is a change to this design.
 
+The private simulation panel uses the same camera host and built-in Orbit.
+The host retains the original compiled Orbit when a named scene offers its
+own camera. Private focus gives that built-in only a measured center and
+assembly-based range bounds. Vehicle names stay in the private panel.
+The focus does not become a scene entity, camera choice or address argument.
+
 ### Drivers
 
 A driver is any program that opens a scene's channel with a Hub bearer. `crates/earth-drive` is the reference driver. It
@@ -859,9 +865,17 @@ an inset of the actual Bevy viewport above the controls. Playback, seeking,
 resize and live reconnection use the same fit. The camera translates only
 as needed and backs away when the bounds cannot fit at its current distance.
 It keeps the current shot while the bounds fit or the unobscured viewport is
-too small for a useful fit. Globe camera input hands the camera over for the
-rest of that view, including after a seek or reconnect. A focused simulation
-control keeps keyboard input while a pointer over the canvas can zoom or orbit.
+too small for a useful fit. Globe input hands this overview to **Free camera**.
+The **Camera** control can focus an admitted vehicle or return to **All
+vehicles**, which recenters the automatic overview at the displayed tick.
+Focus frames the selected vehicle's measured chassis and links above the
+controls. Its range comes from those bounds and the actual viewport. The
+target follows the frames shown during play, pause, seek and live observation
+while drag and wheel retain the built-in orbit and zoom behavior. Escape
+returns to the free camera where it stands. The camera choice is local to
+the view and leaves the simulation clock, visibility settings and history
+alone. A focused simulation control keeps keyboard input while a pointer
+over the canvas can zoom or orbit.
 Simulations use the map's regular terrain depth by default. **Show through
 terrain** draws the vehicles and route in a separate Bevy depth pass after the
 map, preserving the map colour and letting simulated bodies occlude each

@@ -8,7 +8,7 @@
 //! script is typed, as Earth's Rhai is: a `Scene` of `SeenEntity`s, an `Input` and
 //! `Camera`s, never maps standing in for them. A script reads nothing and writes nothing but
 //! what it returns, and each call may take 100,000 operations.
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, ops::RangeInclusive, sync::Arc};
 
 use bevy::math::{DQuat, DVec3};
 use earth_scene::{Position, script};
@@ -25,9 +25,9 @@ const MAX_OPERATIONS: u64 = 100_000;
 /// A camera's field of view when a script names none, degrees.
 const DEFAULT_FOV_DEG: f64 = 60.0;
 /// The globe's own cameras, by name.
-const BUILT_IN: [(&str, &str); 4] = [
+const ORBIT: &str = include_str!("../cameras/orbit.rhai");
+const BUILT_IN: [(&str, &str); 3] = [
     ("follow", include_str!("../cameras/follow.rhai")),
-    ("orbit", include_str!("../cameras/orbit.rhai")),
     ("mount", include_str!("../cameras/mount.rhai")),
     ("tower", include_str!("../cameras/tower.rhai")),
 ];
@@ -191,11 +191,16 @@ pub struct Listed {
 
 struct Script {
     title: String,
-    ast: AST,
+    ast: Arc<AST>,
 }
 
 struct Active {
     choice: Choice,
+    state: Dynamic,
+}
+
+struct Focus {
+    vehicle: usize,
     state: Dynamic,
 }
 
@@ -205,6 +210,8 @@ pub struct CameraHost {
     engine: Engine,
     scripts: BTreeMap<String, Script>,
     active: Option<Active>,
+    built_in_orbit: Arc<AST>,
+    focus: Option<Focus>,
     /// How many scripts were offered, so a menu knows when to list them again.
     revision: u64,
 }
@@ -429,12 +436,17 @@ fn engine() -> Engine {
 
 impl Default for CameraHost {
     fn default() -> Self {
+        let engine = engine();
+        let built_in_orbit = Arc::new(engine.compile(ORBIT).expect("the globe's Orbit compiles"));
         let mut host = Self {
-            engine: engine(),
+            engine,
             scripts: BTreeMap::new(),
             active: None,
+            built_in_orbit: Arc::clone(&built_in_orbit),
+            focus: None,
             revision: 0,
         };
+        host.store("orbit", built_in_orbit);
         for (name, source) in BUILT_IN {
             host.offer(name, source)
                 .expect("the globe's own cameras compile");
@@ -450,6 +462,11 @@ impl CameraHost {
             .engine
             .compile(source)
             .map_err(|error| format!("camera `{name}` does not compile: {error}"))?;
+        self.store(name, Arc::new(ast));
+        Ok(())
+    }
+
+    fn store(&mut self, name: &str, ast: Arc<AST>) {
         let title = self
             .engine
             .call_fn::<Dynamic>(&mut Scope::new(), &ast, "title", ())
@@ -465,7 +482,6 @@ impl CameraHost {
         {
             self.active = None;
         }
-        Ok(())
     }
 
     /// How many scripts were offered so far.
@@ -480,6 +496,59 @@ impl CameraHost {
 
     pub fn stop(&mut self) {
         self.active = None;
+        self.focus = None;
+    }
+
+    pub(crate) fn running(&self) -> bool {
+        self.active.is_some() || self.focus.is_some()
+    }
+
+    pub(crate) fn focused_vehicle(&self) -> Option<usize> {
+        self.focus.as_ref().map(|focus| focus.vehicle)
+    }
+
+    pub(crate) fn start_focus(
+        &mut self,
+        vehicle: usize,
+        heading: f64,
+        range: f64,
+        limits: RangeInclusive<f64>,
+    ) -> Result<(), String> {
+        let state = self
+            .engine
+            .call_fn::<Dynamic>(
+                &mut Scope::new(),
+                &self.built_in_orbit,
+                "focus",
+                (heading, range, *limits.start(), *limits.end()),
+            )
+            .map_err(|_| "Vehicle focus could not start".to_owned())?;
+        self.active = None;
+        self.focus = Some(Focus { vehicle, state });
+        Ok(())
+    }
+
+    pub(crate) fn focus_frame(&mut self, input: &Input, position: DVec3) -> Result<Shot, String> {
+        let focus = self.focus.as_mut().ok_or("Vehicle focus has ended")?;
+        let (lat, lon, alt) = geo::geodetic(position);
+        let position = Position {
+            lat,
+            lon,
+            alt: Some(alt),
+        };
+        let shot = Self::script_frame(
+            &self.engine,
+            &self.built_in_orbit,
+            &mut focus.state,
+            "vehicle focus",
+            input,
+            Dynamic::from(position),
+        )
+        .map_err(|_| "Vehicle focus ended".to_owned());
+        if shot.is_err() {
+            self.focus = None;
+        }
+        shot
     }
 
     /// After a cut in the scene: the running camera starts again with its target and option,
@@ -600,6 +669,7 @@ impl CameraHost {
         if state.is_unit() {
             return Err(format!("camera `{}` does not apply", choice.name));
         }
+        self.focus = None;
         self.active = Some(Active { choice, state });
         Ok(())
     }
@@ -614,21 +684,39 @@ impl CameraHost {
         fov_deg: f64,
         t: f64,
     ) -> Option<Result<Shot, String>> {
-        let scene = Self::scene(seen, camera, fov_deg, t);
         let active = self.active.as_mut()?;
         let script = self.scripts.get(&active.choice.name)?;
-        let options = CallFnOptions::new()
-            .eval_ast(false)
-            .bind_this_ptr(&mut active.state);
-        let result = self.engine.call_fn_with_options::<Dynamic>(
+        let outcome = Self::script_frame(
+            &self.engine,
+            &script.ast,
+            &mut active.state,
+            &active.choice.name,
+            input,
+            Self::scene(seen, camera, fov_deg, t),
+        );
+        if outcome.is_err() {
+            self.active = None;
+        }
+        Some(outcome)
+    }
+
+    fn script_frame(
+        engine: &Engine,
+        ast: &AST,
+        state: &mut Dynamic,
+        name: &str,
+        input: &Input,
+        scene: Dynamic,
+    ) -> Result<Shot, String> {
+        let options = CallFnOptions::new().eval_ast(false).bind_this_ptr(state);
+        let result = engine.call_fn_with_options::<Dynamic>(
             options,
             &mut Scope::new(),
-            &script.ast,
+            ast,
             "frame",
             (Dynamic::from(input.clone()), scene),
         );
-        let name = &active.choice.name;
-        let outcome = match result {
+        match result {
             Err(error) => Err(format!("camera `{name}` failed: {error}")),
             Ok(value) if value.is_unit() => Err(format!("camera `{name}` ended")),
             Ok(value) => {
@@ -638,11 +726,7 @@ impl CameraHost {
                     None => Err(format!("camera `{name}` gave a {kind}, not a Camera or ()")),
                 }
             }
-        };
-        if outcome.is_err() {
-            self.active = None;
         }
-        Some(outcome)
     }
 }
 
@@ -758,6 +842,50 @@ mod tests {
             (heading - 40.0).abs() < 0.1,
             "keeps the free camera's heading: {heading}"
         );
+    }
+
+    #[test]
+    fn private_focus_uses_the_builtin_orbit_and_tracks_only_its_measured_position() {
+        let mut host = CameraHost::default();
+        let camera = attitude::camera(59.3, 18.0, 2_000.0, 40.0, -30.0, 0.0);
+        let first = geo::ecef(59.3275, 18.0546, 20.0);
+        let after_seek = geo::ecef(59.3275, 18.0547, 20.0);
+        host.start_focus(1, 40.0, 2.4, 0.7..=16.0).unwrap();
+        host.offer(
+            "orbit",
+            "fn title() { \"Offered orbit\" } fn frame(input, scene) { () }",
+        )
+        .unwrap();
+
+        assert!(host.running());
+        assert!(host.active().is_none());
+        assert_eq!(host.focused_vehicle(), Some(1));
+        assert!(host.restart(&[], &camera, 60.0).is_none());
+        assert!(host.frame(&input(), &[], &camera, 60.0, 0.0).is_none());
+        let shot = host.focus_frame(&input(), first).unwrap();
+        assert!((shot.pose.pos.distance(first) - 2.4).abs() < 1e-6);
+        let dragged = Input {
+            drag: (24.0, -8.0),
+            wheel: 100.0,
+            ..input()
+        };
+        let close = host.focus_frame(&dragged, first).unwrap();
+        assert!((close.pose.pos.distance(first) - 0.7).abs() < 1e-6);
+        let seek = host.focus_frame(&input(), after_seek).unwrap();
+        let toward = (after_seek - seek.pose.pos).normalize();
+        assert!(seek.pose.forward().angle_between(toward) < 1e-6);
+        assert!((seek.pose.pos.distance(after_seek) - 0.7).abs() < 1e-6);
+        assert!((attitude::of_camera(&seek.pose).0 - 34.0).abs() < 0.1);
+        let away = Input {
+            wheel: -100.0,
+            ..input()
+        };
+        let far = host.focus_frame(&away, after_seek).unwrap();
+        assert!((far.pose.pos.distance(after_seek) - 16.0).abs() < 1e-6);
+        host.stop();
+        assert!(!host.running());
+        assert!(host.focused_vehicle().is_none());
+        assert!(host.focus_frame(&input(), after_seek).is_err());
     }
 
     #[test]

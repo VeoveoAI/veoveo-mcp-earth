@@ -1,6 +1,11 @@
 //! Admission of Sim observation windows and framing of the displayed vehicles.
+use std::ops::RangeInclusive;
+
 use bevy::math::{DMat4, DVec2, DVec3};
-use veoveo_mcp_sim::api::live::{GeographicAnchor, ObservationState, RunObservations};
+use veoveo_mcp_sim::api::{
+    assembly::{PartGeometry, PartLayout, PartTransform},
+    live::{GeographicAnchor, ObservationState, RunObservations},
+};
 
 use crate::{View, camera::Pose, geo};
 
@@ -62,11 +67,32 @@ impl VehicleBounds {
         self.include(position + ahead.clamp_length_max(3.0), 0.0);
     }
 
-    pub(crate) fn opening_view(&self, anchor: &GeographicAnchor, aspect: f64) -> View {
-        let centre = (self.minimum + self.maximum) * 0.5;
+    pub(crate) fn focus_part(&mut self, part: &PartLayout, pose: &PartTransform) {
+        let metres = |value: [f32; 3]| DVec3::from_array(value.map(f64::from));
+        let radius = match part.geometry {
+            PartGeometry::Cuboid { half_extents_m } => metres(half_extents_m).length(),
+            PartGeometry::Cylinder {
+                radius_m,
+                half_length_m,
+            } => f64::from(radius_m.hypot(half_length_m)),
+        };
+        // Account for both admitted origins without making the framing move as a wheel spins.
+        let offset = metres(part.collider_pose.translation_m).length().max(
+            part.visual
+                .as_ref()
+                .map_or(0.0, |visual| metres(visual.origin.translation_m).length()),
+        );
+        self.include(metres(pose.translation_m), radius + offset);
+    }
+
+    pub(crate) fn centre(&self, anchor: &GeographicAnchor) -> DVec3 {
+        let local = (self.minimum + self.maximum) * 0.5;
         let origin = geo::ecef(anchor.latitude, anchor.longitude, anchor.ellipsoid_height_m);
-        let target = origin + geo::anchor_to_ecef(anchor.latitude, anchor.longitude) * centre;
-        let (lat, lon, height) = geo::geodetic(target);
+        origin + geo::anchor_to_ecef(anchor.latitude, anchor.longitude) * local
+    }
+
+    pub(crate) fn opening_view(&self, anchor: &GeographicAnchor, aspect: f64) -> View {
+        let (lat, lon, height) = geo::geodetic(self.centre(anchor));
         let range = ((self.maximum - self.minimum).length() * 1.55 + 2.0).max(5.0)
             / aspect.clamp(0.35, 1.0);
         View {
@@ -126,6 +152,40 @@ impl VehicleBounds {
             .min(max_shift - min_ray * back);
         let offset = pan.extend(back);
         (offset.length_squared() > 1e-6).then(|| pose.pos + pose.rot * offset)
+    }
+}
+
+/// The Bevy viewport and the part above and to the left of the page controls.
+#[derive(Clone, Copy)]
+pub(crate) struct SimulationViewport {
+    pub(crate) size: DVec2,
+    pub(crate) clear: DVec2,
+}
+
+impl SimulationViewport {
+    fn usable(self) -> DVec2 {
+        self.clear
+            .max(DVec2::splat(MIN_CLEAR_SIDE_PX))
+            .min(self.size)
+    }
+
+    pub(crate) fn focus_range(
+        self,
+        bounds: &VehicleBounds,
+        fov: f64,
+    ) -> (f64, RangeInclusive<f64>) {
+        let radius = (bounds.maximum - bounds.minimum).length() * 0.5;
+        let tangent = (fov * 0.5).tan() * self.usable().min_element() / self.size.y;
+        let minimum = (0.7 * radius).max(0.65);
+        let range = (1.12 * radius / tangent.atan().sin()).max(minimum);
+        (range, minimum..=range * 16.0)
+    }
+
+    pub(crate) fn centre_focus(self, pose: &mut Pose, target: DVec3, fov: f64) {
+        let range = pose.pos.distance(target);
+        let scale = range * (fov * 0.5).tan() / self.size.y;
+        let inset = (self.size - self.usable()) * scale;
+        pose.pos += pose.rot * DVec3::new(inset.x, -inset.y, 0.0);
     }
 }
 
@@ -522,6 +582,76 @@ mod tests {
         assert!((5.0..14.0).contains(&view.range), "{view:?}");
         let portrait = bounds.opening_view(&anchor, 0.5);
         assert_eq!(portrait.range, 2.0 * view.range);
+    }
+
+    #[test]
+    fn close_orbit_uses_measured_bounds_and_keeps_the_vehicle_above_the_controls() {
+        let anchor = window().geographic_anchor.unwrap();
+        let fov = std::f64::consts::FRAC_PI_3;
+        let wide = SimulationViewport {
+            size: DVec2::new(1400.0, 740.0),
+            clear: DVec2::new(1348.0, 570.0),
+        };
+        let narrow = SimulationViewport {
+            size: DVec2::new(500.0, 647.0),
+            clear: DVec2::new(448.0, 332.0),
+        };
+        let wheel = PartLayout {
+            link: "wheel".to_owned(),
+            geometry: PartGeometry::Cylinder {
+                radius_m: 0.17,
+                half_length_m: 0.06,
+            },
+            collider_pose: PartTransform {
+                translation_m: [0.02, 0.0, 0.0],
+                rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+            },
+            visual: None,
+        };
+        let pose = PartTransform {
+            translation_m: [8.2, 0.16, -1.8],
+            rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+        };
+        let bounds = |pose: &PartTransform| {
+            let mut bounds = VehicleBounds::new();
+            bounds.include(DVec3::new(8.0, 0.4, -1.5), 0.55);
+            bounds.focus_part(&wheel, pose);
+            bounds
+        };
+        let first = bounds(&pose);
+        let spun = bounds(&PartTransform {
+            rotation_xyzw: [0.0, 0.0, 1.0, 0.0],
+            ..pose
+        });
+        assert_eq!(first.centre(&anchor), spun.centre(&anchor));
+        assert_eq!(wide.focus_range(&first, fov), wide.focus_range(&spun, fov));
+        let (desktop_range, limits) = wide.focus_range(&first, fov);
+        assert!(desktop_range < 5.0);
+        assert!(*limits.start() < desktop_range);
+        let (range, narrow_limits) = narrow.focus_range(&first, fov);
+        assert!(range > desktop_range);
+        assert_eq!(narrow_limits.start(), limits.start());
+
+        let target = first.centre(&anchor);
+        let mut shot = Pose::look_at(&crate::camera::Look {
+            target,
+            range,
+            heading: 0.0,
+            pitch: -32.0,
+        });
+        narrow.centre_focus(&mut shot, target, fov);
+        let relative = shot.rot.inverse() * (target - shot.pos);
+        let tangent = (fov * 0.5).tan();
+        let x = relative.x / (-relative.z * tangent * narrow.size.x / narrow.size.y);
+        let y = relative.y / (-relative.z * tangent);
+        assert!(((1.0 + x) * narrow.size.x - narrow.clear.x).abs() < 1e-5);
+        assert!(((1.0 - y) * narrow.size.y - narrow.clear.y).abs() < 1e-5);
+
+        let mut both = first;
+        both.include(DVec3::new(7.0, 0.4, 1.5), 0.55);
+        let overview = both.opening_view(&anchor, narrow.size.x / narrow.size.y);
+        assert!(overview.range > range);
+        assert!(overview.target(0.0).distance(target) > 1.0);
     }
 
     #[test]

@@ -284,6 +284,10 @@ fn page_turns(
                 (to, seconds, view.alt.is_none().then_some(view))
             }
         };
+        if host.focused_vehicle().is_some() {
+            host.stop();
+            globe.fov_deg = FOV_DEG;
+        }
         globe.interrupt();
         globe.zoom = None;
         globe.turn = Some(Turn {

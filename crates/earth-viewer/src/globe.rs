@@ -30,6 +30,7 @@ use crate::{
     input::{ControlCapture, EarthInput},
     scene::ScenePlugin,
     shapes::ShapesPlugin,
+    simulation::{SimulationView, simulation_viewport},
     sky::{SkyPlugin, SkyView},
     surface::{self, SurfacePlugin},
 };
@@ -380,6 +381,17 @@ impl Globe {
         self.turn = None;
     }
 
+    /// Explicitly return to the measured opening view and resume automatic framing.
+    pub(crate) fn simulation_overview(&mut self, view: View) {
+        self.interrupt();
+        self.manually_positioned = false;
+        self.drag = None;
+        self.zoom = None;
+        self.last_press = None;
+        self.pose = Pose::from_view(view, 0.0);
+        self.fov_deg = FOV_DEG;
+    }
+
     /// Move the origin under the camera when it has strayed: the crate then places every
     /// tile again from its absolute position.
     fn rebase(&mut self) -> bool {
@@ -544,7 +556,7 @@ fn control(
     };
     globe.pointer = pointer;
     // While a script runs, the input is its own.
-    if host.active().is_some() {
+    if host.running() {
         globe.drag = None;
         globe.zoom = None;
         wheel.clear();
@@ -745,6 +757,8 @@ fn drive_camera(
     mut wheel: MessageReader<MouseWheel>,
     time: Res<Time>,
     mut last_pointer: Local<Option<Vec2>>,
+    simulation: Option<Res<SimulationView>>,
+    camera: Single<&Camera, With<EarthCamera>>,
 ) {
     let pointer_enabled = capture.allows_pointer(*input);
     let keyboard_enabled = capture.allows_keyboard(*input);
@@ -761,7 +775,7 @@ fn drive_camera(
     }
     let seen = scene.seen();
     // A cut: the camera starts again at the new time, or is handed back.
-    if std::mem::take(&mut scene.replaced) {
+    if std::mem::take(&mut scene.replaced) && host.focused_vehicle().is_none() {
         if let Some(Err(error)) = host.restart(&seen, &globe.pose, globe.fov_deg) {
             warn!("{error}");
         }
@@ -774,6 +788,9 @@ fn drive_camera(
     for request in requests.read() {
         match request {
             CameraRequest::Free => {
+                if host.running() {
+                    globe.interrupt();
+                }
                 host.stop();
                 globe.fov_deg = FOV_DEG;
             }
@@ -785,8 +802,9 @@ fn drive_camera(
             }
         }
     }
-    if keyboard_enabled && keys.just_pressed(KeyCode::Escape) && host.active().is_some() {
+    if keyboard_enabled && keys.just_pressed(KeyCode::Escape) && host.running() {
         host.stop();
+        globe.interrupt();
         globe.fov_deg = FOV_DEG;
     }
 
@@ -800,13 +818,27 @@ fn drive_camera(
             Vec::new()
         },
     };
-    match host.frame(
-        &input,
-        &seen,
-        &globe.pose,
-        globe.fov_deg,
-        time.elapsed_secs_f64(),
-    ) {
+    let shot = if let Some(index) = host.focused_vehicle() {
+        simulation
+            .and_then(|view| view.focus_target(index))
+            .map(|target| {
+                host.focus_frame(&input, target).map(|mut shot| {
+                    if let Some(viewport) = simulation_viewport(*camera) {
+                        viewport.centre_focus(&mut shot.pose, target, shot.fov_deg.to_radians());
+                    }
+                    shot
+                })
+            })
+    } else {
+        host.frame(
+            &input,
+            &seen,
+            &globe.pose,
+            globe.fov_deg,
+            time.elapsed_secs_f64(),
+        )
+    };
+    match shot {
         Some(Ok(shot)) => {
             globe.pose = shot.pose;
             globe.fov_deg = shot.fov_deg;

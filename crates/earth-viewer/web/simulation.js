@@ -54,6 +54,14 @@ export async function prepareSimulation() {
   const seek = document.getElementById("simulation-seek");
   const play = document.getElementById("simulation-play");
   const delivery = document.getElementById("simulation-delivery");
+  const display = document.getElementById("simulation-display");
+  const camera = document.getElementById("simulation-camera");
+  window.earthSimulationCameraCommand = undefined;
+  camera.addEventListener("change", () => {
+    if (!display.hidden && !camera.disabled && /^(?:all|free|[0-9]+)$/.test(camera.value)) {
+      window.earthSimulationCameraCommand = camera.value;
+    }
+  });
   let invalidateInspection = () => {};
   seek.addEventListener("input", () => {
     invalidateInspection();
