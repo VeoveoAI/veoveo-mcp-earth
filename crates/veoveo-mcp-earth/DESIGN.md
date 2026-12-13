@@ -799,9 +799,14 @@ or reconnection. Following shows the latest measured tick and its deliveries.
 A held tick keeps its pose while it remains available, and the existing
 camera continues with the displayed pose. An empty stopped update preserves
 available observations and identifies that no final window was supplied.
-A lost connection
-does not automatically retry a reroute. A person's retry can reuse the same
-command ID if there was no confirmed receipt.
+In the standalone view, a reroute refused with HTTP 403 leaves playback and
+observation available, explains the required control access, and closes
+rerouting for that stream connection. Further frames on that connection keep
+the form closed. After a reconnect, a newly accepted measured frame can offer
+the form again. Only a deliberate submission retries a command. An unchanged
+unconfirmed request keeps its command ID through refusals and connection loss.
+Results arriving after suspension or stop cannot change current controls or
+confirm a newer attempt.
 
 The host attaches route and rover meshes to the recording's `GeoAnchor`.
 Route guides are thin, translucent Bevy meshes close to the simulation's

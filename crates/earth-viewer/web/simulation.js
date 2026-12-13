@@ -230,23 +230,32 @@ function rerouteControl(run) {
   const select = form.elements.namedItem("entity");
   const button = form.querySelector("button");
   let pending;
+  let inFlight;
   let shape;
-  let busy = false;
+  let refused = false;
   let stopped = false;
   let active = false;
+  const available = () => !stopped && active && !refused && Boolean(select.value);
   const update = () => {
-    form.hidden = stopped || !active || !select.value;
-    button.disabled = form.hidden || busy;
+    form.hidden = !available();
+    button.disabled = form.hidden || Boolean(inFlight);
+  };
+  const suspend = () => {
+    active = false;
+    refused = false;
+    inFlight = undefined;
+    status.hidden = true;
+    update();
   };
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (stopped || !active || busy || !form.reportValidity()) return;
+    if (!available() || inFlight || !form.reportValidity()) return;
     const values = new FormData(form);
     const args = { run, entity: values.get("entity"), destinationXzM: [Number(values.get("x")), Number(values.get("z"))] };
     const key = JSON.stringify(args);
     if (pending?.key !== key) pending = { key, request: { ...args, commandId: crypto.randomUUID() } };
-    const attempt = pending;
-    busy = true;
+    const attempt = { request: pending.request };
+    inFlight = attempt;
     update();
     status.hidden = false;
     status.textContent = "Waiting for the solver…";
@@ -254,16 +263,25 @@ function rerouteControl(run) {
       const response = await fetch(`/simulation/runs/${run}`, {
         method: "POST", cache: "no-store", headers: { "content-type": "application/json" }, body: JSON.stringify(attempt.request),
       });
-      if (!response.ok) throw new Error(response.status === 403 ? "Rerouting requires control access to this run." : await response.text());
+      if (inFlight !== attempt) return;
+      if (response.status === 403) {
+        refused = true;
+        status.textContent = "Rerouting requires control access to this run. You can keep watching.";
+        return;
+      }
+      if (!response.ok) throw new Error(await response.text());
       const receipt = await response.json();
+      if (inFlight !== attempt) return;
       if (receipt.commandId !== attempt.request.commandId) throw new Error("No matching solver confirmation arrived. Try again.");
-      if (active) status.textContent = `Rerouted ${receipt.entity} at tick ${receipt.effectiveTick}.`;
+      status.textContent = `Rerouted ${receipt.entity} at tick ${receipt.effectiveTick}.`;
       pending = undefined;
     } catch (error) {
-      if (active) status.textContent = error.message || "No reroute confirmation arrived. Try again.";
+      if (inFlight === attempt) status.textContent = error.message || "No reroute confirmation arrived. Try again.";
     } finally {
-      busy = false;
-      update();
+      if (inFlight === attempt) {
+        inFlight = undefined;
+        update();
+      }
     }
   });
   return {
@@ -279,14 +297,12 @@ function rerouteControl(run) {
       }
       update();
     },
-    suspend() { active = false; status.hidden = true; update(); },
+    suspend,
     stop() {
       stopped = true;
-      active = false;
       pending = undefined;
       select.replaceChildren();
-      status.hidden = true;
-      update();
+      suspend();
     },
   };
 }

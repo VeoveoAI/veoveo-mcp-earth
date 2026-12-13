@@ -115,7 +115,7 @@ async function open(t, initial = {}) {
     value: "",
     replaceChildren(...options) { this.value = options[0]?.value ?? ""; },
   };
-  const button = { disabled: true };
+  const button = { disabled: false }; // The HTML button starts enabled inside a hidden form.
   const form = Object.assign(new EventTarget(), {
     hidden: true,
     elements: { namedItem: () => select },
@@ -126,6 +126,8 @@ async function open(t, initial = {}) {
   const display = { hidden: true };
   const routes = Object.assign(new EventTarget(), { checked: false });
   const status = {};
+  const controlStatus = { hidden: true, textContent: "" };
+  const destination = { x: "1", z: "2" };
   const panel = Object.assign(new EventTarget(), {
     hovered: false,
     matches(selector) { return selector === ":hover" && this.hovered; },
@@ -138,7 +140,7 @@ async function open(t, initial = {}) {
     ["simulation-display", display],
     ["simulation-show-routes", routes],
     ["simulation-reroute", form],
-    ["simulation-control-status", {}],
+    ["simulation-control-status", controlStatus],
     ["simulation-play", new EventTarget()],
     ["simulation-seek", new EventTarget()],
     ["simulation-delivery", new EventTarget()],
@@ -173,7 +175,7 @@ async function open(t, initial = {}) {
     location: { search: `?run=${run}` },
     EventSource: Stream,
     FormData: class {
-      get(name) { return { entity: "cart", x: "1", z: "2" }[name]; }
+      get(name) { return name === "entity" ? select.value : destination[name]; }
     },
     Option: class {
       constructor(_text, value) { this.value = value; }
@@ -201,7 +203,7 @@ async function open(t, initial = {}) {
   };
   frame(10, run, initial);
   await ready;
-  return { browser, stream, controls, display, routes, status, form, button, frame, Stream, panel, document };
+  return { browser, stream, controls, display, routes, status, controlStatus, destination, form, button, frame, Stream, panel, document };
 }
 
 test("a focused simulation control reserves keys while the canvas can still zoom", async (t) => {
@@ -503,6 +505,178 @@ test("a reconnect never dispatches a pending command but an explicit retry retai
   submit();
   assert.equal(requests.length, 2);
   assert.deepEqual(requests[0], requests[1]);
+});
+
+function reroutePosts(t, form) {
+  const requests = [];
+  const responses = [];
+  t.mock.method(globalThis, "fetch", (address, options) => {
+    requests.push({ address, method: options.method, request: JSON.parse(options.body) });
+    return new Promise((resolve) => responses.push(resolve));
+  });
+  return {
+    requests,
+    submit: () => form.dispatchEvent(new Event("submit", { cancelable: true })),
+    async reply(index, response) {
+      responses[index](response);
+      await new Promise(setImmediate);
+    },
+    receipt(index, effectiveTick) {
+      return { ok: true, status: 200, json: async () => ({ ...requests[index].request, effectiveTick }) };
+    },
+  };
+}
+
+const controlRefused = "Rerouting requires control access to this run. You can keep watching.";
+
+test("the hidden form cannot submit before Bevy acceptance or without an eligible rover", async (t) => {
+  const { browser, form, button, frame } = await open(t);
+  const post = reroutePosts(t, form);
+  assert.equal(form.hidden, true);
+  assert.equal(button.disabled, false);
+  post.submit();
+  assert.equal(post.requests.length, 0);
+
+  frame(11, run, { vehicles: [{ entity: "cart", deliveredTick: 11 }] });
+  browser.earthSimulationAccepted(run, 11, true);
+  assert.equal(form.hidden, true);
+  assert.equal(button.disabled, true);
+  button.disabled = false;
+  post.submit();
+  assert.equal(post.requests.length, 0);
+});
+
+for (const hadControl of [false, true]) {
+  test(`HTTP 403 closes rerouting for the stream ${hadControl ? "after a confirmed command" : "on the first request"}`, async (t) => {
+    const { browser, stream, controls, controlStatus, form, button, frame, Stream, document } = await open(t);
+    browser.earthSimulationAccepted(run, 10, true);
+    const post = reroutePosts(t, form);
+    if (hadControl) {
+      post.submit();
+      await post.reply(0, post.receipt(0, 11));
+      assert.equal(controlStatus.textContent, "Rerouted cart at tick 11.");
+      assert.equal(button.disabled, false);
+    }
+    const refused = Number(hadControl);
+    post.submit();
+    assert.equal(post.requests[refused].address, `/simulation/runs/${run}`);
+    assert.equal(post.requests[refused].method, "POST");
+    if (hadControl) assert.notEqual(post.requests[0].request.commandId, post.requests[1].request.commandId);
+
+    frame(11);
+    browser.earthSimulationAccepted(run, 11, true);
+    assert.equal(button.disabled, true, "an advancing frame leaves an outstanding request busy");
+    let bodyReads = 0;
+    await post.reply(refused, { ok: false, status: 403, text() { bodyReads++; return "provider detail"; } });
+    assert.equal(bodyReads, 0);
+    assert.equal(controlStatus.hidden, false);
+    assert.equal(controlStatus.textContent, controlRefused);
+
+    frame(12, run, { vehicles: [{ entity: "other", deliveredTick: null }, { entity: "cart", deliveredTick: null }] });
+    browser.earthSimulationAccepted(run, 12, true);
+    assert.equal(stream.readyState, Stream.OPEN);
+    assert.equal(JSON.parse(browser.earthSimulationData).lastTick, 12);
+    assert.equal(controls.hidden, false);
+    document.getElementById("simulation-play").dispatchEvent(new Event("click"));
+    assert.equal(browser.earthSimulationCommand, "play");
+    assert.equal(form.hidden, true);
+    assert.equal(button.disabled, true);
+    assert.equal(controlStatus.textContent, controlRefused);
+    post.submit();
+    assert.equal(post.requests.length, refused + 1);
+
+    stream.fail(Stream.CONNECTING);
+    stream.readyState = Stream.OPEN;
+    frame(13);
+    browser.earthSimulationAccepted(other, 13, true);
+    post.submit();
+    assert.equal(form.hidden, true);
+    assert.equal(controlStatus.hidden, true);
+    assert.equal(post.requests.length, refused + 1);
+    browser.earthSimulationAccepted(run, 13, true);
+    assert.equal(form.hidden, false);
+    assert.equal(button.disabled, false);
+    assert.equal(post.requests.length, refused + 1, "recovery offers a retry without sending one");
+    post.submit();
+    assert.deepEqual(post.requests[refused + 1], post.requests[refused]);
+    await post.reply(refused + 1, post.receipt(refused + 1, 14));
+    assert.equal(controlStatus.textContent, "Rerouted cart at tick 14.");
+  });
+}
+
+test("an earlier response cannot settle or disable a retried command across reconnect", async (t) => {
+  const { browser, stream, controlStatus, form, button, frame, Stream } = await open(t);
+  browser.earthSimulationAccepted(run, 10, true);
+  const post = reroutePosts(t, form);
+  post.submit();
+  stream.fail(Stream.CONNECTING);
+  stream.readyState = Stream.OPEN;
+  frame(11);
+  browser.earthSimulationAccepted(run, 11, true);
+  assert.equal(button.disabled, false);
+  assert.equal(post.requests.length, 1);
+  post.submit();
+  assert.deepEqual(post.requests[0], post.requests[1]);
+
+  await post.reply(0, { ok: false, status: 403 });
+  assert.equal(form.hidden, false);
+  assert.equal(button.disabled, true);
+  assert.equal(controlStatus.textContent, "Waiting for the solver…");
+  post.submit();
+  assert.equal(post.requests.length, 2);
+  await post.reply(1, post.receipt(1, 12));
+  assert.equal(button.disabled, false);
+  assert.equal(controlStatus.textContent, "Rerouted cart at tick 12.");
+});
+
+test("a delayed receipt body and a late control refusal leave terminal playback alone", async (t) => {
+  const { browser, stream, controls, controlStatus, form, button, frame, Stream } = await open(t);
+  browser.earthSimulationAccepted(run, 10, true);
+  const post = reroutePosts(t, form);
+  post.submit();
+  let completeBody;
+  await post.reply(0, { ok: true, status: 200, json: () => new Promise((resolve) => { completeBody = resolve; }) });
+  stream.fail(Stream.CONNECTING);
+  stream.readyState = Stream.OPEN;
+  frame(11);
+  browser.earthSimulationAccepted(run, 11, true);
+  post.submit();
+  assert.deepEqual(post.requests[1], post.requests[0]);
+  completeBody({ ...post.requests[0].request, effectiveTick: 11 });
+  await new Promise(setImmediate);
+  assert.equal(button.disabled, true);
+  assert.equal(controlStatus.textContent, "Waiting for the solver…");
+
+  frame(12, run, { state: "stopped" });
+  browser.earthSimulationFinished(run, "recorded");
+  await post.reply(1, { ok: false, status: 403 });
+  post.submit();
+  assert.equal(post.requests.length, 2);
+  assert.equal(controlStatus.hidden, true);
+  assert.equal(form.hidden, true);
+  assert.equal(button.disabled, true);
+  assert.equal(controls.hidden, false);
+  assert.equal(stream.readyState, Stream.CLOSED);
+});
+
+test("a conflict remains retryable and a changed destination gets a new command ID", async (t) => {
+  const { browser, controlStatus, destination, form, button } = await open(t);
+  browser.earthSimulationAccepted(run, 10, true);
+  const post = reroutePosts(t, form);
+  const conflict = { ok: false, status: 409, text: async () => "The command conflicts with an earlier request." };
+  post.submit();
+  await post.reply(0, conflict);
+  assert.equal(controlStatus.textContent, await conflict.text());
+  assert.equal(button.disabled, false);
+  post.submit();
+  assert.deepEqual(post.requests[0], post.requests[1]);
+  await post.reply(1, conflict);
+  destination.x = "3";
+  post.submit();
+  assert.deepEqual(post.requests[2].request.destinationXzM, [3, 2]);
+  assert.notEqual(post.requests[1].request.commandId, post.requests[2].request.commandId);
+  await post.reply(2, post.receipt(2, 11));
+  assert.equal(controlStatus.textContent, "Rerouted cart at tick 11.");
 });
 
 function recordingPage(t, query, fetch) {
