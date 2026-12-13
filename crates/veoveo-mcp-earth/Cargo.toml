@@ -114,6 +114,10 @@ veoveo-audit-contract.workspace = true
 name = "veoveo-mcp-earth"
 required-features = ["server"]
 
+[[example]]
+name = "local_globe"
+required-features = ["server"]
+
 [[test]]
 name = "mcp"
 required-features = ["server"]
