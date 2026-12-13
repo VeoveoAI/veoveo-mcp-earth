@@ -43,11 +43,13 @@ for (const allowed of [true, false]) {
     const element = (id) => {
       if (!ids.has(id)) ids.set(id, Object.assign(new EventTarget(), {
         hidden: true, open: false,
+        matches() { return false; },
+        contains() { return false; },
         setAttribute(name, value) { attributes.set(`${id}/${name}`, value); },
       }));
       return ids.get(id);
     };
-    const browser = {};
+    const browser = new EventTarget();
     const globals = {
       window: browser,
       document: { getElementById: element },
@@ -202,24 +204,71 @@ async function open(t, initial = {}) {
   return { browser, stream, controls, display, routes, status, form, button, frame, Stream, panel, document };
 }
 
-test("simulation panel interaction leaves globe camera input captured by the controls", async (t) => {
+test("a focused simulation control reserves keys while the canvas can still zoom", async (t) => {
   const { browser, panel, document } = await open(t);
+  const captured = () => [browser.earthSimulationPointerCaptured, browser.earthSimulationKeyboardCaptured];
+  assert.deepEqual(captured(), [false, false]);
   panel.hovered = true;
   panel.dispatchEvent(new Event("pointerenter"));
-  await Promise.resolve();
-  assert.equal(browser.earthSimulationCapturing, true);
+  assert.deepEqual(captured(), [true, false]);
 
-  panel.hovered = false;
   for (const id of ["simulation-play", "simulation-seek", "simulation-reroute"]) {
     document.activeElement = document.getElementById(id);
     panel.dispatchEvent(new Event("focusin"));
     await Promise.resolve();
-    assert.equal(browser.earthSimulationCapturing, true, id);
+    assert.deepEqual(captured(), [true, true], id);
+    panel.hovered = false;
+    panel.dispatchEvent(new Event("pointerleave"));
+    assert.deepEqual(captured(), [false, true], id);
+    if (id === "simulation-seek") {
+      const slider = document.activeElement;
+      const key = Object.assign(new Event("keydown", { cancelable: true }), { key: "ArrowRight" });
+      assert.equal(slider.dispatchEvent(key), true);
+      slider.value = "8";
+      slider.dispatchEvent(new Event("input"));
+      assert.equal(browser.earthSimulationCommand, "seek:8");
+    }
+    panel.hovered = true;
+    panel.dispatchEvent(new Event("pointerenter"));
   }
+  panel.hovered = false;
+  panel.dispatchEvent(new Event("pointerleave"));
+  assert.equal(document.activeElement, document.getElementById("simulation-reroute"));
   document.activeElement = null;
   panel.dispatchEvent(new Event("focusout"));
   await Promise.resolve();
-  assert.equal(browser.earthSimulationCapturing, false);
+  assert.deepEqual(captured(), [false, false]);
+});
+
+test("panel gestures retain the pointer outside the panel and recover from missed releases", async (t) => {
+  const { browser, panel, document } = await open(t);
+  const fire = (target, type, pointerId, buttons = 1) =>
+    target.dispatchEvent(Object.assign(new Event(type), { pointerId, buttons }));
+  const captured = () => [browser.earthSimulationPointerCaptured, browser.earthSimulationKeyboardCaptured];
+
+  document.activeElement = document.getElementById("simulation-seek");
+  panel.hovered = true;
+  fire(panel, "pointerdown", 7);
+  fire(panel, "gotpointercapture", 8);
+  panel.hovered = false;
+  panel.dispatchEvent(new Event("pointerleave"));
+  assert.deepEqual(captured(), [true, true]);
+
+  fire(browser, "pointerup", 7);
+  assert.deepEqual(captured(), [true, true]);
+  fire(browser, "pointercancel", 8);
+  assert.deepEqual(captured(), [false, true]);
+
+  fire(panel, "pointerdown", 9);
+  assert.deepEqual(captured(), [true, true]);
+  fire(browser, "pointermove", 9);
+  assert.deepEqual(captured(), [true, true]);
+  fire(browser, "pointermove", 9, 0);
+  assert.deepEqual(captured(), [false, true]);
+
+  fire(panel, "pointerdown", 10);
+  browser.dispatchEvent(new Event("blur"));
+  assert.deepEqual(captured(), [false, true]);
 });
 
 test("reconnecting retires controls until the typed viewer accepts a new same-run frame", async (t) => {
@@ -459,10 +508,13 @@ test("a reconnect never dispatches a pending command but an explicit retry retai
 function recordingPage(t, query, fetch) {
   const status = {};
   const controls = { hidden: false };
-  const browser = { earthSimulationData: "prior recording", earthSimulationInitialTick: "42",
-    earthSimulationMode: "replay", earthSimulationCommand: "play" };
+  const browser = Object.assign(new EventTarget(), {
+    earthSimulationData: "prior recording", earthSimulationInitialTick: "42",
+    earthSimulationMode: "replay", earthSimulationCommand: "play",
+  });
   const elements = {
-    simulation: new EventTarget(), "simulation-status": status, "simulation-controls": controls,
+    simulation: Object.assign(new EventTarget(), { matches: () => false, contains: () => false }),
+    "simulation-status": status, "simulation-controls": controls,
     "simulation-seek": new EventTarget(), "simulation-play": new EventTarget(),
     "simulation-delivery": new EventTarget(),
     "simulation-inspection": Object.assign(new EventTarget(), { hidden: true, open: false }),

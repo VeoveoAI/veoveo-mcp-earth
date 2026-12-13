@@ -12,12 +12,37 @@ export async function prepareSimulation() {
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
   panel.hidden = false;
   controls.hidden = true;
+  const panelPointers = new Set();
   const capture = () => {
-    window.earthSimulationCapturing = panel.matches(":hover") || panel.contains(document.activeElement);
+    window.earthSimulationPointerCaptured = panel.matches(":hover") || panelPointers.size > 0;
+    window.earthSimulationKeyboardCaptured = panel.contains(document.activeElement);
   };
-  for (const event of ["pointerenter", "pointerleave", "focusin", "focusout"]) {
+  for (const event of ["pointerenter", "pointerleave"]) panel.addEventListener(event, capture);
+  for (const event of ["focusin", "focusout"]) {
     panel.addEventListener(event, () => queueMicrotask(capture));
   }
+  for (const event of ["pointerdown", "gotpointercapture"]) {
+    panel.addEventListener(event, ({ pointerId }) => {
+      panelPointers.add(pointerId);
+      capture();
+    }, true);
+  }
+  for (const event of ["pointerup", "pointercancel"]) {
+    window.addEventListener(event, ({ pointerId }) => {
+      if (panelPointers.delete(pointerId)) capture();
+    }, true);
+  }
+  // A native menu or a release outside the window can hide the pointerup.
+  window.addEventListener("pointermove", ({ pointerId, buttons }) => {
+    if (buttons === 0 && panelPointers.delete(pointerId)) capture();
+  }, true);
+  for (const event of ["blur", "pagehide"]) {
+    window.addEventListener(event, () => {
+      panelPointers.clear();
+      capture();
+    });
+  }
+  capture();
 
   if ((recording === null) === (run === null) || !uuid.test(recording ?? run) ||
       ["recording", "run", "tick"].some(key => params.getAll(key).length > 1) ||

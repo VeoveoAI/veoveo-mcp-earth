@@ -20,6 +20,7 @@ use crate::{
         CameraRequest, EarthPlugin, EarthSet, EarthSources, EarthStatus, FOV_DEG, Globe, PickTiles,
         SURFACE_EVERY_S, Turn, centre_point, surface_under,
     },
+    input::{ControlCapture, EarthInput},
     labels, page,
 };
 
@@ -318,11 +319,15 @@ fn page_cameras(
     window: Single<&Window, With<PrimaryWindow>>,
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
+    input: Res<EarthInput>,
+    capture: Res<ControlCapture>,
     mut requests: MessageWriter<CameraRequest>,
     mut state: Local<CameraState>,
 ) {
     let size = Vec2::new(window.width(), window.height());
-    let pointer = window.cursor_position();
+    let pointer_enabled = capture.allows_pointer(*input);
+    let keyboard_enabled = capture.allows_keyboard(*input);
+    let pointer = window.cursor_position().filter(|_| pointer_enabled);
     let seen = scene.seen();
     if shown
         .selected
@@ -392,7 +397,7 @@ fn page_cameras(
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .and_then(|(_, id)| EntityId::parse(id.as_str()).ok())
     };
-    if buttons.just_pressed(MouseButton::Left) {
+    if !pointer_enabled || buttons.just_pressed(MouseButton::Left) {
         state.press = pointer;
     }
     if buttons.just_released(MouseButton::Left)
@@ -415,12 +420,12 @@ fn page_cameras(
         .iter()
         .filter(|command| command.as_str() == "labels")
         .count()
-        + usize::from(keys.just_pressed(KeyCode::KeyL));
+        + usize::from(keyboard_enabled && keys.just_pressed(KeyCode::KeyL));
     if toggles % 2 == 1 {
         shown.labels = !shown.labels;
     }
 
-    if keys.just_pressed(KeyCode::KeyC) {
+    if keyboard_enabled && keys.just_pressed(KeyCode::KeyC) {
         let target = shown.selected.as_ref().map(|id| id.as_str().to_owned());
         let listed = host.choices(&seen, target.as_deref(), &globe.pose, globe.fov_deg);
         let next = match host.active() {

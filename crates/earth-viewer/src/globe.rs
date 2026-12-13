@@ -27,6 +27,7 @@ use crate::{
     cameras::{CameraHost, Choice, Input},
     entities::Scene,
     geo,
+    input::{ControlCapture, EarthInput},
     scene::ScenePlugin,
     shapes::ShapesPlugin,
     sky::{SkyPlugin, SkyView},
@@ -143,20 +144,6 @@ pub enum EarthSet {
 #[derive(Component, Debug, Clone, Copy)]
 pub struct EarthCamera;
 
-/// Whether the globe's controls and a camera script read the pointer, the wheel and the keys
-/// this frame. The host clears it while the person types in its controls or drags outside
-/// the globe.
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EarthInput {
-    pub enabled: bool,
-}
-
-impl Default for EarthInput {
-    fn default() -> Self {
-        Self { enabled: true }
-    }
-}
-
 /// A camera to start, or the free camera.
 #[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub enum CameraRequest {
@@ -219,6 +206,7 @@ impl Plugin for EarthPlugin {
             .insert_resource(frame)
             .insert_resource(CameraHost::default())
             .init_resource::<EarthInput>()
+            .init_resource::<ControlCapture>()
             .init_resource::<ActiveCamera>()
             .init_resource::<EarthStatus>()
             .add_message::<CameraRequest>()
@@ -543,10 +531,13 @@ fn control(
     tiles: PickTiles<'_, '_>,
     host: Res<CameraHost>,
     input: Res<EarthInput>,
+    capture: Res<ControlCapture>,
 ) {
     let size = Vec2::new(window.width(), window.height());
     let dt = f64::from(time.delta_secs());
-    let pointer = window.cursor_position().filter(|_| input.enabled);
+    let pointer_enabled = capture.allows_pointer(*input);
+    let keyboard_enabled = capture.allows_keyboard(*input);
+    let pointer = window.cursor_position().filter(|_| pointer_enabled);
     let moved = match (pointer, globe.pointer) {
         (Some(now), Some(before)) => now - before,
         _ => Vec2::ZERO,
@@ -559,14 +550,13 @@ fn control(
         wheel.clear();
         return;
     }
-    if !input.enabled {
+    if !pointer_enabled {
         globe.drag = None;
-        wheel.clear();
-        glide(&mut globe, dt, time.delta_secs());
-        return;
+        globe.last_press = None;
     }
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let key = |codes: &[KeyCode]| keyboard_enabled && keys.any_pressed(codes.iter().copied());
+    let shift = key(&[KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let ctrl = key(&[KeyCode::ControlLeft, KeyCode::ControlRight]);
 
     let pressed = [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
         .into_iter()
@@ -640,13 +630,7 @@ fn control(
     }
 
     // The wheel: notches toward the point under the pointer, glided over a few frames.
-    let notches: f64 = wheel
-        .read()
-        .map(|event| match event.unit {
-            MouseScrollUnit::Line => f64::from(event.y),
-            MouseScrollUnit::Pixel => f64::from(event.y) / 100.0,
-        })
-        .sum();
+    let notches = wheel_notches(&mut wheel, pointer_enabled);
     if notches != 0.0 {
         globe.interrupt();
         let at = pointer.unwrap_or(size / 2.0);
@@ -660,7 +644,6 @@ fn control(
     }
 
     // Keys: move over the ground, zoom toward and turn around the centre.
-    let key = |codes: &[KeyCode]| keys.any_pressed(codes.iter().copied());
     let ahead = f64::from(i8::from(key(&[KeyCode::ArrowUp, KeyCode::KeyW])))
         - f64::from(i8::from(key(&[KeyCode::ArrowDown, KeyCode::KeyS])));
     let across = f64::from(i8::from(key(&[KeyCode::ArrowRight, KeyCode::KeyD])))
@@ -697,6 +680,20 @@ fn control(
         }
     }
     glide(&mut globe, dt, time.delta_secs());
+}
+
+fn wheel_notches(wheel: &mut MessageReader<MouseWheel>, pointer_enabled: bool) -> f64 {
+    if !pointer_enabled {
+        wheel.clear();
+        return 0.0;
+    }
+    wheel
+        .read()
+        .map(|event| match event.unit {
+            MouseScrollUnit::Line => f64::from(event.y),
+            MouseScrollUnit::Pixel => f64::from(event.y) / 100.0,
+        })
+        .sum()
 }
 
 /// Glides: a zoom spreads its notches over frames, a turn eases to its look.
@@ -741,6 +738,7 @@ fn drive_camera(
     mut requests: MessageReader<CameraRequest>,
     mut active: ResMut<ActiveCamera>,
     input: Res<EarthInput>,
+    capture: Res<ControlCapture>,
     window: Single<&Window, With<PrimaryWindow>>,
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -748,7 +746,9 @@ fn drive_camera(
     time: Res<Time>,
     mut last_pointer: Local<Option<Vec2>>,
 ) {
-    let pointer = window.cursor_position().filter(|_| input.enabled);
+    let pointer_enabled = capture.allows_pointer(*input);
+    let keyboard_enabled = capture.allows_keyboard(*input);
+    let pointer = window.cursor_position().filter(|_| pointer_enabled);
     let drag = match (pointer, *last_pointer) {
         (Some(now), Some(before)) if buttons.pressed(MouseButton::Left) => now - before,
         _ => Vec2::ZERO,
@@ -785,23 +785,16 @@ fn drive_camera(
             }
         }
     }
-    if input.enabled && keys.just_pressed(KeyCode::Escape) && host.active().is_some() {
+    if keyboard_enabled && keys.just_pressed(KeyCode::Escape) && host.active().is_some() {
         host.stop();
         globe.fov_deg = FOV_DEG;
     }
 
-    let notches: f64 = wheel
-        .read()
-        .map(|event| match event.unit {
-            MouseScrollUnit::Line => f64::from(event.y),
-            MouseScrollUnit::Pixel => f64::from(event.y) / 100.0,
-        })
-        .sum();
     let input = Input {
         dt: f64::from(time.delta_secs()),
         drag: (f64::from(drag.x), f64::from(drag.y)),
-        wheel: if input.enabled { notches } else { 0.0 },
-        keys: if input.enabled {
+        wheel: wheel_notches(&mut wheel, pointer_enabled),
+        keys: if keyboard_enabled {
             keys.get_pressed().map(|key| format!("{key:?}")).collect()
         } else {
             Vec::new()

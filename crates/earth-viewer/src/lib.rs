@@ -19,6 +19,8 @@ mod entities;
 pub mod geo;
 #[cfg(target_arch = "wasm32")]
 mod globe;
+#[cfg(any(target_arch = "wasm32", test))]
+mod input;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod labels;
 #[cfg(target_arch = "wasm32")]
@@ -51,8 +53,9 @@ pub use cameras::Choice;
 pub use entities::{HELD_POSES, Scene, SceneClock, SceneInput, Tracked};
 #[cfg(target_arch = "wasm32")]
 pub use globe::{
-    ActiveCamera, CameraRequest, EarthCamera, EarthInput, EarthPlugin, EarthSet, EarthSources,
-    EarthStatus,
+    ActiveCamera, CameraRequest, EarthCamera, EarthPlugin, EarthSet, EarthSources, EarthStatus,
 };
+#[cfg(target_arch = "wasm32")]
+pub use input::EarthInput;
 #[cfg(target_arch = "wasm32")]
 pub use shell::{PagePlugin, run};

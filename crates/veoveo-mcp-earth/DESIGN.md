@@ -631,9 +631,12 @@ moves to a new Bevy release when its tile crate does.
 The host adds no other 3D camera to the window, and finds the globe's camera by `EarthCamera`, not by `Camera3d`. A
 camera for its own interface draws after Earth's, with a higher `order`. Lights the host adds reach its own meshes and Earth's models. The tiles are unlit and take no light.
 
-**Input.** The `EarthInput` resource says whether the globe's controls and a camera script read the pointer, the wheel
-and the keys this frame. It is set by default. The host clears it while the person types in its controls or drags
-outside the globe. While it is clear, a drag in progress ends and the wheel and keys are ignored.
+**Input.** The `EarthInput` resource is the host's master switch for the globe's controls and camera scripts. It is
+enabled by default. Disabling it ends a drag and suppresses the pointer, wheel and keyboard. The standalone
+simulation panel also reserves each input channel it is using. A hovered panel or a pointer gesture that starts in
+the panel and is still active reserves the pointer and wheel. Focus within the panel reserves the keyboard,
+including camera modifiers, script keys and Escape. The canvas can still use the pointer and wheel while a
+simulation control retains keyboard focus.
 
 **The page's own.** The standalone page is the library's `PagePlugin`, which `src/main.rs` runs with `index.html`. It
 adds what belongs to the page:
@@ -848,8 +851,8 @@ resize and live reconnection use the same fit. The camera translates only
 as needed and backs away when the bounds cannot fit at its current distance.
 It keeps the current shot while the bounds fit or the unobscured viewport is
 too small for a useful fit. Globe camera input hands the camera over for the
-rest of that view, including after a seek or reconnect. Simulation controls
-keep their own pointer and keyboard input.
+rest of that view, including after a seek or reconnect. A focused simulation
+control keeps keyboard input while a pointer over the canvas can zoom or orbit.
 Simulations use the map's regular terrain depth by default. **Show through
 terrain** draws the vehicles and route in a separate Bevy depth pass after the
 map, preserving the map colour and letting simulated bodies occlude each

@@ -18,10 +18,11 @@ use veoveo_mcp_sim::link_visuals::{self, LinkVisualPlugin, LinkVisualStatus};
 use wasm_bindgen::{JsCast, JsValue};
 
 use crate::{
-    EarthCamera, EarthInput, EarthSet, EarthStatus, GeoAnchor, SceneClock, SceneInput, View,
+    EarthCamera, EarthSet, EarthStatus, GeoAnchor, SceneClock, SceneInput, View,
     camera::Pose,
     geo,
     globe::Globe,
+    input::ControlCapture,
     scene::Sun,
     simulation_guides::{RouteGuide, show_by_default},
     simulation_window::{FinalWindow, VehicleBounds, decode_live, finish_live},
@@ -285,9 +286,12 @@ fn live_unavailable() -> bool {
     read_value("earthSimulationUnavailable").and_then(|value| value.as_bool()) == Some(true)
 }
 
-fn camera_input(mut input: ResMut<EarthInput>) {
-    input.enabled =
-        read_value("earthSimulationCapturing").and_then(|value| value.as_bool()) != Some(true);
+fn camera_input(mut capture: ResMut<ControlCapture>) {
+    let captured = |key| read_value(key).and_then(|value| value.as_bool()) == Some(true);
+    capture.set_if_neq(ControlCapture {
+        pointer: captured("earthSimulationPointerCaptured"),
+        keyboard: captured("earthSimulationKeyboardCaptured"),
+    });
 }
 
 fn wait_for_live(mut commands: Commands, mut globe: ResMut<Globe>) {
