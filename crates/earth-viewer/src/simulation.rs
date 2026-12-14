@@ -26,7 +26,8 @@ use crate::{
     scene::Sun,
     simulation_guides::{RouteGuide, show_by_default},
     simulation_window::{
-        FinalWindow, SimulationViewport, VehicleBounds, decode_live, finish_live, focus_heading,
+        CssRect, FinalWindow, SimulationViewport, VehicleBounds, decode_live, finish_live,
+        focus_heading,
     },
 };
 use inspection::InspectionCollider;
@@ -143,13 +144,7 @@ impl SimulationView {
 
     pub(crate) fn view(&self) -> View {
         let anchor = self.anchor().expect("initialized geographic simulation");
-        let aspect = web_sys::window()
-            .and_then(|window| {
-                let width = window.inner_width().ok()?.as_f64()?;
-                let height = window.inner_height().ok()?.as_f64()?;
-                (height > 0.0 && width > 0.0).then_some(width / height)
-            })
-            .unwrap_or(1.0);
+        let aspect = css_rect("globe").map_or(1.0, CssRect::aspect);
         self.overview(anchor, aspect)
             .expect("initialized simulation vehicles")
     }
@@ -450,8 +445,7 @@ fn frame_vehicles(
 
     if let Some(position) = bounds.adjusted_eye(
         pose,
-        viewport.size,
-        viewport.clear,
+        viewport,
         globe.fov_deg.to_radians(),
         f64::from(lens.near),
         false,
@@ -461,28 +455,21 @@ fn frame_vehicles(
 }
 
 pub(crate) fn simulation_viewport(camera: &Camera) -> Option<SimulationViewport> {
-    // The fixed page controls and Bevy's logical viewport are both in CSS pixels.
-    let viewport = camera.logical_viewport_rect()?;
-    let size = viewport.size().as_dvec2();
-    if !size.is_finite() || size.min_element() <= 0.0 {
-        return None;
-    }
-    let panel =
-        |id| element(id).and_then(|element| element.dyn_into::<web_sys::HtmlElement>().ok());
-    let clear_width = panel("controls")
-        .filter(|controls| controls.offset_width() > 0)
-        .map_or(size.x, |controls| {
-            f64::from(controls.offset_left()) - f64::from(viewport.min.x)
-        });
-    let clear_height = panel("simulation")
-        .filter(|panel| panel.offset_height() > 0)
-        .map_or(size.y, |panel| {
-            f64::from(panel.offset_top()) - f64::from(viewport.min.y)
-        });
-    Some(SimulationViewport {
-        size,
-        clear: DVec2::new(clear_width, clear_height).clamp(DVec2::ZERO, size),
-    })
+    SimulationViewport::from_canvas(
+        css_rect("globe")?,
+        camera.physical_target_size()?,
+        camera.physical_viewport_rect()?,
+        css_rect("controls"),
+        css_rect("simulation"),
+    )
+}
+
+fn css_rect(id: &str) -> Option<CssRect> {
+    let rect = element(id)?.get_bounding_client_rect();
+    CssRect::new(
+        DVec2::new(rect.x(), rect.y()),
+        DVec2::new(rect.width(), rect.height()),
+    )
 }
 
 fn show_camera_choice(

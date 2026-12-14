@@ -878,7 +878,12 @@ at the selected tick in the simulation's WGS84 tangent frame. The simulation
 address stays intact while waiting for its first observation. Until the person
 operates the globe camera, Earth keeps the displayed vehicle bounds inside
 an inset of the actual Bevy viewport above the controls. Playback, seeking,
-resize and live reconnection use the same fit. The camera translates only
+resize and live reconnection use the same fit. Earth maps the camera's
+physical viewport, including its offset within the render target, into the
+globe canvas's rendered CSS rectangle. The camera and the page controls use
+those same client coordinates even while the backing buffer and display scale
+disagree. Framing uses Bevy's projection aspect for the rays through that
+rectangle and waits when the viewport has no valid size. The camera translates only
 as needed and backs away when the bounds cannot fit at its current distance.
 It keeps the current shot while the bounds fit or the unobscured viewport is
 too small for a useful fit. Globe input hands this overview to **Free camera**.

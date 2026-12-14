@@ -1,7 +1,7 @@
 //! Admission of Sim observation windows and framing of the displayed vehicles.
 use std::ops::RangeInclusive;
 
-use bevy::math::{DMat4, DQuat, DVec2, DVec3};
+use bevy::math::{DMat4, DQuat, DVec2, DVec3, URect, UVec2};
 use veoveo_mcp_sim::api::{
     assembly::{PartGeometry, PartLayout, PartTransform},
     ground::GroundGrid,
@@ -146,12 +146,12 @@ impl VehicleBounds {
     pub(crate) fn adjusted_eye(
         &self,
         pose: Pose,
-        viewport: DVec2,
-        clear: DVec2,
+        viewport: SimulationViewport,
         fov: f64,
         near: f64,
         manually_positioned: bool,
     ) -> Option<DVec3> {
+        let SimulationViewport { size, clear, .. } = viewport;
         if manually_positioned
             || !self.minimum.is_finite()
             || !clear.is_finite()
@@ -160,15 +160,14 @@ impl VehicleBounds {
             return None;
         }
         let pad = (0.08 * clear.min_element()).min(30.0);
-        let tan_y = (fov * 0.5).tan();
-        let tan = DVec2::new(tan_y * viewport.x / viewport.y, tan_y);
+        let tan = viewport.half_tangents(fov);
         let min_ray = DVec2::new(
-            2.0 * pad / viewport.x - 1.0,
-            1.0 - 2.0 * (clear.y - pad) / viewport.y,
+            2.0 * pad / size.x - 1.0,
+            1.0 - 2.0 * (clear.y - pad) / size.y,
         ) * tan;
         let max_ray = DVec2::new(
-            2.0 * (clear.x - pad) / viewport.x - 1.0,
-            1.0 - 2.0 * pad / viewport.y,
+            2.0 * (clear.x - pad) / size.x - 1.0,
+            1.0 - 2.0 * pad / size.y,
         ) * tan;
 
         // At each edge the nearer or farther plane is limiting, depending on
@@ -191,14 +190,76 @@ impl VehicleBounds {
     }
 }
 
-/// The Bevy viewport and the part above and to the left of the page controls.
+/// A nonempty rectangle in the page's CSS client coordinates.
+#[derive(Clone, Copy)]
+pub(crate) struct CssRect {
+    origin: DVec2,
+    size: DVec2,
+}
+
+impl CssRect {
+    pub(crate) fn new(origin: DVec2, size: DVec2) -> Option<Self> {
+        (origin.is_finite()
+            && size.min_element() > 0.0
+            && size.is_finite()
+            && (origin + size).is_finite())
+        .then_some(Self { origin, size })
+    }
+
+    pub(crate) fn aspect(self) -> f64 {
+        self.size.x / self.size.y
+    }
+
+    fn intersects(self, other: Self) -> bool {
+        self.origin.cmplt(other.origin + other.size).all()
+            && other.origin.cmplt(self.origin + self.size).all()
+    }
+}
+
+/// The camera viewport and its unobscured area in CSS pixels.
 #[derive(Clone, Copy)]
 pub(crate) struct SimulationViewport {
     pub(crate) size: DVec2,
-    pub(crate) clear: DVec2,
+    clear: DVec2,
+    projection_aspect: f64,
 }
 
 impl SimulationViewport {
+    pub(crate) fn from_canvas(
+        canvas: CssRect,
+        target: UVec2,
+        viewport: URect,
+        controls: Option<CssRect>,
+        panel: Option<CssRect>,
+    ) -> Option<Self> {
+        if viewport.min.cmpge(viewport.max).any() || viewport.max.cmpgt(target).any() {
+            return None;
+        }
+        // Bevy can still be rendering to the old backing size after a CSS resize.
+        // The physical viewport's fractions locate it within the displayed canvas.
+        let target = target.as_dvec2();
+        let physical = viewport.size().as_dvec2();
+        let view = CssRect::new(
+            canvas.origin + canvas.size * (viewport.min.as_dvec2() / target),
+            canvas.size * (physical / target),
+        )?;
+        let clear_width = controls
+            .filter(|controls| view.intersects(*controls))
+            .map_or(view.size.x, |controls| controls.origin.x - view.origin.x);
+        let clear_height = panel
+            .filter(|panel| view.intersects(*panel))
+            .map_or(view.size.y, |panel| panel.origin.y - view.origin.y);
+        Some(Self {
+            size: view.size,
+            clear: DVec2::new(clear_width, clear_height).clamp(DVec2::ZERO, view.size),
+            projection_aspect: physical.x / physical.y,
+        })
+    }
+
+    fn half_tangents(self, fov: f64) -> DVec2 {
+        DVec2::new(self.projection_aspect, 1.0) * (fov * 0.5).tan()
+    }
+
     fn usable(self) -> DVec2 {
         self.clear
             .max(DVec2::splat(MIN_CLEAR_SIDE_PX))
@@ -211,7 +272,7 @@ impl SimulationViewport {
         fov: f64,
     ) -> (f64, RangeInclusive<f64>) {
         let radius = (bounds.maximum - bounds.minimum).length() * 0.5;
-        let tangent = (fov * 0.5).tan() * self.usable().min_element() / self.size.y;
+        let tangent = (self.half_tangents(fov) * self.usable() / self.size).min_element();
         let minimum = (0.7 * radius).max(0.65);
         let range = (1.12 * radius / tangent.atan().sin()).max(minimum);
         (range, minimum..=range * 16.0)
@@ -219,8 +280,7 @@ impl SimulationViewport {
 
     pub(crate) fn centre_focus(self, pose: &mut Pose, target: DVec3, fov: f64) {
         let range = pose.pos.distance(target);
-        let scale = range * (fov * 0.5).tan() / self.size.y;
-        let inset = (self.size - self.usable()) * scale;
+        let inset = (DVec2::ONE - self.usable() / self.size) * self.half_tangents(fov) * range;
         pose.pos += pose.rot * DVec3::new(inset.x, -inset.y, 0.0);
     }
 }
@@ -686,17 +746,129 @@ mod tests {
     }
 
     #[test]
+    fn backing_scale_does_not_move_the_camera_in_the_same_css_view() {
+        let canvas = CssRect::new(DVec2::ZERO, DVec2::new(390.0, 820.0)).unwrap();
+        let controls = CssRect::new(DVec2::new(338.0, 12.0), DVec2::new(40.0, 100.0));
+        let panel = CssRect::new(DVec2::new(12.0, 332.0), DVec2::new(366.0, 476.0));
+        let viewport = |target: UVec2| {
+            SimulationViewport::from_canvas(
+                canvas,
+                target,
+                URect {
+                    min: UVec2::ZERO,
+                    max: target,
+                },
+                controls,
+                panel,
+            )
+            .unwrap()
+        };
+        let one = viewport(UVec2::new(390, 820));
+        // This is also the stale backing when the page has changed from 2x to 1x.
+        let two = viewport(UVec2::new(780, 1640));
+        let fov = std::f64::consts::FRAC_PI_3;
+        let pose = street_camera();
+        let target = DVec3::new(4.5, 0.4, 1.5);
+        let cars = [target, DVec3::new(3.0, 0.4, -1.5)];
+        let bounds = camera_bounds(pose, cars);
+        assert_eq!(one.size, DVec2::new(390.0, 820.0));
+        assert_eq!(one.clear, DVec2::new(338.0, 332.0));
+        assert_eq!(one.size, two.size);
+        assert_eq!(one.clear, two.clear);
+        assert_eq!(one.focus_range(&bounds, fov), two.focus_range(&bounds, fov));
+        let overview = bounds.adjusted_eye(pose, one, fov, 0.5, false).unwrap();
+        assert_eq!(
+            Some(overview),
+            bounds.adjusted_eye(pose, two, fov, 0.5, false)
+        );
+        assert_in_view(
+            Pose {
+                pos: overview,
+                ..pose
+            },
+            cars,
+            two,
+            fov,
+            0.5,
+        );
+
+        let mut first = pose;
+        let mut second = pose;
+        one.centre_focus(&mut first, target, fov);
+        two.centre_focus(&mut second, target, fov);
+        assert_eq!(first.pos, second.pos);
+        assert_eq!(first.rot, pose.rot);
+        assert_eq!(second.rot, pose.rot);
+    }
+
+    #[test]
+    fn offset_viewport_uses_client_rects_and_the_physical_projection() {
+        let canvas = CssRect::new(DVec2::new(30.0, 50.0), DVec2::new(400.0, 600.0)).unwrap();
+        let controls = CssRect::new(DVec2::new(300.0, 200.0), DVec2::new(50.0, 140.0));
+        let panel = CssRect::new(DVec2::new(150.0, 430.0), DVec2::new(250.0, 100.0));
+        let physical = URect::new(250, 500, 750, 1500);
+        let target = UVec2::new(1000, 2000);
+        let viewport =
+            SimulationViewport::from_canvas(canvas, target, physical, controls, panel).unwrap();
+        assert_eq!(
+            (canvas.aspect(), viewport.projection_aspect),
+            (2.0 / 3.0, 0.5)
+        );
+        assert_eq!(viewport.size, DVec2::new(200.0, 300.0));
+        assert_eq!(viewport.clear, DVec2::new(170.0, 230.0));
+
+        let far_from_viewport = CssRect::new(DVec2::new(30.0, 50.0), DVec2::new(100.0, 100.0));
+        let unobscured =
+            SimulationViewport::from_canvas(canvas, target, physical, far_from_viewport, None)
+                .unwrap();
+        assert_eq!(unobscured.clear, viewport.size);
+
+        // While the old backing is stretched, the projection still uses its physical aspect.
+        let fov = std::f64::consts::FRAC_PI_3;
+        let mut shot = Pose {
+            pos: DVec3::new(0.0, 0.0, 5.0),
+            rot: DQuat::IDENTITY,
+        };
+        viewport.centre_focus(&mut shot, DVec3::ZERO, fov);
+        let relative = -shot.pos;
+        let tan_y = (fov * 0.5).tan();
+        let x = relative.x / (-relative.z * tan_y * 0.5);
+        let y = relative.y / (-relative.z * tan_y);
+        let drawn = DVec2::new(1.0 + x, 1.0 - y) * viewport.size * 0.5;
+        assert!((drawn - viewport.clear * 0.5).length() < 1e-9);
+    }
+
+    #[test]
+    fn rejects_invalid_canvas_and_physical_viewport_sizes() {
+        for size in [
+            DVec2::new(0.0, 820.0),
+            DVec2::new(390.0, -1.0),
+            DVec2::new(f64::NAN, 820.0),
+            DVec2::splat(f64::INFINITY),
+        ] {
+            assert!(CssRect::new(DVec2::ZERO, size).is_none());
+        }
+        let size = DVec2::new(390.0, 820.0);
+        assert!(CssRect::new(DVec2::new(f64::NAN, 10.0), size).is_none());
+        let canvas = CssRect::new(DVec2::ZERO, size).unwrap();
+        let target = UVec2::new(780, 1640);
+        for (target, viewport) in [
+            (UVec2::ZERO, URect::new(0, 0, 390, 820)),
+            (target, URect::new(1, 0, 1, 1640)),
+            (target, URect::new(1, 0, 781, 1640)),
+        ] {
+            assert!(
+                SimulationViewport::from_canvas(canvas, target, viewport, None, None).is_none()
+            );
+        }
+    }
+
+    #[test]
     fn close_orbit_uses_measured_bounds_and_keeps_the_vehicle_above_the_controls() {
         let anchor = window().geographic_anchor.unwrap();
         let fov = std::f64::consts::FRAC_PI_3;
-        let wide = SimulationViewport {
-            size: DVec2::new(1400.0, 740.0),
-            clear: DVec2::new(1348.0, 570.0),
-        };
-        let narrow = SimulationViewport {
-            size: DVec2::new(500.0, 647.0),
-            clear: DVec2::new(448.0, 332.0),
-        };
+        let wide = test_viewport(DVec2::new(1400.0, 740.0), DVec2::new(1348.0, 570.0));
+        let narrow = test_viewport(DVec2::new(500.0, 647.0), DVec2::new(448.0, 332.0));
         let wheel = PartLayout {
             link: "wheel".to_owned(),
             geometry: PartGeometry::Cylinder {
@@ -763,18 +935,19 @@ mod tests {
             (DVec2::new(1400.0, 740.0), DVec2::new(1348.0, 570.0)),
             (DVec2::new(500.0, 647.0), DVec2::new(448.0, 462.0)),
         ] {
+            let viewport = test_viewport(viewport, clear);
             let mut pose = street_camera();
             for x in [0.0, 0.2, 0.4, 8.25, 0.0, 8.25] {
                 let cars = [DVec3::new(x, 0.4, -1.5), DVec3::new(x - 0.3, 0.4, 1.5)];
                 let bounds = camera_bounds(pose, cars);
-                if let Some(pos) = bounds.adjusted_eye(pose, viewport, clear, fov, near, false) {
+                if let Some(pos) = bounds.adjusted_eye(pose, viewport, fov, near, false) {
                     assert!((pose.rot.inverse() * (pos - pose.pos)).z >= -1e-9);
                     pose.pos = pos;
                 }
-                assert_in_view(pose, cars, viewport, clear, fov, near);
+                assert_in_view(pose, cars, viewport, fov, near);
                 assert!(
                     camera_bounds(pose, cars)
-                        .adjusted_eye(pose, viewport, clear, fov, near, false)
+                        .adjusted_eye(pose, viewport, fov, near, false)
                         .is_none()
                 );
             }
@@ -787,34 +960,38 @@ mod tests {
         let cars = [DVec3::new(0.0, 0.4, -1.5), DVec3::new(8.25, 0.4, 1.5)];
         let fov = std::f64::consts::FRAC_PI_3;
         let near = 0.5;
-        let wide = DVec2::new(1400.0, 740.0);
-        let wide_clear = DVec2::new(1348.0, 570.0);
-        if let Some(pos) =
-            camera_bounds(pose, cars).adjusted_eye(pose, wide, wide_clear, fov, near, false)
-        {
+        let wide = test_viewport(DVec2::new(1400.0, 740.0), DVec2::new(1348.0, 570.0));
+        if let Some(pos) = camera_bounds(pose, cars).adjusted_eye(pose, wide, fov, near, false) {
             pose.pos = pos;
         }
-        assert_in_view(pose, cars, wide, wide_clear, fov, near);
+        assert_in_view(pose, cars, wide, fov, near);
 
-        let narrow = DVec2::new(360.0, 690.0);
-        let narrow_clear = DVec2::new(308.0, 290.0);
+        let narrow = test_viewport(DVec2::new(360.0, 690.0), DVec2::new(308.0, 290.0));
         let bounds = camera_bounds(pose, cars);
+        assert!(bounds.adjusted_eye(pose, narrow, fov, near, true).is_none());
         assert!(
             bounds
-                .adjusted_eye(pose, narrow, narrow_clear, fov, near, true)
+                .adjusted_eye(
+                    pose,
+                    test_viewport(narrow.size, DVec2::new(308.0, 12.0)),
+                    fov,
+                    near,
+                    false,
+                )
                 .is_none()
         );
-        assert!(
-            bounds
-                .adjusted_eye(pose, narrow, DVec2::new(308.0, 12.0), fov, near, false)
-                .is_none()
-        );
-        let pos = bounds
-            .adjusted_eye(pose, narrow, narrow_clear, fov, near, false)
-            .unwrap();
+        let pos = bounds.adjusted_eye(pose, narrow, fov, near, false).unwrap();
         assert!((pose.rot.inverse() * (pos - pose.pos)).z > 0.0);
         pose.pos = pos;
-        assert_in_view(pose, cars, narrow, narrow_clear, fov, near);
+        assert_in_view(pose, cars, narrow, fov, near);
+    }
+
+    fn test_viewport(size: DVec2, clear: DVec2) -> SimulationViewport {
+        SimulationViewport {
+            size,
+            clear,
+            projection_aspect: size.x / size.y,
+        }
     }
 
     fn street_camera() -> Pose {
@@ -835,13 +1012,12 @@ mod tests {
     fn assert_in_view(
         pose: Pose,
         cars: [DVec3; 2],
-        viewport: DVec2,
-        clear: DVec2,
+        viewport: SimulationViewport,
         fov: f64,
         near: f64,
     ) {
-        let tan_y = (fov * 0.5).tan();
-        let tan_x = tan_y * viewport.x / viewport.y;
+        let tangent = viewport.half_tangents(fov);
+        let SimulationViewport { size, clear, .. } = viewport;
         for car in cars {
             let center = pose.rot.inverse() * (car - pose.pos);
             for dx in [-0.65, 0.65] {
@@ -849,8 +1025,8 @@ mod tests {
                     for dz in [-0.65, 0.65] {
                         let corner = center + DVec3::new(dx, dy, dz);
                         let depth = -corner.z;
-                        let x = (1.0 + corner.x / (depth * tan_x)) * viewport.x * 0.5;
-                        let y = (1.0 - corner.y / (depth * tan_y)) * viewport.y * 0.5;
+                        let x = (1.0 + corner.x / (depth * tangent.x)) * size.x * 0.5;
+                        let y = (1.0 - corner.y / (depth * tangent.y)) * size.y * 0.5;
                         assert!(
                             depth > near && x > 0.0 && x < clear.x && y > 0.0 && y < clear.y,
                             "{corner:?} projects to {x}, {y} in {clear:?}"
