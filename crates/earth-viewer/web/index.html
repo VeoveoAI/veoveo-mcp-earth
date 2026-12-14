@@ -81,37 +81,46 @@
       color: #e8ecf2; font: inherit; text-align: left; cursor: pointer; }
     #camera-list button:hover, #camera-list button:focus-visible { background: rgba(127, 178, 255, 0.16); outline: none; }
     #camera-list button[aria-current="true"] { background: rgba(127, 178, 255, 0.28); }
-    #simulation { position: fixed; bottom: 16px; left: 16px; z-index: 3; padding: 12px;
-      border-radius: 10px; max-width: calc(100vw - 56px); background: rgba(12, 16, 24, 0.92); }
-    #simulation-controls:not([hidden]), #simulation-display:not([hidden]) { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
-    #simulation-terrain { display: none; margin: 8px 0 0; color: #c6d2e1; }
+    #simulation { position: fixed; bottom: 12px; left: 12px; z-index: 3; padding: 10px 12px;
+      box-sizing: border-box; max-inline-size: min(36rem, calc(100% - 24px)); overflow-wrap: anywhere;
+      border-radius: 10px; background: rgba(12, 16, 24, 0.92); }
+    #simulation-controls:not([hidden]), #simulation-display:not([hidden]) { display: flex; flex-wrap: wrap;
+      align-items: center; gap: 6px 10px; margin-top: 6px; }
+    #simulation-terrain { display: none; }
+    #simulation-terrain, #simulation-appearance { margin: 4px 0 0; color: #c6d2e1; }
     body[data-state="ready"][data-tiles="refining"] #simulation-terrain { display: block; }
     #simulation-display label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
     #simulation-camera { min-width: 0; max-width: min(13rem, 60vw); font: inherit; }
-    #simulation-camera:focus-visible { outline: 2px solid #7fb2ff; outline-offset: 2px; }
-    #simulation button { border-radius: 6px; padding: 6px 9px; background: #243145; color: #f0f5fc; border: 1px solid #48586f; }
-    #simulation-seek { min-width: 72px; width: min(34vw, 240px); }
+    #simulation:focus-visible, #simulation :focus-visible { outline: 2px solid #7fb2ff; outline-offset: 2px; }
+    #simulation button { border-radius: 6px; padding: 4px 8px; background: #243145; color: #f0f5fc; border: 1px solid #48586f; }
+    #simulation-seek { flex: 1 1 6rem; min-inline-size: 4rem; max-inline-size: 16rem; }
     #simulation-reroute:not([hidden]) { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 8px; }
     #simulation-reroute label { display: grid; gap: 2px; }
     #simulation-reroute input { width: 5rem; }
     #simulation-control-status { margin: 8px 0 0; }
-    #simulation:has(#simulation-inspection[open]) { max-height: min(48dvh, 22rem); overflow-y: auto; overscroll-behavior: contain; }
-    #simulation-inspection { border-top: 1px solid #48586f; margin-top: 8px; padding-top: 6px; }
+    #simulation:has(#simulation-inspection[open]) { max-block-size: 58dvh; overflow-y: auto; overscroll-behavior: contain; }
+    #simulation-inspection { border-top: 1px solid #48586f; margin-top: 6px; padding-top: 5px; }
     #simulation-inspection summary { color: #acd0ff; cursor: pointer; width: fit-content; }
-    #simulation-inspection summary:focus-visible, #simulation-inspection select:focus-visible,
-    #simulation-inspection button:focus-visible { outline: 2px solid #7fb2ff; outline-offset: 2px; }
-    #simulation-inspection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
-    #simulation-inspection-link { box-sizing: border-box; min-width: 0; max-width: 100%; font: inherit; }
-    #simulation-inspection p { color: #c6d2e1; margin: 6px 0; max-width: 34rem; }
-    #simulation-inspection-values dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); gap: 5px 12px; margin: 8px 0; }
+    #simulation-inspection-actions { display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: center; gap: 4px 8px; margin: 4px 0; }
+    #simulation-inspection-link { box-sizing: border-box; min-width: 0; width: 100%; font: inherit; }
+    #simulation-inspection p { color: #c6d2e1; margin: 4px 0; }
+    #simulation-inspection-status:empty { margin: 0; }
+    #simulation-inspection-clearance-help { font-size: .875rem; }
+    #simulation-inspection-values dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+      gap: 4px 12px; margin: 6px 0 0; font-size: .875rem; }
     #simulation-inspection-values dt { color: #c6d2e1; }
     #simulation-inspection-values dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
     #simulation-inspection-values table { width: 100%; table-layout: fixed; border-collapse: collapse; }
     #simulation-inspection-values caption { font-weight: 600; text-align: left; }
     #simulation-inspection-values th, #simulation-inspection-values td {
-      padding: 4px 6px; border-bottom: 1px solid #48586f; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+      padding: 3px 4px; border-bottom: 1px solid #48586f; text-align: left; vertical-align: top; }
     #simulation-inspection-values th[scope="row"] { font-weight: 500; }
     #simulation-inspection-values td { font-variant-numeric: tabular-nums; }
+    @media (max-width: 30rem) {
+      #simulation-inspection-actions { grid-template-columns: minmax(0, 1fr); }
+      #simulation-inspection-refresh { justify-self: start; }
+    }
   </style>
   <!-- The Draco decoder comes from this origin; the shims must know before they load. -->
   <script>window.__tt_draco_base = "/draco/";</script>
@@ -147,7 +156,7 @@
 <div id="toast" role="status"></div>
 <div id="loading" role="status"><p><span class="loading">Loading the Earth…</span><span class="failed">The Earth viewer could not start.</span><span class="terrain">Map terrain is unavailable. Earth needs terrain to display the geographic view.</span></p></div>
 <div id="no-webgpu" hidden><p><strong>The globe needs WebGPU.</strong><br>Use a current Chrome, Edge, Safari or Firefox.</p></div>
-<section id="simulation" aria-label="Simulation view" hidden>
+<section id="simulation" aria-label="Simulation view" tabindex="0" hidden>
   <div id="simulation-status"></div>
   <div id="simulation-controls" hidden>
     <button id="simulation-play" type="button">Play</button>
@@ -173,11 +182,6 @@
     </div>
     <p id="simulation-inspection-status" role="status"></p>
     <div id="simulation-inspection-values" hidden>
-      <dl>
-        <div><dt>Position XYZ</dt><dd id="simulation-inspection-position"></dd></div>
-        <div><dt>Rotation XYZW</dt><dd id="simulation-inspection-rotation"></dd></div>
-        <div><dt>Scene geometry</dt><dd id="simulation-inspection-geometry"></dd></div>
-      </dl>
       <table aria-describedby="simulation-inspection-clearance-help">
         <caption>Lowest-point clearance</caption>
         <thead><tr><th scope="col">Geometry</th><th scope="col">Sim ground</th><th scope="col">Earth tile</th></tr></thead>
@@ -196,6 +200,11 @@
       </table>
       <p id="simulation-inspection-clearance-help">Positive is above the surface. Negative is below it.
         Loaded tiles can refine and may include roofs or bridges.</p>
+      <dl>
+        <div><dt>Position XYZ</dt><dd id="simulation-inspection-position"></dd></div>
+        <div><dt>Rotation XYZW</dt><dd id="simulation-inspection-rotation"></dd></div>
+        <div><dt>Scene geometry</dt><dd id="simulation-inspection-geometry"></dd></div>
+      </dl>
     </div>
   </details>
   <form id="simulation-reroute" hidden>

@@ -1,7 +1,7 @@
 //! Admission of Sim observation windows and framing of the displayed vehicles.
 use std::ops::RangeInclusive;
 
-use bevy::math::{DMat4, DVec2, DVec3};
+use bevy::math::{DMat4, DQuat, DVec2, DVec3};
 use veoveo_mcp_sim::api::{
     assembly::{PartGeometry, PartLayout, PartTransform},
     ground::GroundGrid,
@@ -11,6 +11,24 @@ use veoveo_mcp_sim::api::{
 use crate::{View, camera::Pose, geo};
 
 const MIN_CLEAR_SIDE_PX: f64 = 48.0;
+
+/// Only focus from the automatic overview seeds an orbit from the chassis.
+pub(crate) fn focus_heading(current: f64, overview_chassis: Option<([f32; 4], bool)>) -> f64 {
+    let Some((rotation, articulated)) = overview_chassis else {
+        return current;
+    };
+    // The articulated chassis is in the URDF root frame. The simple chassis
+    // faces local north before the recorded rotation is applied.
+    let forward_axis = if articulated { DVec3::X } else { DVec3::NEG_Z };
+    let forward = DQuat::from_array(rotation.map(f64::from)) * forward_axis;
+    let east_north = DVec2::new(forward.x, -forward.z);
+    if !east_north.is_finite() || east_north.length_squared() < 1e-8 {
+        return current;
+    }
+    // Orbit's heading faces the target, opposite the bearing of the eye.
+    let front = east_north.x.atan2(east_north.y).to_degrees();
+    (front + 180.0 + 45.0).rem_euclid(360.0)
+}
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum SurfaceGap {
@@ -271,6 +289,28 @@ mod tests {
         live::{LIVE_WINDOW_FRAMES, LiveCursor, NEXUS_FRAME},
         replay::{RECORDING_FORMAT, Replay},
     };
+
+    #[test]
+    fn overview_focus_starts_in_the_measured_front_quarter() {
+        let identity = [0.0, 0.0, 0.0, 1.0];
+        // The articulated root faces east and the simple root faces north.
+        assert_eq!(focus_heading(0.0, Some((identity, true))), 315.0);
+        assert_eq!(focus_heading(0.0, Some((identity, false))), 225.0);
+        let turned = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2)
+            .to_array()
+            .map(|value| value as f32);
+        assert!((focus_heading(0.0, Some((turned, true))) - 225.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn focus_leaves_an_existing_heading_and_handles_a_vertical_chassis() {
+        let chosen = 263.0;
+        assert_eq!(focus_heading(chosen, None), chosen);
+        let vertical = DQuat::from_rotation_z(std::f64::consts::FRAC_PI_2)
+            .to_array()
+            .map(|value| value as f32);
+        assert_eq!(focus_heading(chosen, Some((vertical, true))), chosen);
+    }
 
     const RUN: &str = "01234567-89ab-cdef-0123-456789abcdef";
 
@@ -780,7 +820,7 @@ mod tests {
     fn street_camera() -> Pose {
         Pose {
             pos: DVec3::new(0.0, 7.0, 9.0),
-            rot: bevy::math::DQuat::from_rotation_x((-42.0_f64).to_radians()),
+            rot: DQuat::from_rotation_x((-42.0_f64).to_radians()),
         }
     }
 

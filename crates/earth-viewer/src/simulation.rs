@@ -25,7 +25,9 @@ use crate::{
     input::ControlCapture,
     scene::Sun,
     simulation_guides::{RouteGuide, show_by_default},
-    simulation_window::{FinalWindow, SimulationViewport, VehicleBounds, decode_live, finish_live},
+    simulation_window::{
+        FinalWindow, SimulationViewport, VehicleBounds, decode_live, finish_live, focus_heading,
+    },
 };
 use inspection::InspectionCollider;
 
@@ -396,9 +398,7 @@ fn frame_vehicles(
     else {
         return;
     };
-    if let Some(command) = command.as_deref()
-        && view.displayed_frame().is_some()
-    {
+    if let (Some(command), Some(frame)) = (command.as_deref(), view.displayed_frame()) {
         match command {
             "all" => {
                 if let Some(overview) = view.overview(anchor, viewport.size.x / viewport.size.y) {
@@ -414,9 +414,19 @@ fn frame_vehicles(
             slot => {
                 if let Ok(index) = slot.parse::<usize>()
                     && let Some(bounds) = view.focus_bounds(index)
+                    && let Some(chassis) = frame.poses.get(index)
                 {
                     let (range, limits) = viewport.focus_range(&bounds, FOV_DEG.to_radians());
-                    let (heading, _, _) = attitude::of_camera(&globe.pose);
+                    let (current_heading, _, _) = attitude::of_camera(&globe.pose);
+                    let overview_chassis =
+                        (!globe.manually_positioned && !host.running()).then(|| {
+                            let articulated = view
+                                .layouts()
+                                .get(index)
+                                .is_some_and(|(_, parts)| !parts.is_empty());
+                            (chassis.rotation_xyzw, articulated)
+                        });
+                    let heading = focus_heading(current_heading, overview_chassis);
                     if host.start_focus(index, heading, range, limits).is_ok() {
                         globe.interrupt();
                     }

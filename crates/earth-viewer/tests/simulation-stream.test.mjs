@@ -40,7 +40,16 @@ test("Next delivery starts hidden and only the typed retained replay can expose 
 
 test("held link clearances pair both surfaces under one hidden, labelled inspector group", async () => {
   const page = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
-  const values = /<div id="simulation-inspection-values" hidden>([\s\S]*?)<\/details>/.exec(page)?.[1];
+  assert.match(page, /<section id="simulation" aria-label="Simulation view" tabindex="0" hidden>/);
+  assert.match(page, /#simulation:has\(#simulation-inspection\[open\]\)\s*\{[^}]*overflow-y:\s*auto/);
+  assert.match(page, /@media \(max-width: 30rem\)\s*\{\s*#simulation-inspection-actions\s*\{\s*grid-template-columns: minmax\(0, 1fr\);/);
+  const inspector = /<details id="simulation-inspection" hidden>([\s\S]*?)<\/details>/.exec(page)?.[1];
+  assert.match(inspector, /<summary>Inspect vehicle<\/summary>/);
+  assert.match(inspector, /<label for="simulation-inspection-link">Vehicle link<\/label>\s*<select id="simulation-inspection-link"><\/select>/);
+  assert.match(inspector, /<button id="simulation-inspection-refresh" type="button">Refresh terrain sample<\/button>/);
+  assert.match(inspector, /<p id="simulation-inspection-status" role="status">/);
+  const values = /<div id="simulation-inspection-values" hidden>([\s\S]*)/.exec(inspector)?.[1];
+  assert.match(values, /<\/table>[\s\S]*<dl>[\s\S]*id="simulation-inspection-position"[\s\S]*id="simulation-inspection-rotation"/);
   assert.match(values, /<table aria-describedby="simulation-inspection-clearance-help">/);
   assert.match(values, /<caption>Lowest-point clearance<\/caption>/);
   assert.match(values, /<th scope="col">Sim ground<\/th><th scope="col">Earth tile<\/th>/);

@@ -846,16 +846,21 @@ or clock.
 In a held articulated recording, **Inspect vehicle** shows the selected
 link's propagated position in simulation metres and its XYZW rotation. Earth
 uses the shared Bevy link inspector with the inverse of the recording's
-propagated geographic anchor. The link's current scene geometry identifies a
-loaded GLB, the admitted collision primitive or absent geometry. The inspector
-shows the signed clearances of the visible mesh and collider side by side
-against Sim ground and the loaded Earth tile. Both references use the same
-lowest point of each geometry. Sim clearance subtracts the authored ground
-height at the point's local X and Z using Sim's triangle interpolation. A
-recording without authored ground uses the flat Y-zero surface. Tile clearance
-subtracts the loaded tile height at the point's geographic footprint using
-ellipsoid-relative heights. An out-of-bounds ground sample leaves the Sim
-value unavailable. A missing tile hit leaves the Earth value unavailable.
+propagated geographic anchor. A compact panel keeps playback and camera
+controls above the selected link and its clearance table. The table shows
+the visible mesh and collider clearances against Sim ground and the loaded
+Earth tile side by side before the position, rotation and scene geometry
+details. At narrow widths the link selector spans the panel, with the
+terrain refresh control below it. The panel can receive keyboard focus
+and scroll when the viewport is too short. The scene geometry identifies
+a loaded GLB, the admitted collision primitive or absent geometry. Both
+references use the same lowest point of each geometry. Sim clearance
+subtracts the authored ground height at the point's local X and Z using
+Sim's triangle interpolation. A recording without authored ground uses
+the flat Y-zero surface. Tile clearance subtracts the loaded tile height
+at the point's geographic footprint using ellipsoid-relative heights.
+An out-of-bounds ground sample leaves the Sim value unavailable. A missing
+tile hit leaves the Earth value unavailable.
 Missing geometry leaves both unavailable. Positive means above the reference
 surface and negative means below it. Tile values describe the currently loaded
 surface, which may include a roof or bridge and may still refine. These
@@ -880,8 +885,12 @@ too small for a useful fit. Globe input hands this overview to **Free camera**.
 The **Camera** control can focus an admitted vehicle or return to **All
 vehicles**, which recenters the automatic overview at the displayed tick.
 Focus frames the selected vehicle's measured chassis and links above the
-controls. Its range comes from those bounds and the actual viewport. The
-target follows the frames shown during play, pause, seek and live observation
+controls. Its range comes from those bounds and the actual viewport. From
+the automatic overview, the initial orbit looks toward the vehicle from
+45 degrees off its forward direction, using the displayed chassis pose.
+A nearly vertical chassis, a change of focused vehicle or entry from
+**Free camera** keeps the current heading.
+The target follows the frames shown during play, pause, seek and live observation
 while drag and wheel retain the built-in orbit and zoom behavior. Escape
 returns to the free camera where it stands. The camera choice is local to
 the view and leaves the simulation clock, visibility settings and history
