@@ -98,28 +98,33 @@
     #simulation-reroute label { display: grid; gap: 2px; }
     #simulation-reroute input { width: 5rem; }
     #simulation-control-status { margin: 8px 0 0; }
-    #simulation:has(#simulation-inspection[open]) { max-block-size: 58dvh; overflow-y: auto; overscroll-behavior: contain; }
+    #simulation:has(#simulation-inspection[open]) { inline-size: min(36rem, calc(100% - 24px));
+      max-block-size: 58dvh; overflow-y: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
     #simulation-inspection { border-top: 1px solid #48586f; margin-top: 6px; padding-top: 5px; }
     #simulation-inspection summary { color: #acd0ff; cursor: pointer; width: fit-content; }
     #simulation-inspection-actions { display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
       align-items: center; gap: 4px 8px; margin: 4px 0; }
     #simulation-inspection-link { box-sizing: border-box; min-width: 0; width: 100%; font: inherit; }
     #simulation-inspection p { color: #c6d2e1; margin: 4px 0; }
-    #simulation-inspection-status:empty { margin: 0; }
+    #simulation-inspection-status { min-block-size: 1lh; }
+    #simulation-inspection-values[hidden][data-pending] { display: block; visibility: hidden; }
     #simulation-inspection-clearance-help { font-size: .875rem; }
     #simulation-inspection-values dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
       gap: 4px 12px; margin: 6px 0 0; font-size: .875rem; }
     #simulation-inspection-values dt { color: #c6d2e1; }
     #simulation-inspection-values dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    #simulation-inspection-position, #simulation-inspection-geometry { min-block-size: 1lh; }
+    #simulation-inspection-rotation { min-block-size: 2lh; }
     #simulation-inspection-values table { width: 100%; table-layout: fixed; border-collapse: collapse; }
     #simulation-inspection-values caption { font-weight: 600; text-align: left; }
     #simulation-inspection-values th, #simulation-inspection-values td {
       padding: 3px 4px; border-bottom: 1px solid #48586f; text-align: left; vertical-align: top; }
     #simulation-inspection-values th[scope="row"] { font-weight: 500; }
-    #simulation-inspection-values td { font-variant-numeric: tabular-nums; }
+    #simulation-inspection-values td { height: 2lh; font-variant-numeric: tabular-nums; }
     @media (max-width: 30rem) {
       #simulation-inspection-actions { grid-template-columns: minmax(0, 1fr); }
       #simulation-inspection-refresh { justify-self: start; }
+      #simulation:has(#simulation-inspection[open]) #simulation-status { min-block-size: 2lh; }
     }
   </style>
   <!-- The Draco decoder comes from this origin; the shims must know before they load. -->
@@ -180,8 +185,8 @@
       <select id="simulation-inspection-link"></select>
       <button id="simulation-inspection-refresh" type="button">Refresh terrain sample</button>
     </div>
-    <p id="simulation-inspection-status" role="status"></p>
-    <div id="simulation-inspection-values" hidden>
+    <p id="simulation-inspection-status" role="status">Sampling link…</p>
+    <div id="simulation-inspection-values" hidden data-pending>
       <table aria-describedby="simulation-inspection-clearance-help">
         <caption>Lowest-point clearance</caption>
         <thead><tr><th scope="col">Geometry</th><th scope="col">Sim ground</th><th scope="col">Earth tile</th></tr></thead>

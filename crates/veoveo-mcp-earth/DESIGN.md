@@ -869,9 +869,14 @@ or force claim.
 
 Selecting a link, holding a new tick or loading its visual refreshes both
 readings. A terrain refresh samples the current tiles for the same held
-geometry using the current floating origin. Resuming playback or closing
-inspection clears both readings. Camera focus leaves the selection and
-tick intact. The panel shares the recording's admission.
+geometry using the current floating origin. While a held link is being
+sampled, the panel keeps the measurement layout in place so playback,
+seek, link selection and refresh stay put. A pending message replaces
+the old held-tick status and both readings are hidden from view and
+assistive technology until the displayed link and tick have been sampled.
+Unavailable states and playback release the reserved measurement area.
+Closing inspection clears the readings. Camera focus leaves the selection
+and tick intact. The panel shares the recording's admission.
 
 The opening camera centers the measured vehicles and nearby route segments
 at the selected tick in the simulation's WGS84 tangent frame. The simulation

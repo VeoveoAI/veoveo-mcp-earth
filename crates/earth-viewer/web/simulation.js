@@ -95,11 +95,13 @@ export async function prepareSimulation() {
     window.earthSimulationMode = "replay";
     controls.hidden = false;
     const inspector = document.getElementById("simulation-inspection");
+    const inspectionStatus = document.getElementById("simulation-inspection-status");
     const values = document.getElementById("simulation-inspection-values");
     const refresh = document.getElementById("simulation-inspection-refresh");
     invalidateInspection = () => {
       values.hidden = true;
-      if (inspector.open) refresh.setAttribute("data-requested", "");
+      values.setAttribute("data-pending", "");
+      inspectionStatus.textContent = "Sampling link…";
     };
     inspector.addEventListener("toggle", invalidateInspection);
     document.getElementById("simulation-inspection-link").addEventListener("change", invalidateInspection);

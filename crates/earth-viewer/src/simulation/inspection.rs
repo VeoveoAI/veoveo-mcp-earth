@@ -94,10 +94,12 @@ fn show_inspection(
     };
     if !open {
         if cached.take().is_some() {
-            clear("");
+            clear("Sampling link…");
+            set_attribute(VALUES, "data-pending", true);
         }
         return;
     }
+    let pending = element(VALUES).is_some_and(|values| values.has_attribute("data-pending"));
     let ready = !view.playing && *status == EarthStatus::Ready;
     set_attribute(SELECT, "disabled", !ready);
     set_attribute(REFRESH, "disabled", !ready);
@@ -107,7 +109,7 @@ fn show_inspection(
         } else {
             "The geographic view is unavailable."
         };
-        if cached.take().is_some() {
+        if cached.take().is_some() || pending {
             clear(message);
         } else {
             text(STATUS, message);
@@ -136,13 +138,6 @@ fn show_inspection(
         clear("The geographic anchor is unavailable.");
         return;
     };
-    let refresh = element(REFRESH).is_some_and(|button| {
-        let requested = button.has_attribute("data-requested");
-        if requested {
-            let _ = button.remove_attribute("data-requested");
-        }
-        requested
-    });
     let selection = Selection {
         index,
         tick,
@@ -163,7 +158,7 @@ fn show_inspection(
             });
         *cached = Some(Inspection { selection, sample });
     }
-    if !changed && !refresh {
+    if !changed && !pending {
         return;
     }
     let Some(sample) = cached.as_ref().and_then(|cached| cached.sample.as_ref()) else {
@@ -201,6 +196,7 @@ fn show_inspection(
         sim_ground_gap(sample.visual_lowest_m, ground),
     );
     text(STATUS, &format!("Held at tick {tick}"));
+    set_attribute(VALUES, "data-pending", false);
     set_attribute(VALUES, "hidden", false);
 }
 
@@ -215,6 +211,7 @@ fn show_gap(id: &str, gap: SurfaceGap) {
 
 fn clear(message: &str) {
     set_attribute(VALUES, "hidden", true);
+    set_attribute(VALUES, "data-pending", false);
     for id in [
         POSITION,
         ROTATION,

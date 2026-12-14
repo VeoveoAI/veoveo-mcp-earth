@@ -47,8 +47,8 @@ test("held link clearances pair both surfaces under one hidden, labelled inspect
   assert.match(inspector, /<summary>Inspect vehicle<\/summary>/);
   assert.match(inspector, /<label for="simulation-inspection-link">Vehicle link<\/label>\s*<select id="simulation-inspection-link"><\/select>/);
   assert.match(inspector, /<button id="simulation-inspection-refresh" type="button">Refresh terrain sample<\/button>/);
-  assert.match(inspector, /<p id="simulation-inspection-status" role="status">/);
-  const values = /<div id="simulation-inspection-values" hidden>([\s\S]*)/.exec(inspector)?.[1];
+  assert.match(inspector, /<p id="simulation-inspection-status" role="status">Sampling link…<\/p>/);
+  const values = /<div id="simulation-inspection-values" hidden data-pending>([\s\S]*)/.exec(inspector)?.[1];
   assert.match(values, /<\/table>[\s\S]*<dl>[\s\S]*id="simulation-inspection-position"[\s\S]*id="simulation-inspection-rotation"/);
   assert.match(values, /<table aria-describedby="simulation-inspection-clearance-help">/);
   assert.match(values, /<caption>Lowest-point clearance<\/caption>/);
@@ -56,18 +56,19 @@ test("held link clearances pair both surfaces under one hidden, labelled inspect
   assert.match(values, /<th scope="row">Visible mesh<\/th>\s*<td id="simulation-inspection-visual-ground"><\/td>\s*<td id="simulation-inspection-visual"><\/td>/);
   assert.match(values, /<th scope="row">Collider<\/th>\s*<td id="simulation-inspection-collider-ground"><\/td>\s*<td id="simulation-inspection-collider"><\/td>/);
   assert.match(values, /id="simulation-inspection-clearance-help">Positive is above the surface\. Negative is below it\./);
+  assert.match(page, /#simulation-inspection-values\[hidden\]\[data-pending\]\s*\{\s*display: block; visibility: hidden;/);
 });
 
 for (const allowed of [true, false]) {
   test(`the ${allowed ? "readable" : "refused"} replay scopes the inspector to the recording`, async (t) => {
-    const attributes = new Map();
+    const attributes = new Set();
     const ids = new Map();
     const element = (id) => {
       if (!ids.has(id)) ids.set(id, Object.assign(new EventTarget(), {
-        hidden: true, open: false,
+        hidden: true, open: false, textContent: "",
         matches() { return false; },
         contains() { return false; },
-        setAttribute(name, value) { attributes.set(`${id}/${name}`, value); },
+        setAttribute(name) { attributes.add(`${id}/${name}`); },
       }));
       return ids.get(id);
     };
@@ -89,8 +90,10 @@ for (const allowed of [true, false]) {
     }
     const panel = element("simulation-inspection");
     const refresh = element("simulation-inspection-refresh");
-    const refreshKey = "simulation-inspection-refresh/data-requested";
+    const pendingKey = "simulation-inspection-values/data-pending";
+    const inspectionStatus = element("simulation-inspection-status");
     const values = element("simulation-inspection-values");
+    const play = element("simulation-play");
     if (!allowed) {
       await assert.rejects(prepareSimulation(), /could not be opened/);
       assert.equal(panel.hidden, true);
@@ -125,31 +128,45 @@ for (const allowed of [true, false]) {
     assert.equal(routes.checked, true);
     assert.equal(location.search, `?recording=${run}&tick=0`);
     panel.open = true;
-    for (const [id, event] of [["link", "change"], ["refresh", "click"]]) {
+    const settled = () => {
       values.hidden = false;
-      attributes.clear();
-      element(`simulation-inspection-${id}`).dispatchEvent(new Event(event));
+      attributes.delete(pendingKey);
+      inspectionStatus.textContent = "Held at tick 0";
+    };
+    const pending = () => {
       assert.equal(values.hidden, true);
-      assert.equal(attributes.has(refreshKey), true);
+      assert.equal(attributes.has(pendingKey), true);
+      assert.equal(inspectionStatus.textContent, "Sampling link…");
+    };
+    panel.dispatchEvent(new Event("toggle"));
+    pending();
+    for (const [id, event] of [["link", "change"], ["refresh", "click"]]) {
+      settled();
+      element(`simulation-inspection-${id}`).dispatchEvent(new Event(event));
+      pending();
       assert.equal(browser.earthSimulationCommand, undefined);
     }
     for (const [id, event, command] of [
-      ["simulation-seek", "input", "seek:15"],
       ["simulation-delivery", "click", "delivery"],
-      ["simulation-play", "click", "play"],
+      ["simulation-seek", "input", "seek:15"],
     ]) {
-      values.hidden = false;
+      settled();
       element(id).value = "15";
       element(id).dispatchEvent(new Event(event));
-      assert.equal(values.hidden, true);
+      pending();
       assert.equal(browser.earthSimulationCommand, command);
     }
-    values.hidden = false;
-    attributes.clear();
+    play.dispatchEvent(new Event("click"));
+    assert.equal(browser.earthSimulationCommand, "play");
+    pending();
+
+    settled();
     panel.open = false;
     panel.dispatchEvent(new Event("toggle"));
-    assert.equal(values.hidden, true);
-    assert.equal(attributes.size, 0);
+    pending();
+    panel.open = true;
+    panel.dispatchEvent(new Event("toggle"));
+    pending();
   });
 }
 
