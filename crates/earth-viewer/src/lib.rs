@@ -38,6 +38,8 @@ mod simulation;
 #[cfg(any(target_arch = "wasm32", test))]
 mod simulation_guides;
 #[cfg(any(target_arch = "wasm32", test))]
+mod simulation_shadows;
+#[cfg(any(target_arch = "wasm32", test))]
 mod simulation_window;
 #[cfg(target_arch = "wasm32")]
 mod sky;

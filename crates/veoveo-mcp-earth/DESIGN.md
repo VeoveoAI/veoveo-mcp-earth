@@ -439,7 +439,7 @@ without the `.meta` file Bevy otherwise asks for first. The file is read once ho
 is its own instance of the scene. A tinted entity's instance takes its own copy of each material, with the base colour
 multiplied by the tint in linear light, so textures and shading keep their detail. Its animations do not play. A model the globe cannot read shows nothing, and the
 console says why. Google's tiles carry their own light and are unlit, so the light the globe adds reaches only models: a sun
-50° above the horizon from the south-east of the floating origin, with ambient light and no shadows.
+50° above the horizon from the south-east of the floating origin, with ambient light. The ordinary globe does not cast shadows.
 
 `GET /models/{url}/model.glb` on the app origin reads a model from its URL, written in the path as unpadded base64url so
 that no proxy rewrites it. The globe picks a file's reader by its name, so every model is `model.glb` there, whatever its
@@ -914,6 +914,18 @@ floating-origin frame. Neither mode changes the anchor, height, routes or
 measured poses. The second camera exists only on the page with an admitted
 simulation and never selects tiles. Initial terrain loading, active refinement
 and terrain refusal are reported separately from the selected simulation tick.
+
+In a ready simulation with ordinary terrain depth, the existing globe sun
+casts short-range Bevy shadows from the displayed admitted GLB meshes.
+The shadow layer excludes fallback colliders, guides, and other scene
+geometry. An opaque unlit basemap tile can receive these shadows through
+an extension of its existing material on the same mesh. The extension
+keeps the baked colour, texture, alpha and depth and attenuates only the
+linear colour reached by an active shadow. The effect fades at the end of
+the cascades. Tiles without a shadow keep their ordinary colour, as do
+tiles in the through-terrain view. The tile-only depth view continues to
+serve ground shapes. The shadows are visual cues and leave both the
+recorded poses and the geometric clearance readings intact.
 
 Earth's server and Wasm viewer pin the same producer-owned Sim contract by
 Git revision. The Wasm viewer also uses its shared link-visual feature. The

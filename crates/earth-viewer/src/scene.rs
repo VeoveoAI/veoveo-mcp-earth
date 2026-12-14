@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use bevy::{
     gltf::GltfAssetLabel,
-    light::{DirectionalLight, GlobalAmbientLight},
+    light::{DirectionalLight, GlobalAmbientLight, NotShadowReceiver},
     math::DQuat,
     prelude::*,
     world_serialization::WorldAssetRoot,
@@ -31,6 +31,7 @@ use crate::{
     geo,
     globe::{EarthSet, MODELS},
     shapes::ShapeAssets,
+    simulation_shadows::SimulationShadows,
     timing::page_now,
 };
 
@@ -178,6 +179,7 @@ fn model_materials(
     added: Query<(Entity, &MeshMaterial3d<StandardMaterial>), Without<Tinted>>,
     (parents, models): (Query<&ChildOf>, Query<&ModelOf>),
     scene: Res<Scene>,
+    simulation: Option<Res<SimulationShadows>>,
     mut made: ResMut<TintedMaterials>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut commands: Commands,
@@ -186,6 +188,9 @@ fn model_materials(
         let Some(id) = owner(mesh, &parents, &models) else {
             continue;
         };
+        if simulation.is_some() {
+            commands.entity(mesh).insert(NotShadowReceiver);
+        }
         let Some(tint) = scene
             .entities
             .get(&id)

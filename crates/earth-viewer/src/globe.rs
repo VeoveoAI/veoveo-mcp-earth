@@ -8,7 +8,10 @@ use std::time::Duration;
 use bevy::{
     anti_alias::fxaa::Fxaa,
     asset::io::{AssetSourceBuilder, wasm::HttpWasmAssetReader},
-    camera::primitives::{Aabb, Frustum},
+    camera::{
+        primitives::{Aabb, Frustum},
+        visibility::RenderLayers,
+    },
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
     input::mouse::{MouseScrollUnit, MouseWheel},
     math::{DMat4, DVec3},
@@ -316,6 +319,10 @@ enum Drag {
 }
 
 impl Globe {
+    pub(crate) fn basemap_id(&self, sets: &Tiles3dSets) -> Option<u64> {
+        sets.set_id_for_anchor(self.tileset?)
+    }
+
     fn new(view: View) -> Self {
         let pose = Pose::from_view(view, 0.0);
         let (lat, lon, _) = geo::geodetic(pose.pos);
@@ -438,6 +445,7 @@ fn setup(
         Transform::IDENTITY,
         Tiles3dCamera,
         EarthCamera,
+        RenderLayers::default(),
         // Shapes on the ground read the surface view's depth, one sample a pixel: with MSAA
         // their edges break, so FXAA smooths edges.
         Msaa::Off,

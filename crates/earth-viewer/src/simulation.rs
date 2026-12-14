@@ -5,6 +5,7 @@ use bevy::{
     camera::{Camera3dDepthLoadOp, visibility::RenderLayers},
     core_pipeline::tonemapping::{DebandDither, Tonemapping},
     ecs::schedule::common_conditions::{resource_added, resource_exists},
+    light::{CascadeShadowConfigBuilder, NotShadowCaster},
     math::{DVec2, DVec3},
     prelude::*,
     render::view::Msaa,
@@ -25,6 +26,7 @@ use crate::{
     input::ControlCapture,
     scene::Sun,
     simulation_guides::{RouteGuide, show_by_default},
+    simulation_shadows::{self, CASTER_LAYER, SimulationShadows},
     simulation_window::{
         CssRect, FinalWindow, SimulationViewport, VehicleBounds, decode_live, finish_live,
         focus_heading,
@@ -269,6 +271,7 @@ impl SimulationView {
         } else {
             return;
         }
+        simulation_shadows::install(app);
         app.add_plugins(LinkVisualPlugin)
             .add_systems(
                 Update,
@@ -507,9 +510,15 @@ fn spawn(
     mut materials: ResMut<Assets<StandardMaterial>>,
     assets: Res<AssetServer>,
     sun: Single<Entity, With<Sun>>,
+    mut shadows: ResMut<SimulationShadows>,
 ) {
     let anchor = view.anchor().expect("initialized geographic simulation");
     let layouts = view.layouts();
+    shadows.visuals = layouts
+        .iter()
+        .flat_map(|(_, parts)| parts.iter())
+        .filter(|part| part.visual.is_some())
+        .count();
     if let Some(input) = element("simulation-show-routes") {
         let show = show_by_default(layouts.iter().map(|(_, assembly)| !assembly.is_empty()));
         let _ = js_sys::Reflect::set(&input, &"checked".into(), &JsValue::from_bool(show));
@@ -528,9 +537,16 @@ fn spawn(
     };
     let line = meshes.add(Cuboid::from_size(Vec3::ONE));
     let ring = meshes.add(Annulus::new(0.84, 1.0));
-    commands
-        .entity(*sun)
-        .insert(RenderLayers::layer(0).with(SIMULATION_LAYER));
+    commands.entity(*sun).insert((
+        RenderLayers::layer(0).with(SIMULATION_LAYER),
+        CascadeShadowConfigBuilder {
+            num_cascades: 2,
+            first_cascade_far_bound: 12.0,
+            maximum_distance: 48.0,
+            ..default()
+        }
+        .build(),
+    ));
     commands.spawn((
         SimulationCamera,
         Camera3d {
@@ -570,6 +586,7 @@ fn spawn(
                     children.spawn((
                         Part::Rover(index),
                         SimulationMesh,
+                        NotShadowCaster,
                         RenderLayers::layer(SIMULATION_LAYER),
                         Mesh3d(meshes.add(Cuboid::from_size(Vec3::from_array(half) * 2.0))),
                         MeshMaterial3d(material.clone()),
@@ -607,6 +624,7 @@ fn spawn(
                         .spawn((
                             ChildOf(link),
                             SimulationMesh,
+                            NotShadowCaster,
                             RenderLayers::layer(SIMULATION_LAYER),
                             Mesh3d(mesh),
                             MeshMaterial3d(surface),
@@ -643,6 +661,7 @@ fn spawn(
                             ChildOf(guides),
                             Part::Guide(index, guide),
                             SimulationMesh,
+                            NotShadowCaster,
                             RenderLayers::layer(SIMULATION_LAYER),
                             Mesh3d(mesh),
                             MeshMaterial3d(surface.clone()),
@@ -694,32 +713,60 @@ fn show_appearance(status: Res<LinkVisualStatus>) {
 #[allow(clippy::type_complexity)]
 fn sync_view(
     earth: Single<
-        (&Camera, &Transform, &Projection),
+        (&Camera, &Transform, &Projection, &mut RenderLayers),
         (With<EarthCamera>, Without<SimulationCamera>),
     >,
     overlay: Single<
         (&mut Camera, &mut Transform, &mut Projection),
         (With<SimulationCamera>, Without<EarthCamera>),
     >,
-    mut meshes: Query<&mut RenderLayers, With<SimulationMesh>>,
-    status: Res<EarthStatus>,
-    mut previous_layer: Local<Option<usize>>,
+    sun: Single<(&mut DirectionalLight, &mut RenderLayers), (With<Sun>, Without<EarthCamera>)>,
+    mut meshes: Query<
+        &mut RenderLayers,
+        (With<SimulationMesh>, Without<EarthCamera>, Without<Sun>),
+    >,
+    (status, visuals, mut shadows): (
+        Res<EarthStatus>,
+        Res<LinkVisualStatus>,
+        ResMut<SimulationShadows>,
+    ),
+    mut previous_layers: Local<Option<(usize, bool)>>,
 ) {
     let through_terrain = checked("simulation-through-terrain");
     let ready = *status == EarthStatus::Ready && !live_unavailable();
-    let layer = if ready && !through_terrain {
-        0
-    } else {
-        SIMULATION_LAYER
-    };
-    if *previous_layer != Some(layer) {
+    let normal_depth = ready && !through_terrain;
+    let layer = if normal_depth { 0 } else { SIMULATION_LAYER };
+    // The binding status first describes this simulation after its first PostUpdate.
+    let active = shadows.update(
+        normal_depth && previous_layers.is_some(),
+        visuals.pending,
+        visuals.unavailable,
+    );
+    let (base_camera, base_transform, base_projection, mut view_layers) = earth.into_inner();
+    if *previous_layers != Some((layer, active)) {
+        let (mut light, mut sun_layers) = sun.into_inner();
+        light.shadow_maps_enabled = active;
+        sun_layers.set_if_neq(if active {
+            RenderLayers::layer(CASTER_LAYER)
+        } else {
+            RenderLayers::layer(0).with(SIMULATION_LAYER)
+        });
+        view_layers.set_if_neq(if active {
+            RenderLayers::layer(0).with(CASTER_LAYER)
+        } else {
+            RenderLayers::default()
+        });
         for mut layers in &mut meshes {
-            layers.set_if_neq(RenderLayers::layer(layer));
+            // The admitted GLB children mirror the collider's layers in LinkVisualPlugin.
+            layers.set_if_neq(if active {
+                RenderLayers::layer(layer).with(CASTER_LAYER)
+            } else {
+                RenderLayers::layer(layer)
+            });
         }
-        *previous_layer = Some(layer);
+        *previous_layers = Some((layer, active));
     }
 
-    let (base_camera, base_transform, base_projection) = earth.into_inner();
     let (mut camera, mut transform, mut projection) = overlay.into_inner();
     camera.is_active = ready && through_terrain;
     if camera.is_active {
