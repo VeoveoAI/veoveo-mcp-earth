@@ -13,7 +13,7 @@ use veoveo_hub_sdk::{
 };
 use veoveo_mcp_earth::{
     contract::{
-        EarthPermission::{self, GlobeView},
+        EarthPermission::{self, GlobeControl, GlobeView, SceneEdit},
         script::RhaiContext,
     },
     mcp::EarthMcp,
@@ -49,12 +49,29 @@ async fn the_tool_is_listed_with_its_permission() {
         assert_eq!(
             tool_names(&viewer.rpc("tools/list", json!({})).await),
             [
-                "edit_scene",
                 "find_place",
                 "open_simulation",
                 "open_view",
                 "validate_scene_script"
             ]
+        );
+
+        let change = json!({
+            "name": "edit_scene", "arguments": {"scene": "view", "script": "entities()"}
+        });
+        let refused = viewer.rpc("tools/call", change.clone()).await;
+        assert!(refused["error"].is_object(), "{refused}");
+        let controller = hub(&[GlobeView, GlobeControl], Some(ORIGIN));
+        let tools = tool_names(&controller.rpc("tools/list", json!({})).await);
+        assert!(tools.iter().any(|name| name == "reroute_simulation"));
+        assert!(!tools.iter().any(|name| name == "edit_scene"));
+        let refused = controller.rpc("tools/call", change).await;
+        assert!(refused["error"].is_object(), "{refused}");
+
+        let editor = hub(&[SceneEdit], Some(ORIGIN));
+        assert_eq!(
+            tool_names(&editor.rpc("tools/list", json!({})).await),
+            ["edit_scene"]
         );
 
         let nothing = hub(&[], Some(ORIGIN));
@@ -74,7 +91,8 @@ async fn the_tool_is_listed_with_its_permission() {
 async fn scene_script_context_and_validation_are_caller_scoped() {
     let uri = "earth://rhai/scene-edit";
     let viewer = hub(&[GlobeView], Some(ORIGIN));
-    let tools = viewer.rpc("tools/list", json!({})).await;
+    let editor = hub(&[GlobeView, SceneEdit], Some(ORIGIN));
+    let tools = editor.rpc("tools/list", json!({})).await;
     let tools = tools["result"]["tools"].as_array().unwrap();
     let edit = tools
         .iter()

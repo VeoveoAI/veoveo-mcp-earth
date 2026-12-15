@@ -214,7 +214,7 @@ static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
         )
         .tool::<EditSceneRequest, _, _>(
             "Edit a scene's entities and shapes with a Rhai script. Changes apply together when the script succeeds, and pages showing the scene see the changes at once. The script context at earth://rhai/scene-edit lists the available bindings. The skill draw-earth provides examples.",
-            policy(),
+            RoutePolicy::permission(EarthPermission::SceneEdit).expect("Earth scene edit permission"),
             |domain, request, context| async move { domain.edit_scene(request, context).await },
         )
         .tool_resource_meta::<EditSceneRequest, _>("ai.veoveo/rhai", ReadScriptContext)
@@ -265,6 +265,26 @@ mod tests {
         assert_eq!(
             authorization["requirements"]["appOrigin"]["permission"], "earth.globe.view",
             "{authorization}"
+        );
+        assert_eq!(
+            authorization["requirements"]["tools"]["edit_scene"]["permission"], "earth.scene.edit",
+            "{authorization}"
+        );
+        assert_eq!(
+            authorization["requirements"]["tools"]["reroute_simulation"]["permission"],
+            "earth.globe.control",
+            "{authorization}"
+        );
+        let permissions = authorization["permissions"].as_array().unwrap();
+        let edit = permissions
+            .iter()
+            .find(|permission| permission["permission"] == "earth.scene.edit")
+            .unwrap();
+        assert_eq!(edit["access"], "write");
+        assert_eq!(edit["resource"], "earth.scene");
+        assert!(
+            edit.get("risks")
+                .is_none_or(|risks| risks == &serde_json::json!([]))
         );
     }
 }

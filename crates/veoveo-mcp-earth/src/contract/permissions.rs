@@ -27,6 +27,9 @@ pub enum EarthPermission {
     /// Send a reroute from the Earth App to an authorized active Sim Task.
     #[vocabulary(rename = "earth.globe.control")]
     GlobeControl,
+    /// Publish changes to a tenant scene.
+    #[vocabulary(rename = "earth.scene.edit")]
+    SceneEdit,
 }
 
 impl EarthPermission {
@@ -38,13 +41,16 @@ impl EarthPermission {
 
 impl PermissionDefinition for EarthPermission {
     fn resource(self) -> &'static str {
-        "earth.globe"
+        match self {
+            Self::GlobeView | Self::GlobeControl => "earth.globe",
+            Self::SceneEdit => "earth.scene",
+        }
     }
 
     fn access(self) -> Access {
         match self {
             Self::GlobeView => Access::Read,
-            Self::GlobeControl => Access::Write,
+            Self::GlobeControl | Self::SceneEdit => Access::Write,
         }
     }
 
@@ -53,7 +59,7 @@ impl PermissionDefinition for EarthPermission {
     fn risks(self) -> &'static [Risk] {
         match self {
             Self::GlobeView => &[Risk::Billed],
-            Self::GlobeControl => &[],
+            Self::GlobeControl | Self::SceneEdit => &[],
         }
     }
 }

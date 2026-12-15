@@ -32,7 +32,7 @@ binary       veoveo-mcp-earth
 repository   veoveo-mcp-earth
 slug         earth
 URI scheme   earth
-permissions  earth.globe.view
+permissions  earth.globe.view, earth.scene.edit, earth.globe.control
 MCP          /earth/mcp
 app origin   earth.{apps domain}
 liveness     /livez
@@ -66,7 +66,7 @@ The server answers two questions for a caller: where is this place, and how do I
 | Surface | Name | Permission | Result |
 |---|---|---|---|
 | Tool | `open_view` | `earth.globe.view` | `ViewLink`: the view, the scene it shows if it names one, the app origin's URL that opens the globe there, and the App's URI |
-| Tool | `edit_scene` | `earth.globe.view` | `SceneEdit`: what a Rhai script put into and removed from a [scene](#scenes), and what it returned; see [Editing a scene](#editing-a-scene) |
+| Tool | `edit_scene` | `earth.scene.edit` | `SceneEdit`: what a Rhai script put into and removed from a [scene](#scenes), and what it returned; see [Editing a scene](#editing-a-scene) |
 | Tool | `find_place` | `earth.globe.view` | `FoundPlaces`: up to five places Google's Geocoding API finds for a name or an address, each with its address, its point and a view that frames it |
 | App | `ui://earth/globe` | `earth.globe.view` | Direct entry to Earth's authenticated globe, with an inline document for tool results |
 | App origin | `earth.{apps domain}` | `earth.globe.view` | The globe's page, its files, the Map Tiles forwarder, the page's place search, the [scenes](#scenes) and the models they name |
@@ -306,7 +306,14 @@ connection closes, its entities leave and the other connections are told. A scen
 placed is forgotten, and nothing is written to disk.
 
 A scene's name is 1 to 64 lowercase letters, digits or `-`, and belongs to the person's tenant: the same name in two tenants
-is two scenes. Joining, feeding or editing a scene takes `earth.globe.view`. A scene holds at most 256 entities and 16 MiB of
+is two scenes. Joining takes `earth.globe.view`, a billed read permission covering map and place reads and access to Earth
+replay. A viewer receives the initial snapshot and subsequent updates. To send any
+entity, pose, removal or camera message, the connection also needs the unbilled write
+permission `earth.scene.edit` in its forwarded identity at upgrade. A refused message
+returns an error and leaves the scene and receiving connection intact. The same write
+permission authorizes the MCP edit tool. Per-entity ownership still applies.
+`earth.globe.control` authorizes the separate live simulation reroute path.
+A scene holds at most 256 entities and 16 MiB of
 their descriptions. A message is at most 64 KiB, except an `entity` with a shape, at most 1 MiB. A connection with more than
 1,024 messages or 32 MiB waiting is closed. The server keeps at most 60 poses a second of one entity. Its allowance refills at that rate up to one
 second's worth, so poses that a network delivers together are all kept, and a pose beyond the allowance is dropped.
@@ -344,7 +351,7 @@ at the Earth's level, and its `entity` message is at most 1 MiB.
 
 ### Editing A Scene
 
-`edit_scene` takes a scene's name and a Rhai script, and runs the script against the scene as the person who called it.
+`edit_scene` requires `earth.scene.edit`. It takes a scene's name and a Rhai script, and runs the script against the scene as the person who called it.
 The script has [Earth's Rhai](#earths-rhai) and these functions on the scene:
 
 | Function | What it does |

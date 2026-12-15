@@ -6,9 +6,9 @@ description: Draw on the Earth globe for a person - points, routes, areas, airsp
 # Draw on the Earth
 
 A scene is a named set of entities the globe shows: points, lines, areas and volumes, and aircraft or vehicles that
-programs drive. You change a scene with `edit_scene`, giving its `scene` name and a Rhai `script`, and you show it
-to the person with `open_view` and the same `scene`. Pages already showing the scene update at once, so you can
-edit it again while the person watches. You do not see the globe yourself.
+programs drive. Use `earth__edit_scene` with `earth.scene.edit`, giving the scene name and a Rhai script.
+Use `earth__open_view` with `earth.globe.view` and the same scene to give the person its globe link.
+Pages already showing the scene receive updates as you edit.
 
 A script's changes apply together when it ends without an error, and not at all when it fails: the error names its line
 and column, so fix the script and call again. The answer lists the ids you put and removed and the script's last value.

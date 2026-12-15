@@ -34,6 +34,8 @@ use tokio::sync::{Notify, mpsc};
 use veoveo_hub_sdk::HubInternalIdentity;
 use veoveo_types::TenantId;
 
+use crate::contract::EarthPermission;
+
 /// The messages waiting for one connection beyond its newest poses: descriptions,
 /// removals, cameras and refusals. A connection with this many unsent, or this many bytes,
 /// is dropped.
@@ -294,7 +296,7 @@ impl Scenes {
 
     /// The connection's life: what it sends is checked and passed on, and what the scene
     /// sends it goes out, until either side closes.
-    async fn connect(self, socket: WebSocket, key: SceneKey) {
+    async fn connect(self, socket: WebSocket, key: SceneKey, can_edit: bool) {
         let (id, scene, mut control, outbox) = self.join(&key);
         tracing::debug!(scene = %key.1, connection = id, "a scene's connection opened");
         let (mut sink, mut stream) = socket.split();
@@ -338,7 +340,11 @@ impl Scenes {
         while let Some(Ok(frame)) = stream.next().await {
             match frame {
                 Frame::Text(text) => {
-                    let refusal = lock(&scene.state).receive(id, text.as_str());
+                    let refusal = if can_edit {
+                        lock(&scene.state).receive(id, text.as_str())
+                    } else {
+                        Some("Scene changes require earth.scene.edit.".to_owned())
+                    };
                     if let Some(detail) = refusal {
                         let refusal = Message::Error(Refusal { detail }).text();
                         if !outbox.send(refusal) {
@@ -603,6 +609,13 @@ async fn join(
         )
             .into_response();
     };
+    if !identity.grants(&EarthPermission::GlobeView.name()) {
+        return (
+            StatusCode::FORBIDDEN,
+            "Viewing a scene requires earth.globe.view.",
+        )
+            .into_response();
+    }
     let Ok(name) = SceneName::parse(name) else {
         return (
             StatusCode::NOT_FOUND,
@@ -610,11 +623,12 @@ async fn join(
         )
             .into_response();
     };
+    let can_edit = identity.grants(&EarthPermission::SceneEdit.name());
     let key = (identity.authority.tenant.clone(), name);
     upgrade
         .max_message_size(MAX_SHAPE_MESSAGE_BYTES)
         .max_frame_size(MAX_SHAPE_MESSAGE_BYTES)
-        .on_upgrade(move |socket| scenes.connect(socket, key))
+        .on_upgrade(move |socket| scenes.connect(socket, key, can_edit))
 }
 
 #[cfg(test)]

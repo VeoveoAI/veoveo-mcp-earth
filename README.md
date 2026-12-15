@@ -98,7 +98,8 @@ Then `open_view` gives the link that opens the globe there, showing the scene. T
 
 ## Fly entities with a driver
 
-A driver is any program that streams a scene. The reference driver, `earth-drive`, runs a flight script: which entities
+A driver streams changes into a scene with both `earth.globe.view` and `earth.scene.edit`.
+The reference driver, `earth-drive`, runs a flight script: which entities
 exist, and where each one is at a time. This one circles Stockholm City Hall
 ([flights/circle.rhai](crates/earth-drive/flights/circle.rhai)):
 

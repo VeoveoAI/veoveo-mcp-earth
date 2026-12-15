@@ -108,7 +108,10 @@ async fn quiet(socket: &mut Socket) {
 async fn a_driver_feeds_a_scene_that_a_page_joins_later() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let _ = veoveo_hub_sdk::tls::install();
-        let hub = TestHub::new(server()).granting([EarthPermission::GlobeView.name()]);
+        let hub = TestHub::new(server()).granting([
+            EarthPermission::GlobeView.name(),
+            EarthPermission::SceneEdit.name(),
+        ]);
         let token = hub.token();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -163,6 +166,49 @@ async fn a_driver_feeds_a_scene_that_a_page_joins_later() {
         send(&mut page, camera.clone()).await;
         assert_eq!(next(&mut driver).await, camera);
 
+        let without_view = hub.token_granting([EarthPermission::SceneEdit.name()]);
+        assert_eq!(
+            open(address, &flight, Some(&without_view)).await.err(),
+            Some(403)
+        );
+        let viewer_permissions = [
+            vec![EarthPermission::GlobeView.name()],
+            vec![
+                EarthPermission::GlobeView.name(),
+                EarthPermission::GlobeControl.name(),
+            ],
+        ];
+        let mut tick = 1.0;
+        for permissions in viewer_permissions {
+            let view_token = hub.token_granting(permissions);
+            let mut viewer = open(address, &flight, Some(&view_token)).await.unwrap();
+            assert_eq!(next(&mut viewer).await, camera);
+            assert_eq!(next(&mut viewer).await, entity);
+            assert_eq!(next(&mut viewer).await["t"], tick);
+            let changes = [
+                json!({"type": "entity", "id": "pin"}),
+                json!({"type": "entity", "id": "shape", "shape": {
+                    "type": "Point", "coordinates": [18.0, 59.3, 0.0]
+                }}),
+                pose(3.0),
+                json!({"type": "remove", "id": "rq180"}),
+                json!({"type": "camera", "name": "extra", "script": "fn title() { \"Extra\" }"}),
+            ];
+            for change in changes {
+                send(&mut viewer, change).await;
+                assert_eq!(
+                    next(&mut viewer).await,
+                    json!({"type": "error", "detail": "Scene changes require earth.scene.edit."})
+                );
+            }
+            quiet(&mut driver).await;
+            tick += 1.0;
+            send(&mut driver, pose(tick)).await;
+            assert_eq!(next(&mut viewer).await["t"], tick);
+            assert_eq!(next(&mut page).await["t"], tick);
+            viewer.close(None).await.unwrap();
+        }
+
         // Another scene of the tenant hears none of it.
         let mut elsewhere = open(address, &path(&hub, "flight-2"), Some(&token))
             .await
@@ -186,8 +232,8 @@ async fn an_edit_s_shapes_and_points_reach_every_page_and_outlive_every_connecti
     tokio::time::timeout(Duration::from_secs(60), async {
         let _ = veoveo_hub_sdk::tls::install();
         let scenes = Scenes::default();
-        let hub = TestHub::new(editing(&scenes)).granting([EarthPermission::GlobeView.name()]);
-        let token = hub.token();
+        let hub = TestHub::new(editing(&scenes)).granting([EarthPermission::SceneEdit.name()]);
+        let token = hub.token_granting([EarthPermission::GlobeView.name()]);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let router = editing(&scenes).into_router();
