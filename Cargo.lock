@@ -560,7 +560,7 @@ dependencies = [
 [[package]]
 name = "bevy_3d_tiles"
 version = "0.6.0"
-source = "git+https://github.com/VeoveoAI/bevy_3d_tiles?rev=6b58f494f0dd85099467ae93b3ec49a2c6739576#6b58f494f0dd85099467ae93b3ec49a2c6739576"
+source = "git+https://github.com/VeoveoAI/bevy_3d_tiles?rev=2e4d98f7f0243f023ec3e9f40c8891b4270f85a5#2e4d98f7f0243f023ec3e9f40c8891b4270f85a5"
 dependencies = [
  "bevy",
  "bevy_3d_tiles_prepare",
@@ -585,7 +585,7 @@ dependencies = [
 [[package]]
 name = "bevy_3d_tiles_prepare"
 version = "0.3.0"
-source = "git+https://github.com/VeoveoAI/bevy_3d_tiles?rev=6b58f494f0dd85099467ae93b3ec49a2c6739576#6b58f494f0dd85099467ae93b3ec49a2c6739576"
+source = "git+https://github.com/VeoveoAI/bevy_3d_tiles?rev=2e4d98f7f0243f023ec3e9f40c8891b4270f85a5#2e4d98f7f0243f023ec3e9f40c8891b4270f85a5"
 dependencies = [
  "serde_json",
  "thiserror 2.0.21",

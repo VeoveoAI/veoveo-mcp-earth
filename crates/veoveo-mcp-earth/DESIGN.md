@@ -183,6 +183,12 @@ The globe asks for the detail CesiumJS asks for: a tile refines while its geomet
 on screen. The crate measures the error in physical pixels, so the globe passes 16 times the page's device-pixel ratio;
 on a high-density screen the crate's own 10 physical pixels would ask for about ten times the tiles for the same view.
 
+The tileset document's version determines how the crate interprets each tile's geometric error. In 3D Tiles 1.1,
+the crate scales the error by the largest stretch of the composed tile transforms, including the placement of an
+external tileset in its parent. In 1.0, it uses the authored error in metres. The crate bounds geographic regions
+over their full WGS84 longitude, latitude and height intervals, so a small tile crossing the antimeridian can be
+culled using a local bound.
+
 A tile that leaves the view keeps its decoded meshes and textures for five minutes of the time the page draws, so turning
 back to it costs neither a fetch nor a decode. The five minutes do not run while the page is hidden. The globe keeps at
 most 1,024 tiles; past that, the least recently wanted go first. A tile evicted and wanted again within its session
