@@ -1,6 +1,7 @@
 //! A host app that embeds the globe, as the design's "Embedding" describes: its own Bevy app
-//! and canvas, a marker it draws on a geographic anchor, and two RQ-180 aircraft it feeds in
-//! memory on its own clock, with play, pause, seek and a follow camera. Red circles Stockholm
+//! and canvas, a marker it draws on a geographic anchor, and two tracks it feeds in memory on
+//! its own clock, with play, pause, seek and a follow camera. The page's optional `model`
+//! query parameter supplies a model for both tracks. Red circles Stockholm
 //! City Hall for the whole two minutes; blue circles the other way and leaves at 60 s. Its
 //! panel turns the globe's input off while the pointer is over it or one of its fields has
 //! focus.
@@ -32,9 +33,6 @@ mod host {
     };
     use wasm_bindgen::{JsCast as _, JsValue};
 
-    /// The aircraft both teams fly in the demos, in Lore, which the models' route reads as the
-    /// signed-in person.
-    const RQ_180: &str = "https://veoveo.bioma.ai/lore/repositories/4006d4132238ad92e9ed67da432937fc/files/main/models/rq-180.glb";
     /// The marker's anchor: Stockholm City Hall, metres above the ellipsoid.
     const CITY_HALL: (f64, f64, f64) = (59.3275, 18.0543, 30.0);
     /// The producer's timeline, and when blue leaves it, seconds.
@@ -79,12 +77,15 @@ mod host {
                     pitch: -35.0,
                 },
             })
-            .init_resource::<Producer>()
+            .insert_resource(Producer {
+                model: example_model(),
+                ..default()
+            })
             .init_resource::<Watch>()
-            .add_systems(Startup, (spawn_marker, start))
+            .add_systems(Startup, (spawn_marker, spawn_tracks, start))
             .add_systems(
                 Update,
-                (host_input, host_commands, produce)
+                (host_input, host_commands, produce, update_tracks)
                     .chain()
                     .before(EarthSet::Scene),
             )
@@ -92,10 +93,31 @@ mod host {
             .run();
     }
 
+    fn example_model() -> Option<Model> {
+        let window = web_sys::window()?;
+        let search = window.location().search().ok()?;
+        let url = web_sys::UrlSearchParams::new_with_str(&search)
+            .ok()?
+            .get("model")?;
+        let model = Model::new(url).ok();
+        if let Some(status) = window
+            .document()
+            .and_then(|document| document.get_element_by_id("model-status"))
+        {
+            status.set_text_content(
+                model
+                    .is_none()
+                    .then_some("The model parameter must name a valid HTTP or HTTPS URL."),
+            );
+        }
+        model
+    }
+
     /// The host's own feed: the time shown, whether it moves, the index of the last pose fed,
     /// and whether blue is still in the scene.
     #[derive(Resource)]
     struct Producer {
+        model: Option<Model>,
         t: f64,
         playing: bool,
         fed: i64,
@@ -105,6 +127,7 @@ mod host {
     impl Default for Producer {
         fn default() -> Self {
             Self {
+                model: None,
                 t: 0.0,
                 playing: true,
                 fed: 0,
@@ -146,11 +169,11 @@ mod host {
         }
     }
 
-    fn described(name: &str, tint: &str) -> Message {
+    fn described(name: &str, tint: &str, model: Option<&Model>) -> Message {
         let mut entity = Described::new(id(name));
         entity.label = Some(name.to_owned());
         entity.tint = Tint::parse(tint).ok();
-        entity.model = Some(Model::new(RQ_180).expect("the RQ-180's URL is a valid model"));
+        entity.model = model.cloned();
         Message::Entity(entity)
     }
 
@@ -178,14 +201,14 @@ mod host {
     }
 
     /// The scene at `t`, with poses from the last one at or before it to `AHEAD_S` after.
-    fn snapshot(t: f64) -> SceneInput {
+    fn snapshot(t: f64, model: Option<&Model>) -> SceneInput {
         let mut messages: Vec<Message> = present(t)
             .into_iter()
             .map(|name| {
                 if name == "red" {
-                    described(name, "#e8423a")
+                    described(name, "#e8423a", model)
                 } else {
-                    described(name, "#3a74e8")
+                    described(name, "#3a74e8", model)
                 }
             })
             .collect();
@@ -198,7 +221,7 @@ mod host {
             self.t = t.clamp(0.0, LENGTH_S);
             self.fed = step_at(self.t + AHEAD_S);
             self.blue_in = self.t < BLUE_LEAVES_S;
-            inputs.write(snapshot(self.t));
+            inputs.write(snapshot(self.t, self.model.as_ref()));
         }
     }
 
@@ -254,6 +277,63 @@ mod host {
     /// The marker's base, at its anchor's own point: where the console measures it.
     #[derive(Component)]
     struct MarkerBase;
+
+    /// The host draws these markers when the example has no aircraft model.
+    #[derive(Component)]
+    struct TrackMarker(&'static str);
+
+    fn track_anchor(name: &str, time: f64) -> GeoAnchor {
+        let pose = pose(name, time);
+        GeoAnchor {
+            lat: pose.lat.expect("the demo supplies latitude"),
+            lon: pose.lon.expect("the demo supplies longitude"),
+            height: pose.alt.expect("the demo supplies altitude"),
+        }
+    }
+
+    fn spawn_tracks(
+        mut commands: Commands,
+        producer: Res<Producer>,
+        mut meshes: ResMut<Assets<Mesh>>,
+        mut materials: ResMut<Assets<StandardMaterial>>,
+    ) {
+        if producer.model.is_some() {
+            return;
+        }
+        let mesh = meshes.add(Sphere::new(22.0));
+        for (name, color) in [
+            ("red", Color::srgb(0.91, 0.26, 0.23)),
+            ("blue", Color::srgb(0.23, 0.45, 0.91)),
+        ] {
+            let material = materials.add(StandardMaterial {
+                base_color: color,
+                unlit: true,
+                ..default()
+            });
+            commands
+                .spawn((track_anchor(name, 0.0), TrackMarker(name)))
+                .with_children(|anchor| {
+                    anchor.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material)));
+                });
+        }
+    }
+
+    fn update_tracks(
+        producer: Res<Producer>,
+        mut markers: Query<(&TrackMarker, &mut GeoAnchor, &mut Visibility)>,
+    ) {
+        for (marker, mut anchor, mut visibility) in &mut markers {
+            let visible = marker.0 == "red" || producer.blue_in;
+            visibility.set_if_neq(if visible {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+            if visible {
+                anchor.set_if_neq(track_anchor(marker.0, producer.t));
+            }
+        }
+    }
 
     /// Whether the globe reads input: not while the panel has the pointer or the focus.
     fn host_input(mut input: ResMut<EarthInput>) {
