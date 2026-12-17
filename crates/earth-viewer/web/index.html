@@ -361,17 +361,23 @@
     document.getElementById("no-webgpu").hidden = false;
     report("failed", "this browser has no WebGPU adapter");
   } else {
-    const { prepareSimulation } = await import("/simulation.js?v=__BUILD__");
-    try {
-      await prepareSimulation();
-    } catch (error) {
-      document.getElementById("simulation-status").textContent = error.message;
-    }
-    const { default: init } = await import("/earth_viewer.js?v=__BUILD__");
-    // Bevy ends its start function with an exception so that the browser keeps the event loop.
-    init({ module_or_path: "/earth_viewer_bg.wasm?v=__BUILD__" }).catch((error) => {
-      if (!String(error).includes("Using exceptions for control flow")) report("failed", error);
+    const simulationReady = import("/simulation.js?v=__BUILD__").then(async ({ prepareSimulation }) => {
+      try {
+        await prepareSimulation();
+      } catch (error) {
+        document.getElementById("simulation-status").textContent = error.message;
+      }
     });
+    Promise.all([
+      simulationReady,
+      import("/earth_viewer.js?v=__BUILD__"),
+      fetch("/earth_viewer_bg.wasm?v=__BUILD__"),
+    ])
+      .then(([, { default: init }, wasm]) => init({ module_or_path: wasm }))
+      .catch((error) => {
+        // Bevy ends its start function with an exception so that the browser keeps the event loop.
+        if (!String(error).includes("Using exceptions for control flow")) report("failed", error);
+      });
   }
 </script>
 </body>

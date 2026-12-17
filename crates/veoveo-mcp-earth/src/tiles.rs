@@ -4,7 +4,10 @@
 //! profile binds, so the real key never enters the sandbox. A request that opens a
 //! session, one without `session`, is billed by Google; the server records it for the
 //! person before forwarding it.
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Extension, Router,
@@ -32,11 +35,12 @@ const KEY: &str = "key";
 /// The query parameter that keeps a request inside a session.
 const SESSION: &str = "session";
 /// The headers of Google's answer the browser gets back.
-const ANSWER_HEADERS: [header::HeaderName; 5] = [
+const ANSWER_HEADERS: [header::HeaderName; 6] = [
     header::CONTENT_TYPE,
     header::CONTENT_LENGTH,
     header::CONTENT_ENCODING,
     header::CACHE_CONTROL,
+    header::VARY,
     header::ETAG,
 ];
 
@@ -61,6 +65,17 @@ impl Forwarder {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60))
+            .user_agent(concat!(
+                env!("CARGO_PKG_NAME"),
+                "/",
+                env!("CARGO_PKG_VERSION"),
+                " (gzip)"
+            ))
+            // Preserve the upstream representation if another dependency enables decoding.
+            .no_gzip()
+            .no_brotli()
+            .no_deflate()
+            .no_zstd()
             .build()?;
         Ok(Self {
             http,
@@ -140,7 +155,7 @@ async fn forward(
             "The forwarder takes only /tiles/v1/3dtiles/….",
         );
     };
-    if opens_session(query.as_deref()) {
+    let ledger_ms = if opens_session(query.as_deref()) {
         let Some(Extension(identity)) = identity else {
             return problem(
                 StatusCode::UNAUTHORIZED,
@@ -152,6 +167,7 @@ async fn forward(
             tenant: identity.authority.tenant.clone(),
             principal: identity.actor.id.clone(),
         };
+        let started = Instant::now();
         if let Err(error) = forwarder
             .ledger
             .record(EarthUsage::MapTilesSession, actor)
@@ -165,12 +181,17 @@ async fn forward(
             );
         }
         // The path alone: the query holds the key's placeholder and the session.
+        let elapsed = started.elapsed().as_millis();
         tracing::info!(path = %path, "opening a Map Tiles session");
-    }
+        Some(elapsed)
+    } else {
+        None
+    };
     let mut upstream = forwarder.http.get(url);
     if let Some(encoding) = request_headers.get(header::ACCEPT_ENCODING) {
         upstream = upstream.header(header::ACCEPT_ENCODING, encoding);
     }
+    let started = Instant::now();
     let answer = match upstream.send().await {
         Ok(answer) => answer,
         Err(error) => {
@@ -182,14 +203,23 @@ async fn forward(
             );
         }
     };
+    let upstream_ms = started.elapsed().as_millis();
     let status = answer.status();
     if !status.is_success() {
         tracing::warn!(path = %path, status = status.as_u16(), "Map Tiles answered with an error");
     }
-    let mut response = Response::builder().status(status);
+    let timing = match ledger_ms {
+        Some(ledger_ms) => {
+            format!("earth-upstream;dur={upstream_ms}, earth-ledger;dur={ledger_ms}")
+        }
+        None => format!("earth-upstream;dur={upstream_ms}"),
+    };
+    let mut response = Response::builder()
+        .status(status)
+        .header("server-timing", timing);
     for name in ANSWER_HEADERS {
-        if let Some(value) = answer.headers().get(&name) {
-            response = response.header(name, value.clone());
+        for value in answer.headers().get_all(&name) {
+            response = response.header(&name, value.clone());
         }
     }
     let body = Body::from_stream(answer.bytes_stream().map_err(std::io::Error::other));

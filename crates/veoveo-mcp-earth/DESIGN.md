@@ -122,7 +122,10 @@ makes under `target/globe/`, at the root of its app origin, so the page and ever
 The files say `Cache-Control: no-cache`, so the browser revalidates them. A CDN in front of the origin may still keep
 scripts for hours (Cloudflare turns a `.js` file's `no-cache` into `max-age=14400`, and leaves the page and the WASM
 alone), so the page and the first host name `shims.js`, the glue and the WASM with their build's digest in a `v` query
-parameter, which `openshell/run` writes into them: a page always loads the glue and the WASM of one build. The page sets `window.__tt_draco_base` to
+parameter, which `openshell/run` writes into them: a page always loads the glue and the WASM of one build. Once the
+browser finds a WebGPU adapter, the page starts the simulation and viewer module imports and the versioned WASM fetch
+together. It prepares the simulation before starting Bevy, passing the streaming WASM response to the viewer's glue.
+The page sets `window.__tt_draco_base` to
 `/draco/` before the shims load. The globe attaches Google's root tileset at `/tiles/v1/3dtiles/root.json` on its own
 origin, with no key, and resolves the tileset's absolute paths under `/tiles`, so every request it makes reaches the
 forwarder.
@@ -212,8 +215,15 @@ that says so.
 `GET /tiles/v1/3dtiles/{path}` on the app origin forwards to `https://tile.googleapis.com/v1/3dtiles/{path}`. The
 forwarder takes nothing else: another path or method answers 404 or 405. It keeps the browser's query except `key`, adds
 `key` with the placeholder in `GOOGLE_MAPS_API_KEY`, and streams Google's answer back with its status, `Content-Type`,
-`Content-Length`, `Content-Encoding`, `Cache-Control` and `ETag`. It stores nothing. Its log names the path of each session's opening request
-and of each answer Google refuses, with the status, and never a query, which holds the key's placeholder and the session.
+`Content-Length`, `Content-Encoding`, `Cache-Control`, `Vary` and `ETag`. It stores nothing. Its log names the path of
+each session's opening request and of each answer Google refuses, with the status, and never a query, which holds the
+key's placeholder and the session.
+
+Earth forwards the browser's `Accept-Encoding` as received and identifies its upstream client as
+`veoveo-mcp-earth/<version> (gzip)`. Google chooses the representation and Earth streams those bytes unchanged,
+including responses with `Cache-Control: no-transform`. The `earth-upstream` member of `Server-Timing` reports
+elapsed milliseconds through upstream response headers, including OpenShell. `earth-ledger` reports the separate
+ledger duration for a session opening.
 
 The key itself is a credential of the installation's provider profile `vv-factory-map-tiles`, in OpenShell's custody. Its
 query-parameter binding at `tile.googleapis.com` lets OpenShell's proxy replace the placeholder in `key` on the way out, so
