@@ -192,6 +192,9 @@ external tileset in its parent. In 1.0, it uses the authored error in metres. Th
 over their full WGS84 longitude, latitude and height intervals, so a small tile crossing the antimeridian can be
 culled using a local bound.
 
+When a tile drops out of the wanted cut, cancelling its request frees a slot for newly wanted tiles in the same
+update, even when another tileset needs the slot.
+
 A tile that leaves the view keeps its decoded meshes and textures for five minutes of the time the page draws, so turning
 back to it costs neither a fetch nor a decode. The five minutes do not run while the page is hidden. The globe keeps at
 most 1,024 tiles; past that, the least recently wanted go first. A tile evicted and wanted again within its session
