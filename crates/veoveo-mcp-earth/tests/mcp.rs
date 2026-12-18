@@ -10,12 +10,10 @@ use veoveo_hub_sdk::{
         testing::{self, TestHub},
     },
     registration::AppOrigin,
+    rhai::{ModuleImports, RhaiContext, RhaiConvention},
 };
 use veoveo_mcp_earth::{
-    contract::{
-        EarthPermission::{self, GlobeControl, GlobeView, SceneEdit},
-        script::RhaiContext,
-    },
+    contract::EarthPermission::{self, GlobeControl, GlobeView, SceneEdit},
     mcp::EarthMcp,
 };
 
@@ -99,6 +97,10 @@ async fn scene_script_context_and_validation_are_caller_scoped() {
         .find(|tool| tool["name"] == "edit_scene")
         .unwrap();
     assert_eq!(edit["_meta"]["ai.veoveo/rhai"]["resourceUri"], uri);
+    assert_eq!(
+        edit["_meta"]["ai.veoveo/rhai"]["validationTool"],
+        "validate_scene_script"
+    );
     let open = tools
         .iter()
         .find(|tool| tool["name"] == "open_view")
@@ -116,11 +118,29 @@ async fn scene_script_context_and_validation_are_caller_scoped() {
     let read = viewer.rpc("resources/read", json!({"uri": uri})).await;
     let context: RhaiContext =
         serde_json::from_str(read["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(context.convention, "ai.veoveo/rhai");
+    assert_eq!(context.convention, RhaiConvention::Rhai);
     assert_eq!(context.context, "earth.scene-edit");
-    assert_eq!(context.module_imports, "disabled");
-    assert_eq!(context.validation_tool, "earth__validate_scene_script");
+    assert_eq!(context.module_imports, ModuleImports::Disabled);
+    assert_eq!(context.max_source_bytes.get(), 64 * 1024);
+    assert!(!context.entry_points[0].optional);
     assert!(context.bindings.to_string().contains("fetch"));
+    let discovered = veoveo_hub_sdk::testing::rhai(
+        &editor,
+        "edit_scene",
+        "fetch(\"https://absent.invalid\"); throw \"never run\";",
+        "let valid = 1;\nif (",
+    )
+    .await;
+    assert_eq!(discovered, context);
+    let editor_only = hub(&[SceneEdit], Some(ORIGIN));
+    let listed = editor_only.rpc("tools/list", json!({})).await;
+    let edit = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "edit_scene")
+        .unwrap();
+    assert!(edit["_meta"]["ai.veoveo/rhai"].is_null());
 
     let request = json!({"name": "validate_scene_script", "arguments": {
         "script": "fetch(\"https://absent.invalid\"); throw \"never run\";"

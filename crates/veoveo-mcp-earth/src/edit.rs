@@ -3,7 +3,10 @@
 //! `fetch(url)`. Entities cross as Earth's `Entity` values, each with
 //! its `Pose`, never as maps. The script changes its copy; when it ends without an
 //! error the scene takes every change together, or none of them, and every page is told.
-use std::sync::{Arc, Mutex, PoisonError};
+use std::{
+    num::NonZeroU32,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use earth_scene::{
     Entity, EntityId, Place, Pose, SceneName,
@@ -11,14 +14,18 @@ use earth_scene::{
 };
 use rhai::{Dynamic, Engine, OptimizationLevel, module_resolvers::StaticModuleResolver};
 use serde_json::Value;
-use veoveo_hub_sdk::{HubInternalIdentity, hosting::ForwardedBearer};
+use veoveo_hub_sdk::{
+    HubInternalIdentity,
+    hosting::ForwardedBearer,
+    rhai::{
+        Diagnostic, DiagnosticPhase, Effect, EntryPoint, ModuleImports, RhaiContext,
+        RhaiConvention, ScriptValidation,
+    },
+};
 use veoveo_types::TenantId;
 
 use crate::{
-    contract::{
-        MAX_SCRIPT_BYTES, SceneEdit,
-        script::{Diagnostic, Effect, EntryPoint, RhaiContext, ScriptValidation},
-    },
+    contract::{MAX_SCRIPT_BYTES, SceneEdit},
     fetch::Fetcher,
     scenes::{Change, Placed, Scenes, now_s},
 };
@@ -217,14 +224,21 @@ pub(crate) fn context() -> serde_json::Result<RhaiContext> {
         description: description.to_owned(),
     };
     Ok(RhaiContext {
-        convention: "ai.veoveo/rhai".to_owned(),
+        convention: RhaiConvention::Rhai,
         context: "earth.scene-edit".to_owned(),
         entry_points: vec![EntryPoint {
             name: "script".to_owned(),
             parameters: Vec::new(),
             result: "Dynamic".to_owned(),
+            optional: false,
         }],
-        module_imports: "disabled".to_owned(),
+        module_imports: ModuleImports::Disabled,
+        max_source_bytes: NonZeroU32::new(
+            MAX_SCRIPT_BYTES
+                .try_into()
+                .expect("script limit fits contract"),
+        )
+        .expect("nonzero script limit"),
         effects: vec![
             effect(
                 "fetch",
@@ -234,7 +248,6 @@ pub(crate) fn context() -> serde_json::Result<RhaiContext> {
             effect("remove", "Stage removal of an entity the caller owns."),
         ],
         bindings: serde_json::from_str(&inspection_engine().gen_fn_metadata_to_json(false)?)?,
-        validation_tool: "earth__validate_scene_script".to_owned(),
     })
 }
 
@@ -255,7 +268,7 @@ pub(crate) fn validate(source: &str) -> ScriptValidation {
         diagnostics: diagnostic
             .into_iter()
             .map(|(message, position)| Diagnostic {
-                phase: "compile".to_owned(),
+                phase: DiagnosticPhase::Compile,
                 message,
                 line: position.line(),
                 column: position.position(),

@@ -217,7 +217,7 @@ static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
             RoutePolicy::permission(EarthPermission::SceneEdit).expect("Earth scene edit permission"),
             |domain, request, context| async move { domain.edit_scene(request, context).await },
         )
-        .tool_resource_meta::<EditSceneRequest, _>("ai.veoveo/rhai", ReadScriptContext)
+        .rhai::<EditSceneRequest, _, ValidateScript>(ReadScriptContext)
         .tool::<FindPlaceRequest, _, _>(
             "Find places by name or address with the installation's place search: up to five, the likeliest first, each with its address, its point and a `view` that frames it, to pass to `open_view`. Each search is billed to the installation.",
             policy(),
