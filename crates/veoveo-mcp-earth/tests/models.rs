@@ -55,6 +55,7 @@ fn person_token() -> String {
             expires_at: now + TimeDelta::hours(1),
         },
         principal: actor.clone(),
+        app: None,
     };
     HubInternalTokenIssuer::new(
         TokenIssuer::parse(testing::TEST_ISSUER).unwrap(),
