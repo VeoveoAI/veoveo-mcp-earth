@@ -169,8 +169,8 @@ impl View {
     }
 
     /// The globe's query for the view and the scene it shows,
-    /// `lat=…&lon=…[&alt=…]&range=…&heading=…&pitch=…[&scene=…]`: degrees to a
-    /// micro-degree (about 0.1 m), metres to a decimetre.
+    /// `lat=…&lon=…[&alt=…]&range=…&heading=…&pitch=…[&scene=…]`, preserving the
+    /// precision of each f64. A heading of 360 degrees names north, written as zero.
     pub fn query(&self, scene: Option<&str>) -> String {
         let mut query = self.to_string();
         if let Some(scene) = scene {
@@ -187,14 +187,19 @@ impl View {
 
 impl fmt::Display for View {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "lat={:.6}&lon={:.6}", self.lat, self.lon)?;
+        write!(f, "lat={}&lon={}", self.lat, self.lon)?;
         if let Some(alt) = self.alt {
-            write!(f, "&alt={alt:.1}")?;
+            write!(f, "&alt={alt}")?;
         }
+        let heading = if self.heading == 360.0 || self.heading == 0.0 {
+            0.0
+        } else {
+            self.heading
+        };
         write!(
             f,
-            "&range={:.1}&heading={:.1}&pitch={:.1}",
-            self.range, self.heading, self.pitch
+            "&range={}&heading={heading}&pitch={}",
+            self.range, self.pitch
         )
     }
 }
@@ -275,12 +280,12 @@ mod tests {
         assert_eq!(view.alt, None);
         assert_eq!(
             view.query(None),
-            "lat=59.329300&lon=18.068600&range=1500.0&heading=0.0&pitch=-45.0"
+            "lat=59.3293&lon=18.0686&range=1500&heading=0&pitch=-45"
         );
         let with_alt = View::new(48.8584, 2.2945, Some(35.0), 600.0, 300.0, -25.0).unwrap();
         assert_eq!(
             with_alt.query(None),
-            "lat=48.858400&lon=2.294500&alt=35.0&range=600.0&heading=300.0&pitch=-25.0"
+            "lat=48.8584&lon=2.2945&alt=35&range=600&heading=300&pitch=-25"
         );
         for refused in [
             serde_json::json!({"lat": 1, "lon": 2, "zoom": 3}),
@@ -299,7 +304,7 @@ mod tests {
         let scene = request.scene().unwrap();
         assert_eq!(
             request.view().unwrap().query(scene.as_deref()),
-            "lat=59.329300&lon=18.068600&range=1500.0&heading=0.0&pitch=-45.0&scene=swarm-1"
+            "lat=59.3293&lon=18.0686&range=1500&heading=0&pitch=-45&scene=swarm-1"
         );
         for refused in ["Swarm", "", "a b", "a/b", &"x".repeat(65)] {
             let request: OpenViewRequest = serde_json::from_value(serde_json::json!({
@@ -314,6 +319,56 @@ mod tests {
             }))
             .is_err(),
             "a view carries no markers"
+        );
+    }
+
+    #[test]
+    fn view_queries_preserve_f64_values_and_only_canonicalize_exact_north() {
+        for view in [
+            View::new(
+                47.6205233,
+                -122.3493219,
+                Some(31.7),
+                13_456_789.123,
+                37.654321,
+                -63.456789,
+            )
+            .unwrap(),
+            View::new(
+                89.99999999,
+                -180.0,
+                Some(-1000.0),
+                1.000000001,
+                359.99999997,
+                -89.999999,
+            )
+            .unwrap(),
+            View::new(0.0, 0.0, None, 40_000_000.0, 360.0, 0.0).unwrap(),
+        ] {
+            let query = view.query(None);
+            let number = |name| {
+                query
+                    .split('&')
+                    .filter_map(|pair| pair.split_once('='))
+                    .find_map(|(key, value)| (key == name).then(|| value.parse::<f64>().unwrap()))
+            };
+            assert_eq!(number("lat"), Some(view.lat));
+            assert_eq!(number("lon"), Some(view.lon));
+            assert_eq!(number("alt"), view.alt);
+            assert_eq!(number("range"), Some(view.range));
+            assert_eq!(
+                number("heading"),
+                Some(if view.heading == 360.0 {
+                    0.0
+                } else {
+                    view.heading
+                })
+            );
+            assert_eq!(number("pitch"), Some(view.pitch));
+        }
+        assert_eq!(
+            View::new(20.0, 0.0, Some(-20_238.2), 20_020_238.3, 0.0, -90.0),
+            Err(ViewError::Alt)
         );
     }
 }

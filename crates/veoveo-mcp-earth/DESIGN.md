@@ -94,9 +94,22 @@ ones arrive, until the person moves.
 
 The globe's URL holds the view in the same fields as its query, `/?lat=…&lon=…&alt=…&range=…&heading=…&pitch=…`, with
 `alt` only when it is known, and `&scene=…` when the view names a scene. The globe keeps the query current as the person
-flies: the point is where the centre of the screen meets the surface, with its `alt`, so a copied address opens the same
-view. Where the centre of the screen meets no surface, as when looking at the sky, the point is on the centre's ray as
-far away as the camera is high, and the copied view is the nearest one with the camera looking at or below the horizon.
+flies. Both the server's links and the browser's address write each coordinate and camera value with lossless `f64`
+decimal precision. The browser reconstructs the surface point on the camera's double-precision centre ray using the
+picked depth. If a coarse tile's chord places the point outside the view's altitude or distance bounds, the browser
+uses the ray's intersection with the WGS84 ellipsoid and derives all view fields from that point, preserving the eye
+and direction. An older browser address whose complete camera geometry placed its target deep below the ellipsoid
+is recovered in the same way, when its eye and intersection are physically valid. The tool's bounds remain as above.
+Where the centre of the screen meets no surface, as when looking at the sky, the address may approximate the view
+with the nearest representable orientation looking at or below the horizon. Only when a bounded same-ray view is
+unavailable does the globe bound the approximate altitude, distance and pitch. The opening view keeps its authored
+coordinates and optional altitude until the camera moves. The Copy button asks for the current frame's view, even between
+periodic address updates; a page without a new frame cannot complete that request.
+For an orientation that a free look-at camera cannot restore with its usual level horizon (for example after spinning the
+globe near nadir), the browser adds `roll` in degrees in the range −180 to 180, positive clockwise on screen looking along
+the camera's forward axis. It measures the roll relative to the orientation produced by the six view fields. Ordinary
+views omit `roll`. A complete browser address can restore it until the camera moves. The MCP view and its six fields
+are unchanged.
 A page with no view shows the whole Earth. The query may also name a [scene](#scenes) and a [camera](#cameras), which are
 not part of the view.
 

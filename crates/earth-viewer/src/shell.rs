@@ -12,13 +12,13 @@ use veoveo_mcp_sim::link_visuals::LinkVisualSource;
 use wasm_bindgen::{JsCast as _, JsValue};
 
 use crate::{
-    camera::{Look, View},
+    camera::{AddressView, Look, Pose, View},
     cameras::{CameraHost, Choice},
     entities::{Scene, SceneInput},
     geo,
     globe::{
         CameraRequest, EarthPlugin, EarthSet, EarthSources, EarthStatus, FOV_DEG, Globe, PickTiles,
-        SURFACE_EVERY_S, Turn, centre_point, surface_under,
+        SURFACE_EVERY_S, Turn, address_view, centre_point, surface_under,
     },
     input::{ControlCapture, EarthInput},
     labels, page,
@@ -42,9 +42,10 @@ const SELECT_PX: f32 = 24.0;
 /// Earth's page: the globe on `#globe`, over this origin's forwarder and models.
 pub fn run() {
     let simulation = crate::simulation::SimulationView::from_page();
+    let address = page_view();
     let view = simulation
         .as_ref()
-        .map_or_else(page_view, crate::simulation::SimulationView::view);
+        .map_or(address.view, crate::simulation::SimulationView::view);
     let mut app = App::new();
     LinkVisualSource::register_browser(&mut app);
     app.insert_resource(ClearColor(Color::srgb(0.0, 0.0, 0.0)))
@@ -69,6 +70,13 @@ pub fn run() {
         )
         .add_plugins(EarthPlugin { view })
         .add_plugins(PagePlugin);
+    if simulation.is_none() && address.roll.is_some() {
+        let mut globe = app.world_mut().resource_mut::<Globe>();
+        globe.pose = address.pose(0.0);
+        if let Some(opening) = globe.opening.as_mut() {
+            opening.roll = address.roll;
+        }
+    }
     crate::simulation::SimulationView::install(&mut app, simulation);
     app.run();
 }
@@ -80,6 +88,11 @@ impl Plugin for PagePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(PageScene {
             name: scene_name(),
+            pending_camera: page::query("camera").map(|name| Choice {
+                name,
+                target: page::query("target"),
+                option: page::query("option"),
+            }),
             selected: None,
             hovered: None,
             labels: page::query("labels").as_deref() == Some("1"),
@@ -120,6 +133,8 @@ struct PageCommands(Vec<String>);
 #[derive(Resource)]
 struct PageScene {
     name: Option<String>,
+    /// A camera named in the address which has not yet received its scene entity.
+    pending_camera: Option<Choice>,
     selected: Option<EntityId>,
     /// The entity under the pointer, which a click there would select.
     hovered: Option<EntityId>,
@@ -145,29 +160,15 @@ impl Marker {
 }
 
 /// The view the page's query names, or the whole Earth.
-fn page_view() -> View {
+fn page_view() -> AddressView {
     let search = web_sys::window()
         .and_then(|window| window.location().search().ok())
         .unwrap_or_default();
     let params = web_sys::UrlSearchParams::new_with_str(&search).ok();
-    let number = |key: &str| {
-        params
-            .as_ref()
-            .and_then(|params| params.get(key))
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite())
-    };
-    match (number("lat"), number("lon")) {
-        (Some(lat), Some(lon)) => View {
-            lat: lat.clamp(-90.0, 90.0),
-            lon: lon.clamp(-180.0, 180.0),
-            alt: number("alt").map(|alt| alt.clamp(-1_000.0, 100_000.0)),
-            range: number("range").unwrap_or(1_500.0).clamp(1.0, 40_000_000.0),
-            heading: number("heading").unwrap_or(0.0).rem_euclid(360.0),
-            pitch: number("pitch").unwrap_or(-45.0).clamp(-90.0, 0.0),
-        },
-        _ => View::WHOLE_EARTH,
-    }
+    AddressView::from_query(|key| params.as_ref()?.get(key)).unwrap_or(AddressView {
+        view: View::WHOLE_EARTH,
+        roll: None,
+    })
 }
 
 /// The scene the page's query names, which the page joins.
@@ -304,8 +305,6 @@ fn page_turns(
 #[derive(Default)]
 struct CameraState {
     press: Option<Vec2>,
-    read_address: bool,
-    pending: Option<Choice>,
 }
 
 /// The camera menu's commands, the camera the address names, selecting an entity with a
@@ -343,22 +342,14 @@ fn page_cameras(
     let selected = shown.selected.as_ref().map(|id| id.as_str().to_owned());
 
     // The camera the address names starts once its entity is in the scene.
-    if !state.read_address {
-        state.read_address = true;
-        state.pending = page::query("camera").map(|name| Choice {
-            name,
-            target: page::query("target"),
-            option: page::query("option"),
-        });
-    }
-    if let Some(choice) = state.pending.clone()
+    if let Some(choice) = shown.pending_camera.clone()
         && choice
             .target
             .as_ref()
             .is_none_or(|target| seen.iter().any(|entity| &entity.id == target))
         && *status == EarthStatus::Ready
     {
-        state.pending = None;
+        shown.pending_camera = None;
         requests.write(CameraRequest::Start(choice));
     }
 
@@ -632,12 +623,12 @@ fn report(status: Res<EarthStatus>, mut shown: Local<Option<EarthStatus>>) {
 fn follow_address(
     globe: Res<Globe>,
     time: Res<Time>,
-    window: Single<&Window, With<PrimaryWindow>>,
     tiles: PickTiles<'_, '_>,
     shown: Res<PageScene>,
     host: Res<CameraHost>,
     mut since: Local<f32>,
     mut written: Local<Option<String>>,
+    mut previous: Local<Option<(Pose, AddressView)>>,
     mut search: Local<Option<bool>>,
     mut simulation_address: Local<Option<bool>>,
 ) {
@@ -647,16 +638,31 @@ fn follow_address(
         return;
     }
     *since += time.delta_secs();
-    if *since < ADDRESS_EVERY_S {
+    let copy = page::copy_pending();
+    if *since < ADDRESS_EVERY_S && !copy {
         return;
     }
     *since = 0.0;
-    let view = match &globe.opening {
-        Some(opening) => opening.view,
+    let mut view = match &globe.opening {
+        Some(opening) => {
+            *previous = None;
+            AddressView {
+                view: opening.view,
+                roll: opening.roll,
+            }
+        }
         None => {
-            let size = Vec2::new(window.width(), window.height());
-            let (point, _) = centre_point(&globe, &tiles, size);
-            globe.pose.view_of(point)
+            if let Some((pose, view)) = *previous
+                && globe.pose.same_address_pose(&pose)
+            {
+                view
+            } else {
+                let Some(view) = address_view(&globe, &tiles) else {
+                    return;
+                };
+                *previous = Some((globe.pose, view));
+                view
+            }
         }
     };
     let encode = |value: &str| -> String {
@@ -664,11 +670,17 @@ fn follow_address(
             .as_string()
             .unwrap_or_default()
     };
+    // A running scene camera's own choice determines its orientation on reload.
+    // The extra free-camera rotation is needed only when there is no such choice.
+    let choice = host.active().or(shown.pending_camera.as_ref());
+    if choice.is_some() {
+        view.roll = None;
+    }
     let mut query = view.query();
     if let Some(name) = &shown.name {
         query.push_str(&format!("&scene={}", encode(name)));
     }
-    if let Some(choice) = host.active() {
+    if let Some(choice) = choice {
         query.push_str(&format!("&camera={}", encode(&choice.name)));
         if let Some(target) = &choice.target {
             query.push_str(&format!("&target={}", encode(target)));
@@ -684,13 +696,21 @@ fn follow_address(
     if *search.get_or_insert_with(|| page::query("search").as_deref() == Some("1")) {
         query.push_str("&search=1");
     }
-    if written.as_deref() == Some(query.as_str()) {
-        return;
+    if written.as_deref() != Some(query.as_str()) {
+        let Some(history) = web_sys::window().and_then(|window| window.history().ok()) else {
+            return;
+        };
+        if history
+            .replace_state_with_url(&JsValue::NULL, "", Some(&format!("?{query}")))
+            .is_err()
+        {
+            return;
+        }
+        *written = Some(query);
     }
-    if let Some(history) = web_sys::window().and_then(|window| window.history().ok()) {
-        let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&format!("?{query}")));
+    if copy {
+        page::complete_copy();
     }
-    *written = Some(query);
 }
 
 /// Once a second while tiles stream, and once when streaming settles:

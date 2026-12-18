@@ -40,6 +40,26 @@ pub fn take_commands() -> Vec<String> {
     commands
 }
 
+/// The clipboard request from the button waits for the address of the next frame.
+fn copy_callback() -> Option<(web_sys::Window, js_sys::Function)> {
+    let window = web_sys::window()?;
+    let callback = js_sys::Reflect::get(&window, &"earthCopy".into())
+        .ok()?
+        .dyn_into()
+        .ok()?;
+    Some((window, callback))
+}
+
+pub fn copy_pending() -> bool {
+    copy_callback().is_some()
+}
+
+pub fn complete_copy() {
+    if let Some((window, callback)) = copy_callback() {
+        let _ = callback.call0(&window);
+    }
+}
+
 /// A place the search box chose: its view and the label for its marker.
 pub struct Flight {
     pub view: crate::camera::View,

@@ -347,13 +347,41 @@
     if (event.key === "Escape") { results.hidden = true; globe.focus({ preventScroll: true }); }
   });
 
-  // The address follows the view, so the link is the page's own address.
+  // Start the clipboard write within the click's user activation. The globe resolves
+  // the promised text once it has followed this frame's view, even between address ticks.
+  let copying = false;
   document.getElementById("copy").addEventListener("click", async () => {
+    if (copying) return;
+    copying = true;
     try {
-      await navigator.clipboard.writeText(location.href);
+      const params = new URLSearchParams(location.search);
+      if (params.has("run") || params.has("recording")) {
+        await navigator.clipboard.writeText(location.href);
+      } else {
+        let timer;
+        const text = new Promise((resolve, reject) => {
+          window.earthCopy = () => {
+            clearTimeout(timer);
+            delete window.earthCopy;
+            resolve(new Blob([location.href], { type: "text/plain" }));
+          };
+          timer = setTimeout(() => {
+            delete window.earthCopy;
+            reject(new Error("Earth did not update the address"));
+          }, 1000);
+        });
+        try {
+          await navigator.clipboard.write([new ClipboardItem({ "text/plain": text })]);
+        } finally {
+          clearTimeout(timer);
+          delete window.earthCopy;
+        }
+      }
       say("Link copied");
     } catch {
       say("Copy the address bar to share this view");
+    } finally {
+      copying = false;
     }
   });
   const adapter = navigator.gpu && (await navigator.gpu.requestAdapter().catch(() => null));

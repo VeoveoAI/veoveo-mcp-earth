@@ -37,11 +37,9 @@ pub fn geodetic(p: DVec3) -> (f64, f64, f64) {
     let height_at = |lat: f64| {
         let (sin_lat, cos_lat) = lat.sin_cos();
         let n = A / (1.0 - E2 * sin_lat * sin_lat).sqrt();
-        let height = if cos_lat.abs() > 1e-9 {
-            horizontal / cos_lat - n
-        } else {
-            p.z.abs() - B
-        };
+        // Project on the ellipsoid normal instead of dividing by cos(latitude).
+        // Near a pole the quotient loses precision even for positions metres away.
+        let height = horizontal * cos_lat + p.z * sin_lat - n * (1.0 - E2 * sin_lat * sin_lat);
         (n, height)
     };
     for _ in 0..4 {
@@ -120,6 +118,8 @@ mod tests {
             (59.3293, 18.0686, 25.0),
             (-33.8568, 151.2153, 3.0),
             (89.9999, -45.0, 1_000.0),
+            (89.99999999, -179.99999999, 1.0),
+            (-89.99999999, 45.0, 40_000_000.0),
             (0.0, 0.0, 20_000_000.0),
             (4.711, -74.0721, 2_600.0),
         ] {

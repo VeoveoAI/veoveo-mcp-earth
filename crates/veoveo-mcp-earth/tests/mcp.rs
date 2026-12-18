@@ -167,13 +167,32 @@ async fn open_view_links_the_app_origin_at_the_view() {
         let link = &opened["result"]["structuredContent"];
         assert_eq!(
             link["url"],
-            "https://earth.apps.veoveo.example/?lat=48.858400&lon=2.294500&range=600.0&heading=300.0&pitch=-25.0&scene=paris-1",
+            "https://earth.apps.veoveo.example/?lat=48.8584&lon=2.2945&range=600&heading=300&pitch=-25&scene=paris-1",
             "{opened}"
         );
         assert_eq!(link["app"], "ui://earth/globe");
         assert_eq!(link["view"]["range"], 600.0);
         assert!(link["view"].get("alt").is_none(), "{link}");
         assert_eq!(link["scene"], "paris-1");
+        let precision = viewer.rpc(
+            "tools/call",
+            json!({"name": "open_view", "arguments": {
+                "lat": 47.6205233, "lon": -122.3493219, "alt": 31.7,
+                "range": 13456789.123, "heading": 37.654321, "pitch": -63.456789,
+            }}),
+        ).await;
+        let result = &precision["result"];
+        let link = &result["structuredContent"];
+        let text = result["content"].as_array().unwrap().iter()
+            .find(|part| part["type"] == "text").unwrap()["text"].as_str().unwrap();
+        let from_text: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(&from_text, link);
+        let query = link["url"].as_str().unwrap().split_once('?').unwrap().1;
+        for pair in query.split('&') {
+            let (name, value) = pair.split_once('=').unwrap();
+            assert_eq!(value.parse::<f64>().unwrap(), link["view"][name].as_f64().unwrap(), "{name}: {link}");
+        }
+        assert_eq!(query.split('&').count(), 6);
         let plain = viewer
             .rpc(
                 "tools/call",
@@ -190,6 +209,8 @@ async fn open_view_links_the_app_origin_at_the_view() {
             json!({"lat": 0, "lon": 0, "height": 600}),
             json!({"lat": 0, "lon": 0, "pitch": 10}),
             json!({"lat": 0, "lon": 0, "alt": 200000}),
+            json!({"lat": 19.999997, "lon": 0, "alt": -20238.2, "range": 20020238.3, "heading": 0, "pitch": -90}),
+            json!({"lat": 0, "lon": 0, "roll": 10}),
             json!({"lat": 0, "lon": 0, "markers": [{"lat": 0, "lon": 0, "label": "x"}]}),
             json!({"lat": 0, "lon": 0, "scene": "Paris"}),
         ] {

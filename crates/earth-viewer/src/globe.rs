@@ -26,7 +26,7 @@ use bevy_3d_tiles::{
 
 use crate::{
     anchor::{self, WorldFrame},
-    camera::{Look, Pose, View, ease},
+    camera::{AddressView, Look, Pose, View, ease},
     cameras::{CameraHost, Choice, Input},
     entities::Scene,
     geo,
@@ -278,13 +278,18 @@ pub(crate) struct Globe {
 
 pub(crate) struct Opening {
     pub(crate) view: View,
+    pub(crate) roll: Option<f64>,
     /// The surface's height found under the point so far.
     found: Option<f64>,
 }
 
 impl Opening {
     pub(crate) fn new(view: View) -> Self {
-        Self { view, found: None }
+        Self {
+            view,
+            roll: None,
+            found: None,
+        }
     }
 }
 
@@ -333,7 +338,7 @@ impl Globe {
             origin: geo::ecef(lat, lon, 0.0),
             drag: None,
             pointer: None,
-            opening: view.alt.is_none().then_some(Opening::new(view)),
+            opening: Some(Opening::new(view)),
             zoom: None,
             turn: None,
             last_press: None,
@@ -478,11 +483,27 @@ fn pick_tiles(
     origin: DVec3,
     dir: DVec3,
 ) -> Option<DVec3> {
-    let ecef_from_world = globe.world_from_ecef.inverse();
+    let (_, point) = pick_tile_hit(globe, tiles, origin, dir)?;
+    Some(
+        globe
+            .world_from_ecef
+            .inverse()
+            .transform_point3(point.as_dvec3()),
+    )
+}
+
+/// The closest tile hit's ray parameter and world-space point. The parameter lets
+/// a camera link put the point back on the original f64 ray without f32 position loss.
+fn pick_tile_hit(
+    globe: &Globe,
+    tiles: &PickTiles<'_, '_>,
+    origin: DVec3,
+    dir: DVec3,
+) -> Option<(f64, Vec3)> {
     let world_rotation = globe.world_rotation();
     let world_origin = globe.world_from_ecef.transform_point3(origin).as_vec3();
     let world_dir = (world_rotation * dir).as_vec3();
-    let mut nearest: Option<(f32, Vec3)> = None;
+    let mut nearest: Option<(f32, f32, Vec3)> = None;
     for (mesh, transform, aabb, visible) in tiles.iter() {
         if !visible.get() {
             continue;
@@ -503,12 +524,19 @@ fn pick_tiles(
         if let Some((t, _)) = mesh.raycast(local_origin, local_dir) {
             let hit = affine.transform_point3(local_origin + local_dir * t);
             let distance = hit.distance(world_origin);
-            if nearest.is_none_or(|(best, _)| distance < best) {
-                nearest = Some((distance, hit));
+            if nearest.is_none_or(|(best, _, _)| distance < best) {
+                nearest = Some((distance, t, hit));
             }
         }
     }
-    nearest.map(|(_, hit)| ecef_from_world.transform_point3(hit.as_dvec3()))
+    nearest.map(|(_, depth, hit)| (f64::from(depth), hit))
+}
+
+/// Address projection uses the true camera centre instead of a pixel-space ray.
+pub(crate) fn address_view(globe: &Globe, tiles: &PickTiles<'_, '_>) -> Option<AddressView> {
+    let pose = &globe.pose;
+    let depth = pick_tile_hit(globe, tiles, pose.pos, pose.forward()).map(|(depth, _)| depth);
+    pose.address_view(depth)
 }
 
 /// The surface under a ray: the nearest loaded tile it meets, else the ellipsoid.
@@ -744,7 +772,15 @@ fn glide(globe: &mut Globe, dt: f64, delta_secs: f32) {
             globe.opening = Some(Opening::new(view));
         }
     }
-    globe.pose.level();
+    // A complete browser address can preserve a free camera's roll until input
+    // hands the view back to the usual levelled controls.
+    if !globe
+        .opening
+        .as_ref()
+        .is_some_and(|opening| opening.roll.is_some())
+    {
+        globe.pose.level();
+    }
 }
 
 /// The camera a script runs: the scene's offered scripts, the host's requests, a cut in the
@@ -877,7 +913,9 @@ fn settle_on_surface(
         return;
     }
     globe.since_surface = 0.0;
-    if let Some(opening) = &globe.opening {
+    if let Some(opening) = &globe.opening
+        && opening.view.alt.is_none()
+    {
         let view = opening.view;
         let found = opening.found;
         if let Some(alt) = surface_under(&globe, &tiles, view.lat, view.lon)

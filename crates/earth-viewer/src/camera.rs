@@ -18,6 +18,10 @@ const TILT_LOWEST: f64 = 0.02;
 const TILT_HIGHEST: f64 = std::f64::consts::FRAC_PI_2 - 0.005;
 /// How close to straight up or down a look gets, radians.
 const LOOK_LIMIT: f64 = 0.01;
+const MIN_ALT_M: f64 = -1_000.0;
+const MAX_ALT_M: f64 = 100_000.0;
+const MIN_RANGE_M: f64 = 1.0;
+const MAX_RANGE_M: f64 = 40_000_000.0;
 
 /// Where the camera is and how it is turned.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -54,17 +58,81 @@ impl View {
 
     /// The globe's query, as the server's `View::query` writes it before the markers.
     pub fn query(&self) -> String {
-        let mut query = format!("lat={:.6}&lon={:.6}", self.lat, self.lon);
+        let mut query = format!("lat={}&lon={}", self.lat, self.lon);
         if let Some(alt) = self.alt {
-            query.push_str(&format!("&alt={alt:.1}"));
+            query.push_str(&format!("&alt={alt}"));
         }
-        // A heading that rounds to 360 is written as 0.
-        let heading = (self.heading * 10.0).round() / 10.0 % 360.0;
+        let heading = canonical_heading(self.heading);
         query.push_str(&format!(
-            "&range={:.1}&heading={heading:.1}&pitch={:.1}",
+            "&range={}&heading={heading}&pitch={}",
             self.range, self.pitch
         ));
         query
+    }
+
+    /// The browser accepts the public view fields, including the missing-altitude
+    /// opening behavior. Recover older coarse-surface links before applying altitude bounds.
+    fn parse_address(get: impl Fn(&str) -> Option<String>) -> Option<AddressView> {
+        let number = |key: &str| get(key)?.parse::<f64>().ok().filter(|v| v.is_finite());
+        let mut view = Self {
+            lat: number("lat")?,
+            lon: number("lon")?,
+            alt: number("alt"),
+            range: number("range").unwrap_or(1_500.0),
+            heading: number("heading").unwrap_or(0.0),
+            pitch: number("pitch").unwrap_or(-45.0),
+        };
+        if view.valid_angles_and_range()
+            && !view.valid_altitude()
+            && ["range", "heading", "pitch"]
+                .iter()
+                .all(|key| number(key).is_some())
+            && let Some(recovered) = view.recover_buried_target()
+        {
+            return Some(recovered);
+        }
+        // Keep the page's existing forgiving handling of manually edited addresses.
+        // This is separate from the strict bounds in the public tool contract.
+        view.lat = view.lat.clamp(-90.0, 90.0);
+        view.lon = view.lon.clamp(-180.0, 180.0);
+        view.alt = view.alt.map(|alt| alt.clamp(MIN_ALT_M, MAX_ALT_M));
+        view.range = view.range.clamp(MIN_RANGE_M, MAX_RANGE_M);
+        view.heading = canonical_heading(view.heading);
+        view.pitch = view.pitch.clamp(-90.0, 0.0);
+        Some(AddressView { view, roll: None })
+    }
+
+    fn recover_buried_target(&self) -> Option<AddressView> {
+        // Only complete, plausible old geometry is eligible. A deeply buried target
+        // must lie inside the ellipsoid, with an eye outside it. Never repair an invalid
+        // pose by first clamping its target altitude, which would move the eye.
+        let alt = self.alt?;
+        if !(-geo::B * (1.0 - geo::E2)..MIN_ALT_M).contains(&alt) {
+            return None;
+        }
+        let pose = Pose::from_view(*self, 0.0);
+        if !(0.0..=HIGHEST_M + MAX_ALT_M).contains(&pose.height()) {
+            return None;
+        }
+        let depth = geo::ray_ellipsoid(pose.pos, pose.forward())?;
+        if depth > self.range {
+            return None;
+        }
+        pose.ellipsoid_view_at(depth)
+            .map(|view| AddressView::for_pose(view, &pose))
+    }
+
+    fn valid_angles_and_range(&self) -> bool {
+        (-90.0..=90.0).contains(&self.lat)
+            && (-180.0..=180.0).contains(&self.lon)
+            && (MIN_RANGE_M..=MAX_RANGE_M).contains(&self.range)
+            && (0.0..=360.0).contains(&self.heading)
+            && (-90.0..=0.0).contains(&self.pitch)
+    }
+
+    fn valid_altitude(&self) -> bool {
+        self.alt
+            .is_none_or(|alt| (MIN_ALT_M..=MAX_ALT_M).contains(&alt))
     }
 
     /// The point looked at, in ECEF, at `alt` or else at `fallback` metres.
@@ -79,6 +147,75 @@ impl View {
             heading: self.heading,
             pitch: self.pitch,
         }
+    }
+}
+
+fn canonical_heading(degrees: f64) -> f64 {
+    let heading = degrees.rem_euclid(360.0);
+    if heading == 360.0 || heading == 0.0 {
+        0.0
+    } else {
+        heading
+    }
+}
+
+/// The browser's look-at address, with the extra rotation around the line of sight
+/// when its six public view fields cannot describe the free camera's orientation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct AddressView {
+    pub(crate) view: View,
+    pub(crate) roll: Option<f64>,
+}
+
+impl AddressView {
+    pub(crate) fn from_query(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let mut address = View::parse_address(&get)?;
+        let complete = ["lat", "lon", "alt", "range", "heading", "pitch"]
+            .iter()
+            .all(|key| {
+                get(key)
+                    .and_then(|value| value.parse::<f64>().ok())
+                    .is_some_and(f64::is_finite)
+            });
+        if complete && address.roll.is_none() {
+            address.roll = get("roll")
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|roll| *roll != 0.0 && (-180.0..=180.0).contains(roll));
+        }
+        Some(address)
+    }
+
+    pub(crate) fn query(&self) -> String {
+        let mut query = self.view.query();
+        if let Some(roll) = self.roll {
+            query.push_str(&format!("&roll={roll}"));
+        }
+        query
+    }
+
+    pub(crate) fn pose(&self, fallback: f64) -> Pose {
+        let mut pose = Pose::from_view(self.view, fallback);
+        if let Some(roll) = self.roll {
+            pose.rot =
+                (DQuat::from_axis_angle(pose.forward(), roll.to_radians()) * pose.rot).normalize();
+        }
+        pose
+    }
+
+    fn for_pose(view: View, pose: &Pose) -> Self {
+        let restored = Pose::from_view(view, 0.0);
+        let roll = if (restored.forward() - pose.forward()).length_squared() <= 1e-20 {
+            let right = restored.right();
+            let actual = pose.right();
+            let angle = right
+                .cross(actual)
+                .dot(restored.forward())
+                .atan2(right.dot(actual));
+            (angle.abs() > 1e-10).then(|| angle.to_degrees())
+        } else {
+            None
+        };
+        Self { view, roll }
     }
 }
 
@@ -169,32 +306,98 @@ impl Pose {
     /// The view of the camera looking at `target`, a point on its centre ray, in the
     /// target's frame: pitch kept within −90 to 0 and heading within 0 to 360.
     pub fn view_of(&self, target: DVec3) -> View {
+        let mut view = self.unconstrained_view(target);
+        view.pitch = view.pitch.clamp(-90.0, 0.0);
+        view
+    }
+
+    fn unconstrained_view(&self, target: DVec3) -> View {
         let (lat, lon, alt) = geo::geodetic(target);
         let (east, north, up) = geo::enu(lat, lon);
         let forward = self.forward();
-        let rise = forward.dot(up).clamp(-1.0, 1.0);
+        let rise = forward.dot(up);
+        let eastward = forward.dot(east);
+        let northward = forward.dot(north);
+        let horizontal = eastward.hypot(northward);
         // Straight down, the forward has no heading: the camera's right keeps it.
-        let heading = if rise.abs() < 0.9999 {
-            forward.dot(east).atan2(forward.dot(north))
+        let heading = if horizontal > 1e-12 {
+            eastward.atan2(northward)
         } else {
             let right = self.right();
             (-right.dot(north)).atan2(right.dot(east))
-        };
-        let heading = heading.to_degrees().rem_euclid(360.0);
-        // Rounding just below north wraps to 360, which the view writes as 0.
-        let heading = if heading >= 360.0 - 1e-9 {
-            0.0
-        } else {
-            heading
         };
         View {
             lat,
             lon,
             alt: Some(alt),
             range: (target - self.pos).length(),
-            heading,
-            pitch: rise.asin().to_degrees().clamp(-90.0, 0.0),
+            heading: canonical_heading(heading.to_degrees()),
+            pitch: rise.atan2(horizontal).to_degrees(),
         }
+    }
+
+    /// A bounded view on the actual double-precision centre ray. Only the depth
+    /// comes from the rendered surface. Its fields describe the eye and direction
+    /// together, including when a different point on the ray is necessary.
+    fn bounded_ray_view(&self, depth: f64) -> Option<View> {
+        if !(MIN_RANGE_M - 1e-6..=MAX_RANGE_M + 1e-6).contains(&depth) {
+            return None;
+        }
+        let depth = depth.clamp(MIN_RANGE_M, MAX_RANGE_M);
+        let mut view = self.unconstrained_view(self.pos + self.forward() * depth);
+        view.range = depth;
+        if let Some(alt) = view.alt
+            && (MIN_ALT_M - 1e-6..=MAX_ALT_M + 1e-6).contains(&alt)
+        {
+            view.alt = Some(alt.clamp(MIN_ALT_M, MAX_ALT_M));
+        }
+        // At tangency, the last bits of the ellipsoid solve can put pitch slightly
+        // above zero; the public range includes the horizontal ray itself.
+        if (0.0..=1e-10).contains(&view.pitch) {
+            view.pitch = 0.0;
+        }
+        (view.valid_angles_and_range() && view.valid_altitude()).then_some(view)
+    }
+
+    fn ellipsoid_view_at(&self, depth: f64) -> Option<View> {
+        let mut view = self.bounded_ray_view(depth)?;
+        // The analytic surface is at zero altitude by construction.
+        view.alt = Some(0.0);
+        Some(view)
+    }
+
+    /// The public link for the current pose. A coarse triangle may be buried deep
+    /// below the true surface; prefer a bounded point on the same ray in that case.
+    /// A sky ray with no bounded point has only an approximate public look-at view.
+    pub(crate) fn address_view(&self, picked_depth: Option<f64>) -> Option<AddressView> {
+        if !self.pos.is_finite() || !self.forward().is_finite() {
+            return None;
+        }
+        if let Some(view) = picked_depth.and_then(|depth| self.bounded_ray_view(depth)) {
+            return Some(AddressView::for_pose(view, self));
+        }
+        if let Some(view) = geo::ray_ellipsoid(self.pos, self.forward())
+            .and_then(|depth| self.ellipsoid_view_at(depth))
+        {
+            return Some(AddressView::for_pose(view, self));
+        }
+        let depth = self.height().clamp(MIN_RANGE_M, MAX_RANGE_M);
+        if let Some(view) = self.bounded_ray_view(depth) {
+            return Some(AddressView::for_pose(view, self));
+        }
+        let mut view = self.view_of(self.pos + self.forward() * depth);
+        view.alt = view.alt.map(|alt| alt.clamp(MIN_ALT_M, MAX_ALT_M));
+        view.range = depth;
+        (view.valid_angles_and_range() && view.valid_altitude())
+            .then_some(AddressView { view, roll: None })
+    }
+
+    /// Suppress address churn from roundoff when a stationary camera is levelled or
+    /// tiles refine. Compare to the last published pose, so real movement accumulates.
+    pub(crate) fn same_address_pose(&self, other: &Self) -> bool {
+        (self.pos - other.pos).length_squared() <= 1e-12
+            && (self.forward() - other.forward()).length_squared() <= 1e-24
+            && (self.right() - other.right()).length_squared() <= 1e-24
     }
 
     /// The heading the camera faces where it stands, degrees clockwise from north.
@@ -401,7 +604,8 @@ mod tests {
                 "{view:?} {back:?}"
             );
             assert!(close(back.range, view.range, 1e-3), "{view:?} {back:?}");
-            assert!(close(back.heading, view.heading, 1e-6), "{view:?} {back:?}");
+            let turn = (back.heading - view.heading + 180.0).rem_euclid(360.0) - 180.0;
+            assert!(turn.abs() < 1e-6, "{view:?} {back:?}");
             assert!(close(back.pitch, view.pitch, 1e-6), "{view:?} {back:?}");
             // The camera's own horizon is level.
             assert!(pose.right().dot(geo::up(pose.pos)).abs() < 1e-9, "{view:?}");
@@ -429,13 +633,13 @@ mod tests {
     fn the_query_matches_the_servers() {
         assert_eq!(
             view(48.8584, 2.2945, 35.0, 600.0, 300.0, -25.0).query(),
-            "lat=48.858400&lon=2.294500&alt=35.0&range=600.0&heading=300.0&pitch=-25.0"
+            "lat=48.8584&lon=2.2945&alt=35&range=600&heading=300&pitch=-25"
         );
         let mut unknown = view(48.8584, 2.2945, 0.0, 600.0, 300.0, -25.0);
         unknown.alt = None;
         assert_eq!(
             unknown.query(),
-            "lat=48.858400&lon=2.294500&range=600.0&heading=300.0&pitch=-25.0"
+            "lat=48.8584&lon=2.2945&range=600&heading=300&pitch=-25"
         );
     }
 
@@ -483,12 +687,187 @@ mod tests {
     }
 
     #[test]
-    fn a_heading_that_rounds_to_north_is_written_as_zero() {
+    fn only_exact_north_is_canonicalized() {
+        assert!(
+            view(1.0, 2.0, 0.0, 10.0, 360.0, -30.0)
+                .query()
+                .contains("&heading=0&")
+        );
         assert!(
             view(1.0, 2.0, 0.0, 10.0, 359.97, -30.0)
                 .query()
-                .contains("&heading=0.0&")
+                .contains("&heading=359.97&")
         );
+    }
+
+    fn parse_address(query: &str) -> Option<AddressView> {
+        AddressView::from_query(|key| {
+            query
+                .split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .find_map(|(name, value)| (name == key).then(|| value.to_owned()))
+        })
+    }
+
+    fn same_pose(actual: &Pose, restored: &Pose) {
+        assert!(
+            (actual.pos - restored.pos).length() < 1e-3,
+            "{actual:?} {restored:?}"
+        );
+        assert!(
+            (actual.forward() - restored.forward()).length() < 1e-9,
+            "forward: {actual:?} {restored:?}"
+        );
+        assert!(
+            (actual.right() - restored.right()).length() < 1e-9,
+            "right: {actual:?} {restored:?}"
+        );
+    }
+
+    #[test]
+    fn exact_browser_fields_round_trip_without_losing_the_eye() {
+        for original in [
+            view(
+                47.6205233,
+                -122.3493219,
+                31.7,
+                13_456_789.123,
+                37.654321,
+                -63.456789,
+            ),
+            view(
+                89.99999999,
+                -179.99999999,
+                100_000.0,
+                40_000_000.0,
+                359.99999997,
+                -89.999999,
+            ),
+            view(-90.0, 180.0, -1_000.0, 1.0, 0.00000003, -90.0),
+            view(
+                0.000000000001,
+                -0.000000000002,
+                0.000000003,
+                1.000000002,
+                0.0,
+                -0.000000003,
+            ),
+        ] {
+            let query = original.query();
+            let parsed = parse_address(&query).unwrap();
+            assert_eq!(parsed.view, original, "{query}");
+            assert_eq!(parsed.query(), query);
+            assert!(parsed.roll.is_none());
+            same_pose(&Pose::from_view(original, 0.0), &parsed.pose(0.0));
+        }
+    }
+
+    #[test]
+    fn a_buried_tile_chord_reanchors_on_the_same_ray_and_legacy_link_recovers() {
+        let old = view(19.999997, 0.0, -20_238.2, 20_020_238.3, 0.0, -90.0);
+        let pose = Pose::from_view(old, 0.0);
+        let address = pose.address_view(Some(old.range)).unwrap();
+        assert_eq!(address.view.alt, Some(0.0), "{address:?}");
+        assert!(
+            (address.view.range - 20_000_000.1).abs() < 1e-3,
+            "{address:?}"
+        );
+        let recovered =
+            parse_address("lat=19.999997&lon=0&alt=-20238.2&range=20020238.3&heading=0&pitch=-90")
+                .unwrap();
+        same_pose(&pose, &address.pose(0.0));
+        same_pose(&pose, &recovered.pose(0.0));
+        let reloaded = parse_address(&recovered.query()).unwrap();
+        assert_eq!(recovered, reloaded);
+        same_pose(&pose, &reloaded.pose(0.0));
+    }
+
+    #[test]
+    fn refined_or_missing_tile_depths_keep_the_same_camera() {
+        let original = view(
+            47.6205233,
+            -122.3493219,
+            31.7,
+            13_456_789.123,
+            37.654321,
+            -63.456789,
+        );
+        let pose = Pose::from_view(original, 0.0);
+        let surface = geo::ray_ellipsoid(pose.pos, pose.forward()).unwrap();
+        for depth in [
+            None,
+            Some(surface + 6000.0),
+            Some(surface + 10.0),
+            Some(original.range),
+            Some(50_000_000.0),
+        ] {
+            let address = pose.address_view(depth).unwrap();
+            assert!(address.view.valid_altitude() && address.view.valid_angles_and_range());
+            same_pose(&pose, &parse_address(&address.query()).unwrap().pose(0.0));
+        }
+    }
+
+    #[test]
+    fn spun_nadir_links_preserve_both_direction_and_roll() {
+        for axis in [DVec3::Y, DVec3::new(0.2, 1.0, 0.3).normalize()] {
+            let mut pose = Pose::from_view(View::WHOLE_EARTH, 0.0);
+            let from = geo::ecef(20.0, 0.0, 0.0);
+            let to = DQuat::from_axis_angle(axis, 0.08) * from;
+            pose.spin(to, from);
+            pose.level();
+            let address = pose.address_view(None).unwrap();
+            assert!(address.roll.is_some(), "{address:?}");
+            let restored = parse_address(&address.query()).unwrap();
+            same_pose(&pose, &restored.pose(0.0));
+            assert_eq!(restored.query(), address.query());
+        }
+        let regular = Pose::from_view(View::WHOLE_EARTH, 0.0)
+            .address_view(None)
+            .unwrap();
+        assert!(regular.roll.is_none(), "{regular:?}");
+        let mut stationary = regular.pose(0.0);
+        let initial = stationary;
+        stationary.level();
+        assert!(stationary.same_address_pose(&initial));
+    }
+
+    #[test]
+    fn malformed_and_partial_browser_fields_still_have_bounded_defaults() {
+        assert!(parse_address("lat=NaN&lon=0").is_none());
+        assert!(parse_address("lat=1&lon=Infinity").is_none());
+        let partial =
+            parse_address("lat=1&lon=2&heading=-1&range=NaN&alt=Infinity&roll=23").unwrap();
+        assert_eq!(
+            partial.view,
+            View {
+                lat: 1.0,
+                lon: 2.0,
+                alt: None,
+                range: 1500.0,
+                heading: 359.0,
+                pitch: -45.0
+            }
+        );
+        assert!(partial.roll.is_none());
+        let invalid =
+            parse_address("lat=20&lon=0&alt=-20238.2&range=1&heading=0&pitch=-90").unwrap();
+        assert_eq!(
+            invalid.view.alt,
+            Some(MIN_ALT_M),
+            "no recovery from an eye inside the Earth"
+        );
+        let bad_roll =
+            parse_address("lat=20&lon=0&alt=0&range=10&heading=0&pitch=-90&roll=999").unwrap();
+        assert!(bad_roll.roll.is_none());
+    }
+
+    #[test]
+    fn sky_views_get_a_bounded_approximation() {
+        let pose = standing(20.0, 15.0, 20_000_000.0, 17.0, 45.0);
+        assert!(geo::ray_ellipsoid(pose.pos, pose.forward()).is_none());
+        let address = pose.address_view(None).unwrap();
+        assert!(address.view.valid_angles_and_range() && address.view.valid_altitude());
+        assert_eq!(parse_address(&address.query()).unwrap(), address);
     }
 
     #[test]
