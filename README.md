@@ -193,6 +193,11 @@ The design is [crates/veoveo-mcp-earth/DESIGN.md](crates/veoveo-mcp-earth/DESIGN
 ```sh
 cargo test --workspace
 cargo clippy --locked --target wasm32-unknown-unknown -p earth-viewer -- -D warnings
+```
+
+Docker is another option for running component checks.
+
+```sh
 docker build --target check .
 ```
 

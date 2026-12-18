@@ -35,4 +35,4 @@ Tiles requests to Google with the installation's key.
   stand-in for Google.
 - `cargo run -p veoveo-mcp-earth --example local_globe`, with your own `GOOGLE_MAPS_API_KEY` and a built `target/globe`,
   serves the app origin at `http://localhost:8809` behind the SDK's authentication with the test Hub's tokens.
-- `docker build --target check .` runs the gate.
+- `docker build --target check .` is a recommended option for component checks.
