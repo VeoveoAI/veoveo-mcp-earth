@@ -31,6 +31,11 @@ recorded in a browser.</sub></p>
   tick. [Simulation view and access](crates/veoveo-mcp-earth/DESIGN.md#private-simulation-views)
 - **Made for agents.** An agent finds a place, draws a scene with one script, and sends the person a link that opens it.
 
+Open Earth from Home or bookmark `/apps/earth/globe` on the Hub's public host.
+The example at `/embedded/` on Earth's registered app origin runs with colored track
+markers. Supply an authorized GLB URL through its `model` query parameter to draw
+the model instead.
+
 ## Gallery
 
 <table>

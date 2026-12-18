@@ -100,8 +100,10 @@ far away as the camera is high, and the copied view is the nearest one with the 
 A page with no view shows the whole Earth. The query may also name a [scene](#scenes) and a [camera](#cameras), which are
 not part of the view.
 
-`open_view` needs the app origin, which the Hub names in the registration; a server registered without one answers the
-tool with an error that says so.
+`ui://earth/globe` declares direct entry at the registered app origin. The Hub's Home card opens its root and the
+canonical `/apps/earth/globe` bookmark reaches that root after admission, carrying view query parameters. The app
+origin belongs to the shared apps wildcard. `open_view` uses the origin from registration to construct the view URL.
+A server registered without one returns `open_view` an error.
 
 ### The Globe
 
@@ -694,7 +696,9 @@ The browser never holds a key. `EarthSources` registers the models' asset source
   page, so both URLs are its own origin: the forwarder that holds the key, and the model route that reads a model as the
   signed-in person. `openshell/run` builds it with the page, and `local_globe` serves the same files.
   Pass the percent-encoded HTTP(S) URL of a GLB as the `model` query parameter to draw it for both tracked aircraft.
-  Without a model URL, the host draws colored Bevy markers at the aircraft's positions.
+  With no model URL, the host draws colored Bevy markers at the aircraft's positions. An invalid URL shows a diagnostic
+  and uses the markers. The example requires no installation-specific asset; its model, when supplied, is read
+  through the authenticated model route.
 - **A host on another origin** serves its own forwarder and model route with the same paths and answers them with CORS.
 
 **Geographic anchors.** An entity with `GeoAnchor { lat, lon, height }` is the east-north-up frame at that point:
