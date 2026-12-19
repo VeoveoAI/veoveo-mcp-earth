@@ -7804,7 +7804,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=5b7717bd6ea6155e0bafae84b0372402388fa7fb#5b7717bd6ea6155e0bafae84b0372402388fa7fb"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=92a2990d5036cc25e4f6a392a3d58b7762c27494#92a2990d5036cc25e4f6a392a3d58b7762c27494"
 dependencies = [
  "anyhow",
  "axum",
@@ -7857,7 +7857,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk-cli"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=5b7717bd6ea6155e0bafae84b0372402388fa7fb#5b7717bd6ea6155e0bafae84b0372402388fa7fb"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=92a2990d5036cc25e4f6a392a3d58b7762c27494#92a2990d5036cc25e4f6a392a3d58b7762c27494"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -7878,7 +7878,7 @@ dependencies = [
 [[package]]
 name = "veoveo-hub-sdk-macros"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=5b7717bd6ea6155e0bafae84b0372402388fa7fb#5b7717bd6ea6155e0bafae84b0372402388fa7fb"
+source = "git+https://github.com/VeoveoAI/veoveo-hub-sdk?rev=92a2990d5036cc25e4f6a392a3d58b7762c27494#92a2990d5036cc25e4f6a392a3d58b7762c27494"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7918,7 +7918,7 @@ dependencies = [
 [[package]]
 name = "veoveo-mcp-artifact"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-mcp-artifact?rev=4fb40b82f7b6e73cdf7553222a2c24b81336bf70#4fb40b82f7b6e73cdf7553222a2c24b81336bf70"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-artifact?rev=5cd04d50b582bd4b361612b4e3c40ac18d16ddbf#5cd04d50b582bd4b361612b4e3c40ac18d16ddbf"
 dependencies = [
  "bytes",
  "chrono",
@@ -7980,7 +7980,7 @@ dependencies = [
 [[package]]
 name = "veoveo-mcp-sim"
 version = "0.1.0"
-source = "git+https://github.com/VeoveoAI/veoveo-mcp-sim?rev=31a0f43dec4e1633b31ee071a568fc82675e4ee1#31a0f43dec4e1633b31ee071a568fc82675e4ee1"
+source = "git+https://github.com/VeoveoAI/veoveo-mcp-sim?rev=d1ad2f8cc718b4b9c26f295d268e07c5d7c4f246#d1ad2f8cc718b4b9c26f295d268e07c5d7c4f246"
 dependencies = [
  "bevy",
  "bevy_ecs",
