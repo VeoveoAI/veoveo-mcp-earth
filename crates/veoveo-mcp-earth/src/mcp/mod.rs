@@ -193,7 +193,7 @@ static ROUTES: LazyLock<Routes<EarthMcp>> = LazyLock::new(|| {
         .tool::<ValidateScript, _, _>(
             "Compile an Earth scene-edit script without evaluating it. The bindings are at earth://rhai/scene-edit.",
             policy(),
-            |_, request, _| async move { Ok(edit::validate(&request.script)) },
+            |_, request, _| async move { edit::validate(&request.0).map_err(|_|ToolError::from(ErrorData::internal_error("Rhai validation is unavailable",None))) },
         )
         .tool::<OpenSimulation, _, _>(
             "Return an Earth link for a geographic Sim run or its retained pose recording. A recording can open held at an exact tick.",

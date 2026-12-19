@@ -37,6 +37,17 @@ The result's `url` opens the globe there for a signed-in person, and its `app`, 
 a button that opens it. Give the person the link, or show the App where the host shows Apps. The person's address bar
 follows their flight, so a link they copy opens what they see.
 
+## Open a Sim view
+
+Use `earth__open_simulation` for a caller-authorized geographic Sim run or
+retained pose recording. A recording can open at an exact measured tick.
+The event label comes from the run's authored world, for example Delivery or
+Station inspection. **Next event** seeks to a recorded or still available
+live observation. An empty view shows No qualifying events. The marker helps
+a person navigate measured poses. Verify the native receipt, observation
+identity or metric under Sim's evidence contract before making an economic
+or scientific claim about that event.
+
 ## What the person can do
 
 The controls are CesiumJS's:

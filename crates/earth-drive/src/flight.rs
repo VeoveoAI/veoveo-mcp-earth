@@ -4,11 +4,11 @@
 //! script flies in any installation. The script reads nothing and writes nothing but what
 //! it returns; each call may take a million operations.
 use anyhow::{Context, Result, anyhow};
-use earth_scene::{EntityId, Message, Model, script};
+use earth_scene::{
+    EntityId, Message, Model,
+    script::{self, runtime::Host},
+};
 use rhai::{AST, Dynamic, Engine, Scope};
-
-/// The most operations one call of a script may take.
-const MAX_OPERATIONS: u64 = 1_000_000;
 
 /// A loaded flight script.
 pub struct Flight {
@@ -20,24 +20,18 @@ pub struct Flight {
 /// The engine with Earth's Rhai and `model()`, which is `model` as a `Model`, or `()`
 /// without one.
 pub fn engine(model: Option<Model>) -> Engine {
-    let mut engine = Engine::new();
-    engine.set_max_operations(MAX_OPERATIONS);
-    engine.set_max_expr_depths(64, 32);
-    engine.set_max_call_levels(32);
-    engine.on_print(|text| eprintln!("script: {text}"));
-    engine.on_debug(|text, _, _| eprintln!("script: {text}"));
+    let mut engine = Host::Flight.engine().expect("Earth flight profile");
     let model: Dynamic = model.map_or(Dynamic::UNIT, Dynamic::from);
     engine.register_fn("model", move || model.clone());
-    script::register(&mut engine);
     engine
 }
 
 impl Flight {
     /// The script in `source`, compiled, with `model` for `model()`.
     pub fn new(source: &str, model: Option<Model>) -> Result<Self> {
-        let engine = engine(model);
-        let ast = engine
-            .compile(source)
+        let mut engine = engine(model);
+        let ast = Host::Flight
+            .validate(&mut engine, source)
             .map_err(|error| anyhow!("the script does not compile: {error}"))?;
         Ok(Self {
             engine,
@@ -97,6 +91,28 @@ mod tests {
 
     const CIRCLE: &str = include_str!("../flights/circle.rhai");
     const SWARM: &str = include_str!("../flights/swarm.rhai");
+
+    #[test]
+    fn the_checked_flight_profile_matches_the_real_engine_without_scene_effects() {
+        let host = Host::Flight;
+        let mut engine = engine(None);
+        let profile = host.profile();
+        let interface = host.interface(&engine).unwrap();
+        assert_eq!(profile.phases[host.phase()].limits, interface.limits());
+        assert_eq!(interface.limits().operations.get(), 1_000_000);
+        assert!(interface.metadata().to_string().contains("model"));
+        assert!(profile.effects.is_empty());
+        for source in [CIRCLE, SWARM] {
+            assert!(host.validate(&mut engine, source).is_ok());
+        }
+        for source in [
+            "fn entities(){[]} ",
+            "fn pose(id,t){()} fn entities(){fetch(\"https://unused.invalid\")}",
+            "fn entities(){[]} fn pose(id,t){eval(\"1\")}",
+        ] {
+            assert!(host.validate(&mut engine, source).is_err(), "{source}");
+        }
+    }
 
     #[test]
     fn the_swarm_flies_two_tinted_sides_that_never_touch() {
@@ -214,21 +230,93 @@ mod tests {
     }
 
     #[test]
+    fn a_flight_requires_both_entry_points_with_the_declared_arities() {
+        use earth_scene::script::runtime::DiagnosticStage;
+
+        for (source, cause) in [
+            ("fn entities() { [] }", "expected pose with 2 parameters"),
+            (
+                "fn entities() { [] } fn pose(at) { at }",
+                "expected pose with 2 parameters",
+            ),
+            (
+                "fn pose(id, t) { pose(position(0, 0)) }",
+                "expected entities with 0 parameters",
+            ),
+            (
+                "fn entities() { [] } fn pose(id, t) { pose(position(0, 0)) } fn pose(at) { at }",
+                "expected pose with 2 parameters",
+            ),
+        ] {
+            let diagnostic = Host::Flight
+                .validate(&mut engine(None), source)
+                .unwrap_err();
+            assert_eq!(diagnostic.stage, DiagnosticStage::EntryPoint);
+            assert_eq!(diagnostic.message, cause);
+            let error = Flight::new(source, None)
+                .err()
+                .expect("the flight must refuse an invalid entry point");
+            assert_eq!(
+                error.to_string(),
+                format!("the script does not compile: {cause}")
+            );
+        }
+
+        // The native one-argument pose constructor is still callable from the
+        // two-argument script callback.
+        let mut flight = Flight::new(
+            "fn entities() { [entity(\"a\")] } fn pose(id, t) { pose(position(0, 0)) }",
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            flight.pose(&EntityId::parse("a").unwrap(), 0.0).unwrap(),
+            Message::Pose(_)
+        ));
+    }
+
+    #[test]
     fn a_script_s_mistakes_are_named() {
         assert!(Flight::new("fn entities( {", None).is_err());
-        let mut flight = Flight::new(r#"fn entities() { [entity("has space")] }"#, None).unwrap();
-        assert!(flight.entities().is_err());
-        let mut maps = Flight::new(r#"fn entities() { [#{id: "a"}] }"#, None).unwrap();
+        let mut flight = Flight::new(
+            r#"fn entities() { [entity("has space")] } fn pose(id, t) { pose(position(0, 0)) }"#,
+            None,
+        )
+        .unwrap();
+        let error = flight.entities().unwrap_err().to_string();
+        assert!(
+            error.contains("entities()") && error.contains("an id"),
+            "{error}"
+        );
+        let mut maps = Flight::new(
+            r#"fn entities() { [#{id: "a"}] } fn pose(id, t) { pose(position(0, 0)) }"#,
+            None,
+        )
+        .unwrap();
         let error = maps.entities().unwrap_err().to_string();
         assert!(error.contains("an Entity"), "{error}");
-        let mut endless = Flight::new("fn entities() { loop {} }", None).unwrap();
+        let mut endless = Flight::new(
+            "fn entities() { loop {} } fn pose(id, t) { pose(position(0, 0)) }",
+            None,
+        )
+        .unwrap();
         let error = endless.entities().unwrap_err().to_string();
-        assert!(error.contains("entities"), "{error}");
+        assert!(
+            error.contains("entities()") && error.to_ascii_lowercase().contains("operations"),
+            "{error}"
+        );
         let mut flight = Flight::new(
             r#"fn entities() { [] } fn pose(id, t) { pose(position(91, 0)) }"#,
             None,
         )
         .unwrap();
-        assert!(flight.pose(&EntityId::parse("a").unwrap(), 0.0).is_err());
+        let error = flight
+            .pose(&EntityId::parse("a").unwrap(), 0.0)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("pose(") && error.contains("latitude"),
+            "{error}"
+        );
     }
 }

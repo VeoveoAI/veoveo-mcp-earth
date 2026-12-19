@@ -10,6 +10,14 @@ programs drive. Use `earth__edit_scene` with `earth.scene.edit`, giving the scen
 Use `earth__open_view` with `earth.globe.view` and the same scene to give the person its globe link.
 Pages already showing the scene receive updates as you edit.
 
+Find the `ai.veoveo/rhai` link on the available edit tool and read the advertised
+context and validator. The context declares the revision-one profile, actual
+Earth bindings, effects and limits. Call `earth__validate_scene_script` with
+your source to check it before applying an edit. Validation never evaluates
+fetches or writes a scene. Imports and dynamic code evaluation are disabled.
+The later edit checks current authority, typed values and applies its draft
+atomically.
+
 A script's changes apply together when it ends without an error, and not at all when it fails: the error names its line
 and column, so fix the script and call again. The answer lists the ids you put and removed and the script's last value.
 

@@ -30,12 +30,15 @@ test("simulation groups route visibility and depth separately from transport con
   assert.match(page, /<p id="simulation-terrain" role="status">Refining map terrain…<\/p>/);
 });
 
-test("Next delivery starts hidden and only the typed retained replay can expose it", async () => {
+test("Next event starts hidden, follows admitted recording or live window and uses typed event labels", async () => {
   const page = await readFile(new URL("../web/index.html", import.meta.url), "utf8");
   const viewer = await readFile(new URL("../src/simulation.rs", import.meta.url), "utf8");
-  assert.match(page, /<button id="simulation-delivery" type="button" hidden>Next delivery<\/button>/);
-  assert.match(viewer, /Source::Recording\(replay\) => \{\s*if !replay\.deliveries\.is_empty\(\)\s*&& let Some\(button\) = element\("simulation-delivery"\)\s*\{\s*let _ = button\.remove_attribute\("hidden"\)/);
-  assert.match(viewer, /let deliveries = if replay\.deliveries\.is_empty\(\) \{\s*"· No deliveries recorded"/);
+  const window = await readFile(new URL("../src/simulation_window.rs", import.meta.url), "utf8");
+  assert.match(page, /<button id="simulation-event" type="button" hidden>Next event<\/button>/);
+  assert.match(viewer,/show_event_control\(!replay\.observations\.is_empty\(\)\)/);
+  assert.match(viewer,/next_event_tick\(\s*event_ticks,\s*tick,\s*first\.\.=newest\)\.is_some\(\)/);
+  assert.match(viewer,/event_status\(\s*&replay\.meaning\(\)\.label/);
+  assert.match(window,/No qualifying events/);
 });
 
 test("held link clearances pair both surfaces under one hidden, labelled inspector group", async () => {
@@ -147,11 +150,12 @@ for (const allowed of [true, false]) {
       assert.equal(browser.earthSimulationCommand, undefined);
     }
     for (const [id, event, command] of [
-      ["simulation-delivery", "click", "delivery"],
+      ["simulation-event", "click", "event"],
       ["simulation-seek", "input", "seek:15"],
     ]) {
       settled();
       element(id).value = "15";
+      if (id==="simulation-event") {element(id).hidden=true;browser.earthSimulationCommand=undefined;element(id).dispatchEvent(new Event(event));assert.equal(browser.earthSimulationCommand,undefined);element(id).hidden=false;}
       element(id).dispatchEvent(new Event(event));
       pending();
       assert.equal(browser.earthSimulationCommand, command);
@@ -205,7 +209,7 @@ async function open(t, initial = {}) {
     ["simulation-control-status", controlStatus],
     ["simulation-play", new EventTarget()],
     ["simulation-seek", new EventTarget()],
-    ["simulation-delivery", new EventTarget()],
+    ["simulation-event", new EventTarget()],
   ]);
   let stream;
   class Stream extends EventTarget {
@@ -259,7 +263,7 @@ async function open(t, initial = {}) {
   const frame = (tick, invocation = run, extra = {}) => {
     stream.message({
       run: invocation, state: "advancing", geographicAnchor: { latitude: 4 },
-      lastTick: tick, frames: [{ tick }], vehicles: [{ entity: "cart", deliveredTick: null }],
+      lastTick: tick, frames: [{ tick }], meaning:{eventType:"https://veoveo.ai/vocab/StationInspection",label:"Station inspection",definition:"sha384:"+"a".repeat(96),interpretation:"sha384:"+"b".repeat(96)}, vehicles: [{ entity: "cart", observedTick: null }],
       ...extra,
     });
   };
@@ -525,11 +529,12 @@ test("an intentional stopped update preserves playback but ends live control", a
 test("Earth can open directly on the validated final poses of a stopped run", async (t) => {
   const { browser, stream, controls, form, frame, status, Stream } = await open(t, {
     state: "stopped", lastTick: 417, frames: [{ tick: 417 }],
-    vehicles: [{ entity: "cart", deliveredTick: 417 }],
+    vehicles: [{ entity: "cart", observedTick: 417 }],
   });
   assert.equal(stream.readyState, Stream.CLOSED);
   assert.equal(browser.earthSimulationRun, run);
-  assert.equal(JSON.parse(browser.earthSimulationFinal).vehicles[0].deliveredTick, 417);
+  assert.equal(JSON.parse(browser.earthSimulationFinal).vehicles[0].observedTick, 417);
+  assert.equal(JSON.parse(browser.earthSimulationFinal).meaning.label,"Station inspection");
   assert.equal(controls.hidden, true);
   stream.fail(Stream.CONNECTING);
   frame(418);
@@ -582,7 +587,7 @@ test("a reconnect never dispatches a pending command but an explicit retry retai
     if (requests.length === 1) return first;
     return Promise.resolve({
       ok: true,
-      json: () => Promise.resolve({ entity: "cart", effectiveTick: 12, commandId: request.commandId }),
+      json: () => Promise.resolve(matchingReceipt(request,12)),
     });
   });
   const submit = () => form.dispatchEvent(new Event("submit", { cancelable: true }));
@@ -601,6 +606,7 @@ test("a reconnect never dispatches a pending command but an explicit retry retai
   assert.deepEqual(requests[0], requests[1]);
 });
 
+function matchingReceipt(request,effectiveTick){return {...request,origin:"caller",sourcePoint:"run-"+"a".repeat(32)+":3",requestedTick:effectiveTick-1,effectiveTick};}
 function reroutePosts(t, form) {
   const requests = [];
   const responses = [];
@@ -616,7 +622,7 @@ function reroutePosts(t, form) {
       await new Promise(setImmediate);
     },
     receipt(index, effectiveTick) {
-      return { ok: true, status: 200, json: async () => ({ ...requests[index].request, effectiveTick }) };
+      return { ok: true, status: 200, json: async () => matchingReceipt(requests[index].request,effectiveTick) };
     },
   };
 }
@@ -631,7 +637,7 @@ test("the hidden form cannot submit before Bevy acceptance or without an eligibl
   post.submit();
   assert.equal(post.requests.length, 0);
 
-  frame(11, run, { vehicles: [{ entity: "cart", deliveredTick: 11 }] });
+  frame(11, run, { vehicles: [{ entity: "cart", observedTick: 11 }] });
   browser.earthSimulationAccepted(run, 11, true);
   assert.equal(form.hidden, true);
   assert.equal(button.disabled, true);
@@ -666,7 +672,7 @@ for (const hadControl of [false, true]) {
     assert.equal(controlStatus.hidden, false);
     assert.equal(controlStatus.textContent, controlRefused);
 
-    frame(12, run, { vehicles: [{ entity: "other", deliveredTick: null }, { entity: "cart", deliveredTick: null }] });
+    frame(12, run, { vehicles: [{ entity: "other", observedTick: null }, { entity: "cart", observedTick: null }] });
     browser.earthSimulationAccepted(run, 12, true);
     assert.equal(stream.readyState, Stream.OPEN);
     assert.equal(JSON.parse(browser.earthSimulationData).lastTick, 12);
@@ -736,7 +742,7 @@ test("a delayed receipt body and a late control refusal leave terminal playback 
   browser.earthSimulationAccepted(run, 11, true);
   post.submit();
   assert.deepEqual(post.requests[1], post.requests[0]);
-  completeBody({ ...post.requests[0].request, effectiveTick: 11 });
+  completeBody(matchingReceipt(post.requests[0].request,11));
   await new Promise(setImmediate);
   assert.equal(button.disabled, true);
   assert.equal(controlStatus.textContent, "Waiting for the solver…");
@@ -773,6 +779,32 @@ test("a conflict remains retryable and a changed destination gets a new command 
   assert.equal(controlStatus.textContent, "Rerouted cart at tick 11.");
 });
 
+test("a reroute confirmation must match the complete caller command and native boundary",async t=>{
+  const {browser,form,button,controlStatus,destination}=await open(t);browser.earthSimulationAccepted(run,10,true);
+  const post=reroutePosts(t,form);destination.x="1.23456789";
+  const mismatches=[{origin:"script"},{sourcePoint:"run-invalid:0"},{sourcePoint:"run-"+"a".repeat(32)+":18446744073709551616"},{sourcePoint:"run-"+"a".repeat(32)+":03"},{sourcePoint:"run-"+"a".repeat(32)+":3\n"},{sourcePoint:"run-"+"a".repeat(32)+":+3"},{destinationXzM:[null,2]},{requestedTick:0xffffffff,effectiveTick:0},{requestedTick:9,effectiveTick:11},{entity:"other"},{destinationXzM:[2,2]},{run:other},{commandId:"foreign"}];
+  for(const [index,change] of mismatches.entries()){
+    post.submit();assert.deepEqual(post.requests[index],post.requests[0]);
+    await post.reply(index,{ok:true,status:200,json:async()=>({...matchingReceipt(post.requests[index].request,11),...change})});
+    assert.match(controlStatus.textContent,/No matching solver confirmation/);assert.equal(button.disabled,false);
+  }
+  post.submit();const index=mismatches.length;assert.deepEqual(post.requests[index],post.requests[0]);
+  await post.reply(index,{ok:true,status:200,json:async()=>({...matchingReceipt(post.requests[index].request,12),destinationXzM:[1.2345679,2]})});
+  assert.equal(controlStatus.textContent,"Rerouted cart at tick 12.");
+});
+
+for (const step of ["4294967296", "9007199254740993", "18446744073709551615"]) {
+  test("accepts the exact native u64 source point " + step, async t => {
+    const {browser, form, controlStatus}=await open(t);
+    browser.earthSimulationAccepted(run,10,true);
+    const post=reroutePosts(t, form);
+    post.submit();
+    const receipt={...matchingReceipt(post.requests[0].request,11),sourcePoint:"run-"+"a".repeat(32)+":"+step};
+    await post.reply(0,{ok:true,status:200,json:async()=>receipt});
+    assert.equal(controlStatus.textContent,"Rerouted cart at tick 11.");
+  });
+}
+
 function recordingPage(t, query, fetch) {
   const status = {};
   const controls = { hidden: false };
@@ -786,7 +818,7 @@ function recordingPage(t, query, fetch) {
     "simulation-display": { hidden: true },
     "simulation-camera": Object.assign(new EventTarget(), { disabled: true }),
     "simulation-seek": new EventTarget(), "simulation-play": new EventTarget(),
-    "simulation-delivery": new EventTarget(),
+    "simulation-event": new EventTarget(),
     "simulation-inspection": Object.assign(new EventTarget(), { hidden: true, open: false }),
     "simulation-inspection-values": { hidden: true },
     "simulation-inspection-link": new EventTarget(),

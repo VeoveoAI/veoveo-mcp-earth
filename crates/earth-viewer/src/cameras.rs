@@ -11,7 +11,10 @@
 use std::{collections::BTreeMap, ops::RangeInclusive, sync::Arc};
 
 use bevy::math::{DQuat, DVec3};
-use earth_scene::{Position, script};
+use earth_scene::{
+    Position,
+    script::{self, runtime::Host},
+};
 use rhai::{AST, Array, CallFnOptions, Dynamic, Engine, EvalAltResult, ImmutableString, Scope};
 
 use crate::{
@@ -20,8 +23,6 @@ use crate::{
     geo,
 };
 
-/// The most operations one call of a camera script may take.
-const MAX_OPERATIONS: u64 = 100_000;
 /// A camera's field of view when a script names none, degrees.
 const DEFAULT_FOV_DEG: f64 = 60.0;
 /// The globe's own cameras, by name.
@@ -327,14 +328,7 @@ fn register_types(engine: &mut Engine) {
 }
 
 fn engine() -> Engine {
-    let mut engine = Engine::new();
-    engine.set_max_operations(MAX_OPERATIONS);
-    engine.set_max_expr_depths(64, 32);
-    engine.set_max_call_levels(32);
-    engine.on_print(|_| {});
-    engine.on_debug(|_, _, _| {});
-    // Earth's types, measures and shapes, as flights and edits have them.
-    script::register(&mut engine);
+    let mut engine = Host::Camera.engine().expect("Earth camera profile");
     register_types(&mut engine);
     engine.register_fn(
         "look_at",
@@ -436,8 +430,12 @@ fn engine() -> Engine {
 
 impl Default for CameraHost {
     fn default() -> Self {
-        let engine = engine();
-        let built_in_orbit = Arc::new(engine.compile(ORBIT).expect("the globe's Orbit compiles"));
+        let mut engine = engine();
+        let built_in_orbit = Arc::new(
+            Host::Camera
+                .validate(&mut engine, ORBIT)
+                .expect("the globe's Orbit compiles"),
+        );
         let mut host = Self {
             engine,
             scripts: BTreeMap::new(),
@@ -458,9 +456,8 @@ impl Default for CameraHost {
 impl CameraHost {
     /// Add a camera script, or replace the one of its name.
     pub fn offer(&mut self, name: &str, source: &str) -> Result<(), String> {
-        let ast = self
-            .engine
-            .compile(source)
+        let ast = Host::Camera
+            .validate(&mut self.engine, source)
             .map_err(|error| format!("camera `{name}` does not compile: {error}"))?;
         self.store(name, Arc::new(ast));
         Ok(())
@@ -733,6 +730,28 @@ impl CameraHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_checked_camera_profile_matches_the_real_bindings() {
+        let host = Host::Camera;
+        let mut engine = engine();
+        let profile = host.profile();
+        let interface = host.interface(&engine).unwrap();
+        assert_eq!(profile.phases[host.phase()].limits, interface.limits());
+        assert_eq!(interface.limits().operations.get(), 100_000);
+        assert!(interface.metadata().to_string().contains("Camera"));
+        assert!(profile.effects.is_empty());
+        for source in std::iter::once(ORBIT).chain(BUILT_IN.into_iter().map(|(_, source)| source)) {
+            assert!(host.validate(&mut engine, source).is_ok());
+        }
+        for source in [
+            "fn title(){\"No frame\"}",
+            "fn frame(input,scene){fetch(\"https://unused.invalid\")}",
+            "fn frame(input,scene){eval(\"1\")}",
+        ] {
+            assert!(host.validate(&mut engine, source).is_err(), "{source}");
+        }
+    }
 
     /// An aircraft heading east over Stockholm at 600 m, banked, with a mount on its nose.
     fn aircraft() -> Seen {

@@ -418,6 +418,33 @@ server restarts.
 
 ### Earth's Rhai
 
+Earth prepares its engines with the
+[embedded Rhai runtime](https://github.com/VeoveoAI/veoveo-core/blob/main/platform/rhai/DESIGN.md).
+Scene editing, camera evaluation and flight each supply a profile with
+their own bindings, limits and effect rules. The same profile sets the
+actual engine limits and describes them to callers. An edit is a top-level
+script. A camera or driver declares the functions its execution phase calls.
+Use the same Earth binding registration for the compiler and the
+execution engine. Validation inspects the program without applying edits,
+running fetches or advancing a camera or driver. Keep access checks,
+permitted reads, draft atomicity and type validation inside Earth. The edit source remains bounded to 64 KiB. Camera source is bounded by the 64 KiB scene message limit, and standalone driver source to 1 MiB. All
+profiles set explicit bounds on collections, strings, variables, functions
+and syntax nodes. Each native engine has one execution phase with exactly
+its own host bindings. Dynamic dispatch stays within that engine's allowed
+functions. The shared runtime disables imports and dynamic evaluation.
+A camera can provide a fallback title or no applicable start callback, but
+must declare its frame function. A driver provides both `entities()` and
+`pose(id, t)`. Top-level script initialization is checked in the same phase.
+
+Use the [Rhai contract](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#rhai)
+on the hosted scene edit tool, its context and its validator. The globe
+executes camera programs and the driver executes its flight program.
+Expose each local profile and validator through that host's own library
+and check the typed profile in native tests. Derive the local context
+from the actual bindings available there. Only advertise an MCP profile
+for an operation the server really hosts. A scene edit cannot validate
+a camera callback or stand in for an execution of the driver.
+
 Flights, cameras and edits are Rhai 1.27.0 without a clock and share one library, `earth-scene`'s `script` module, so a
 type or a function means the same in each. Every value Earth gives a script, and every value a script gives Earth, is one
 of Earth's types, registered with Rhai with its fields and its functions; a script never gets a map standing in for one.
@@ -641,9 +668,7 @@ turns on `serde_json`'s `arbitrary_precision` breaks; its tests run with that fe
 
 `earth://rhai/scene-edit` describes the scene-edit engine through the
 [SDK Rhai contract](https://github.com/VeoveoAI/veoveo-hub-sdk/blob/main/crates/veoveo-hub-sdk/DESIGN.md#rhai).
-Rhai generates the registered types and functions. The resource describes
-the scene-edit effects, required script entry point, disabled imports and
-source size limit. Validation compiles bounded text without running
+Rhai generates the registered types and functions. The revision-one resource describes the actual profile, its top-level script entry, native callable effects and returned draft effect, disabled imports and every execution limit. A validation request uses the SDK script source contract and refuses supplied modules. Validation compiles bounded text without running
 it, applying a draft or fetching a URL. The hosted engine has an empty static
 module resolver. External data reads use the existing `fetch` capability.
 It uses the person's current Hub authority only on the configured Hub origin
@@ -790,9 +815,15 @@ sample, including tick zero; its slider and SceneClock describe the same
 pose. An out-of-range tick is reported only after an authorized recording
 read. Live sources do not accept a starting tick. Existing links with no
 tick open at the beginning.
-The validated replay enables **Next delivery** when it contains a delivery.
-An empty delivery list shows **No deliveries recorded** and keeps the normal
-playback and seek controls.
+Use the typed Sim observation link, observed tick and qualified event
+markers for a live pose or retained recording. Each marker preserves
+the bound entity, measured tick and admitted display label. The same
+viewer can show an inspection or a delivery without interpreting a
+world rule. Enable **Next event** when an event is available and
+show its label in context. With no events show **No qualifying events**
+and keep the normal playback and seek controls. An event marker supplies
+navigation. A receipt or an economic claim needs its own authorized
+read at the native owner.
 
 The server and globe build against the public Sim crate's `contract` feature
 with default features disabled, at the Git revision pinned in Cargo.toml and
@@ -817,7 +848,7 @@ The browser can hold a tick from this live window, seek among its available
 samples or return to the newest observation. The live subscription and the
 camera continue while a tick is held. If the requested tick drops out, the
 viewer identifies it as unavailable and uses the earliest remaining sample.
-Each held or sought pose is paired with the route and delivery status at
+Each held or sought pose is paired with the route and observation status at
 that tick in Sim's observations. The same recording still has its full range.
 
 The live page follows the browser's EventSource reconnect lifecycle. Earth
@@ -848,7 +879,7 @@ A closed stream or explicit observation refusal ends that wait and clears
 the live poses, ground and controls. A stopped Sim update closes the stream and
 disables reroutes immediately. Earth may open directly on an authorized
 final window or accept it after live observations, including during startup
-or reconnection. Following shows the latest measured tick and its deliveries.
+or reconnection. Following shows the latest measured tick and its events.
 A held tick keeps its pose while it remains available, and the existing
 camera continues with the displayed pose. An empty stopped update preserves
 available observations and identifies that no final window was supplied.
@@ -988,7 +1019,16 @@ authenticated standalone view also sends the same request. Both paths
 require `earth.globe.control` and use the same SDK call with
 the person's `sim.runs.control` authority. The response is Sim's receipt
 with the effective tick. The controls keep the command ID for a retry of
-the same request. A refused control leaves the observation view available.
+the same request. Both exchanges check that the receipt is for the same
+run, command, entity and destination at Sim's wire precision and that
+its origin is the caller. Require a native source point and the next
+physical tick after the recorded request tick. Physical ticks are
+unsigned 32-bit integers. The Axionomy point carries a canonical decimal
+unsigned 64-bit step. Preserve that exact text and check its range
+without rounding through a JavaScript Number. A refused control or
+unmatched receipt leaves the observation view available. A client
+cannot infer the actual source point from the last pose it happened to
+display. Sim owns the native binding and the applied result.
 
 
 **Cameras and reading.**

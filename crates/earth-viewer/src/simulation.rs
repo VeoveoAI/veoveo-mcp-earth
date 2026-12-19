@@ -28,8 +28,8 @@ use crate::{
     simulation_guides::{RouteGuide, show_by_default},
     simulation_shadows::{self, CASTER_LAYER, SimulationShadows},
     simulation_window::{
-        CssRect, FinalWindow, SimulationViewport, VehicleBounds, decode_live, finish_live,
-        focus_heading,
+        CssRect, FinalWindow, SimulationViewport, VehicleBounds, decode_live, event_status,
+        finish_live, focus_heading, next_event_tick,
     },
 };
 use inspection::InspectionCollider;
@@ -525,11 +525,6 @@ fn spawn(
     }
     let run = match &view.source {
         Source::Recording(replay) => {
-            if !replay.deliveries.is_empty()
-                && let Some(button) = element("simulation-delivery")
-            {
-                let _ = button.remove_attribute("hidden");
-            }
             inspection::show_links(replay);
             replay.invocation
         }
@@ -803,6 +798,7 @@ fn update(
     }
     if live_unavailable() {
         show_display_controls(false);
+        show_event_control(false);
         if view.displayed_tick.take().is_some()
             && let Some(select) = element(CAMERA_SELECT)
         {
@@ -811,6 +807,7 @@ fn update(
         }
         if let Source::Live(observation) = &mut view.source {
             observation.ground = None;
+            observation.meaning = None;
             observation.frames.clear();
             observation.routes.clear();
             observation.vehicles.clear();
@@ -831,13 +828,12 @@ fn update(
             let last = replay.last_tick();
             let rate = replay.ticks_per_second;
             let seek = command.as_deref().and_then(|command| {
-                if command == "delivery" {
-                    replay
-                        .deliveries
-                        .iter()
-                        .find(|delivery| delivery.tick > current_tick)
-                        .or_else(|| replay.deliveries.first())
-                        .map(|delivery| delivery.tick)
+                if command == "event" {
+                    next_event_tick(
+                        replay.observations.iter().map(|event| event.tick),
+                        current_tick,
+                        0..=last,
+                    )
                 } else {
                     command.strip_prefix("seek:")?.parse::<u32>().ok()
                 }
@@ -865,13 +861,26 @@ fn update(
             if read_value("earthSimulationReconnecting").and_then(|value| value.as_bool())
                 == Some(true)
             {
+                show_event_control(false);
                 return;
             }
-            if let Some(tick) = command
-                .as_deref()
-                .and_then(|command| command.strip_prefix("seek:"))
-                .and_then(|tick| tick.parse::<u32>().ok())
-            {
+            let seek = command.as_deref().and_then(|command| {
+                if command == "event" {
+                    let (first, last) = (current.first_tick?, current.last_tick?);
+                    let shown = view.live_cursor.select(current)?.frame.tick;
+                    next_event_tick(
+                        current
+                            .vehicles
+                            .iter()
+                            .filter_map(|vehicle| vehicle.observed_tick),
+                        shown,
+                        first..=last,
+                    )
+                } else {
+                    command.strip_prefix("seek:")?.parse::<u32>().ok()
+                }
+            });
+            if let Some(tick) = seek {
                 view.live_cursor.seek(current, tick);
                 cut = true;
             } else if command.as_deref() == Some("play") {
@@ -882,6 +891,7 @@ fn update(
     }
     let Some(frame) = view.frame() else {
         show_display_controls(false);
+        show_event_control(false);
         return;
     };
     show_display_controls(true);
@@ -978,20 +988,18 @@ fn show_status(view: &SimulationView, tick: u32) {
                 if view.playing { "Pause" } else { "Play" },
             );
             update_slider(0, replay.last_tick(), tick);
-            let deliveries = if replay.deliveries.is_empty() {
-                "· No deliveries recorded".to_owned()
-            } else {
+            show_event_control(!replay.observations.is_empty());
+            let events = event_status(
+                &replay.meaning().label,
                 replay
-                    .deliveries
+                    .observations
                     .iter()
-                    .filter(|event| event.tick <= tick)
-                    .map(|event| format!("{} delivered at {}", event.entity, event.tick))
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            };
+                    .map(|event| (event.entity.as_str(), event.tick)),
+                tick,
+            );
             text(
                 "simulation-status",
-                &format!("Tick {tick} / {} {deliveries}", replay.last_tick()),
+                &format!("Tick {tick} / {}{events}", replay.last_tick()),
             );
         }
         Source::Live(current) => {
@@ -1002,7 +1010,8 @@ fn show_status(view: &SimulationView, tick: u32) {
                 (_, LiveCursor::Held(_)) => "Held",
             };
             let newest = current.last_tick.unwrap_or(tick);
-            update_slider(current.first_tick.unwrap_or(tick), newest, tick);
+            let first = current.first_tick.unwrap_or(tick);
+            update_slider(first, newest, tick);
             text(
                 "simulation-play",
                 match (stopped, view.live_cursor) {
@@ -1021,17 +1030,25 @@ fn show_status(view: &SimulationView, tick: u32) {
                 .map_or_else(String::new, |lost| {
                     format!(" · Tick {lost} dropped from the window")
                 });
-            let deliveries = current
+            let event_ticks = current
                 .vehicles
                 .iter()
-                .filter_map(|vehicle| {
-                    vehicle
-                        .delivered_tick
-                        .filter(|delivered| *delivered <= tick)
-                        .map(|delivered| format!("{} delivered at {delivered}", vehicle.entity))
-                })
-                .collect::<Vec<_>>()
-                .join(" · ");
+                .filter_map(|vehicle| vehicle.observed_tick);
+            show_event_control(next_event_tick(event_ticks, tick, first..=newest).is_some());
+            let events = current
+                .meaning
+                .as_ref()
+                .map_or_else(String::new, |meaning| {
+                    event_status(
+                        &meaning.label,
+                        current.vehicles.iter().filter_map(|vehicle| {
+                            vehicle
+                                .observed_tick
+                                .map(|observed| (vehicle.entity.as_str(), observed))
+                        }),
+                        tick,
+                    )
+                });
             let final_status = if stopped && !view.final_has_frames {
                 " · No final observation window"
             } else {
@@ -1039,10 +1056,18 @@ fn show_status(view: &SimulationView, tick: u32) {
             };
             text(
                 "simulation-status",
-                &format!(
-                    "{lifecycle} · Tick {tick} / {newest}{dropped}{final_status} {deliveries}"
-                ),
+                &format!("{lifecycle} · Tick {tick} / {newest}{dropped}{final_status}{events}"),
             );
+        }
+    }
+}
+
+fn show_event_control(show: bool) {
+    if let Some(button) = element("simulation-event") {
+        if show && button.has_attribute("hidden") {
+            let _ = button.remove_attribute("hidden");
+        } else if !show && !button.has_attribute("hidden") {
+            let _ = button.set_attribute("hidden", "");
         }
     }
 }

@@ -10,7 +10,7 @@ use veoveo_hub_sdk::{
         testing::{self, TestHub},
     },
     registration::AppOrigin,
-    rhai::{ModuleImports, RhaiContext, RhaiConvention},
+    rhai::{EntryPoint, ImportMode, RhaiContext, RhaiConvention},
 };
 use veoveo_mcp_earth::{
     contract::EarthPermission::{self, GlobeControl, GlobeView, SceneEdit},
@@ -119,11 +119,29 @@ async fn scene_script_context_and_validation_are_caller_scoped() {
     let context: RhaiContext =
         serde_json::from_str(read["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(context.convention, RhaiConvention::Rhai);
-    assert_eq!(context.context, "earth.scene-edit");
-    assert_eq!(context.module_imports, ModuleImports::Disabled);
-    assert_eq!(context.max_source_bytes.get(), 64 * 1024);
-    assert!(!context.entry_points[0].optional);
-    assert!(context.bindings.to_string().contains("fetch"));
+    assert_eq!(context.revision, 1);
+    assert_eq!(context.profile.name, "earth.scene-edit");
+    assert_eq!(context.profile.imports, ImportMode::Disabled);
+    assert!(context.module_limits.is_none());
+    let phase = &context.profile.phases["scene_edit"];
+    assert_eq!(phase.limits.source_bytes.get(), 64 * 1024);
+    assert_eq!(phase.limits.operations.get(), 1_000_000);
+    assert_eq!(phase.entries, [EntryPoint::ScriptBody]);
+    assert_eq!(
+        context
+            .profile
+            .effects
+            .iter()
+            .map(|effect| effect.callable.function.name.as_str())
+            .collect::<Vec<_>>(),
+        ["fetch", "put", "remove"]
+    );
+    assert!(
+        context.phases["scene_edit"]
+            .bindings
+            .to_string()
+            .contains("fetch")
+    );
     let discovered = veoveo_hub_sdk::testing::rhai(
         &editor,
         "edit_scene",

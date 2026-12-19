@@ -13,11 +13,12 @@ workspace = true
 
 [features]
 # Earth's Rhai: the measures and shapes flights, cameras and scene edits share.
-script = ["dep:rhai"]
+script = ["dep:rhai", "dep:veoveo-rhai"]
 
 [dependencies]
 base64 = { workspace = true }
 rhai = { workspace = true, optional = true }
+veoveo-rhai = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

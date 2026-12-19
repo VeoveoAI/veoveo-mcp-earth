@@ -13,7 +13,7 @@
 //! ```
 mod flight;
 
-use std::{fmt, path::PathBuf, time::Duration};
+use std::{fmt, io::Read as _, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, anyhow};
 use clap::Parser;
@@ -80,8 +80,23 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     let scene = SceneName::parse(&args.scene)?;
     let model = args.model.as_deref().map(model).transpose()?;
-    let source = std::fs::read_to_string(&args.script)
+    let host = earth_scene::script::runtime::Host::Flight;
+    let source_limit = u64::from(
+        host.profile().phases[host.phase()]
+            .limits
+            .source_bytes
+            .get(),
+    );
+    let mut source = String::new();
+    std::fs::File::open(&args.script)
+        .with_context(|| format!("reading {}", args.script.display()))?
+        .take(source_limit + 1)
+        .read_to_string(&mut source)
         .with_context(|| format!("reading {}", args.script.display()))?;
+    anyhow::ensure!(
+        source.len() as u64 <= source_limit,
+        "flight script exceeds its source byte limit"
+    );
     let mut flight = Flight::new(&source, model)?;
     let entities = flight.entities()?;
     let ids: Vec<EntityId> = entities

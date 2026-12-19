@@ -285,10 +285,46 @@ impl SimulationViewport {
     }
 }
 
+/// Select the next actual observed tick still present in the displayed range.
+/// After the last event, return to the first available one.
+pub(crate) fn next_event_tick(
+    events: impl Iterator<Item = u32>,
+    shown: u32,
+    available: RangeInclusive<u32>,
+) -> Option<u32> {
+    let mut earliest = None;
+    let mut next = None;
+    for tick in events.filter(|tick| available.contains(tick)) {
+        earliest = Some(earliest.map_or(tick, |previous: u32| previous.min(tick)));
+        if tick > shown {
+            next = Some(next.map_or(tick, |previous: u32| previous.min(tick)));
+        }
+    }
+    next.or(earliest)
+}
+/// Display only cues whose measured ticks are at or before the selected pose.
+/// The world supplies the event label even for an empty history.
+pub(crate) fn event_status<'a>(
+    label: &str,
+    events: impl Iterator<Item = (&'a str, u32)>,
+    shown: u32,
+) -> String {
+    let texts = events
+        .filter(|(_, tick)| *tick <= shown)
+        .map(|(entity, tick)| format!("{label} · {entity} · tick {tick}"))
+        .collect::<Vec<_>>();
+    if texts.is_empty() {
+        format!(" · {label} · No qualifying events")
+    } else {
+        format!(" · {}", texts.join(" · "))
+    }
+}
+
 pub(crate) fn decode_live(data: &str, run: &str, max_vehicles: usize) -> Option<RunObservations> {
     let observations: RunObservations = serde_json::from_str(data).ok()?;
     (observations.run.to_string() == run
         && observations.vehicles.len() <= max_vehicles
+        && (observations.frames.is_empty() || observations.meaning.is_some())
         && observations.valid_window(observations.run))
     .then_some(observations)
 }
@@ -400,6 +436,57 @@ mod tests {
         );
     }
 
+    fn meaning(kind: &str, label: &str) -> serde_json::Value {
+        json!({"eventType":format!("https://veoveo.ai/vocab/{kind}"),"label":label,"definition":format!("sha384:{}","a".repeat(96)),"interpretation":format!("sha384:{}","b".repeat(96))})
+    }
+    #[test]
+    fn labels_and_navigation_follow_only_selected_world_events() {
+        for (kind, label) in [
+            ("Delivery", "Delivery"),
+            ("StationInspection", "Station inspection"),
+        ] {
+            let mut window = window();
+            window.meaning = Some(serde_json::from_value(meaning(kind, label)).unwrap());
+            window.vehicles[0].observed_tick = Some(13);
+            window.vehicles[1].observed_tick = Some(14);
+            let events = || {
+                window.vehicles.iter().filter_map(|vehicle| {
+                    vehicle
+                        .observed_tick
+                        .map(|tick| (vehicle.entity.as_str(), tick))
+                })
+            };
+            assert_eq!(
+                event_status(label, events(), 12),
+                format!(" · {label} · No qualifying events")
+            );
+            assert_eq!(
+                event_status(label, events(), 13),
+                format!(" · {label} · rover · tick 13")
+            );
+            assert_eq!(
+                next_event_tick(events().map(|(_, tick)| tick), 13, 12..=14),
+                Some(14)
+            );
+            assert_eq!(
+                next_event_tick(events().map(|(_, tick)| tick), 14, 14..=14),
+                Some(14)
+            );
+            assert_eq!(
+                next_event_tick(events().map(|(_, tick)| tick), 15, 15..=16),
+                None
+            );
+            assert_eq!(
+                decode_live(&serde_json::to_string(&window).unwrap(), RUN, 4)
+                    .unwrap()
+                    .meaning,
+                window.meaning
+            );
+            window.meaning = None;
+            assert!(decode_live(&serde_json::to_string(&window).unwrap(), RUN, 4).is_none());
+        }
+    }
+
     fn window() -> RunObservations {
         let poses = ["rover", "cart"].map(|entity| {
             json!({
@@ -415,7 +502,7 @@ mod tests {
         let vehicles = ["rover", "cart"].map(|entity| {
             json!({
                 "entity": entity, "halfExtentsM": [0.24, 0.12, 0.43],
-                "startXzM": [0.0, 0.0], "destinationXzM": [5.0, 0.0], "deliveredTick": null,
+                "startXzM": [0.0, 0.0], "destinationXzM": [5.0, 0.0], "observedTick": null,
             })
         });
         serde_json::from_value(json!({
@@ -423,6 +510,7 @@ mod tests {
             "frame": NEXUS_FRAME,
             "state": "advancing",
             "ticksPerSecond": 60,
+            "meaning":meaning("Delivery","Delivery"),
             "geographicAnchor": {"latitude": 59.3, "longitude": 18.1, "ellipsoidHeightM": 40.0},
             "vehicles": vehicles,
             "firstTick": 12, "lastTick": 14, "frames": frames,
@@ -525,10 +613,10 @@ mod tests {
         assert_eq!(ground.height_at([x, z]), Some(0.0625));
         let bytes = serde_json::to_vec(&json!({
             "format": RECORDING_FORMAT, "frame": NEXUS_FRAME,
-            "invocation": RUN, "ticksPerSecond": 60,
+            "invocation": RUN, "ticksPerSecond": 60,"inputDigests":{"world":window.meaning},
             "ground": ground, "geographicAnchor": window.geographic_anchor,
             "vehicles": window.vehicles, "frames": [frame],
-            "deliveries": [], "reroutes": [],
+            "observations": [], "reroutes": [],
         }))
         .unwrap();
         let replay = Replay::read(&bytes).unwrap();
@@ -627,13 +715,13 @@ mod tests {
     }
 
     #[test]
-    fn a_final_window_opens_at_delivery_and_preserves_a_held_pose_when_replacing_live() {
+    fn a_final_window_opens_at_an_observation_and_preserves_a_held_pose_when_replacing_live() {
         let mut live = window();
         live.ground = Some(crown());
         let mut terminal = live.clone();
         terminal.state = ObservationState::Stopped;
         terminal.last_tick = Some(15);
-        terminal.vehicles[0].delivered_tick = Some(15);
+        terminal.vehicles[0].observed_tick = Some(15);
         let mut last = terminal.frames[2].clone();
         last.tick = 15;
         last.poses[0].translation_m = [2.5, 0.5625, 3.5];
@@ -643,7 +731,7 @@ mod tests {
         assert_eq!(outcome, FinalWindow::Recorded);
         let opened = opened.unwrap();
         assert_eq!(opened.ground, live.ground);
-        assert_eq!(opened.vehicles[0].delivered_tick, Some(15));
+        assert_eq!(opened.vehicles[0].observed_tick, Some(15));
         assert_eq!(
             LiveCursor::Following.select(&opened).unwrap().frame.tick,
             15
@@ -677,7 +765,7 @@ mod tests {
             FinalWindow::Observed
         );
         assert_eq!(prior.last_tick, Some(14));
-        assert_eq!(prior.vehicles[0].delivered_tick, None);
+        assert_eq!(prior.vehicles[0].observed_tick, None);
     }
 
     #[test]
@@ -689,6 +777,10 @@ mod tests {
         moved_anchor.geographic_anchor.as_mut().unwrap().latitude = 59.4;
         let mut changed_pose = tail.clone();
         changed_pose.frames[0].poses[0].translation_m[0] = 3.;
+        let mut changed_meaning = tail.clone();
+        changed_meaning.meaning = Some(
+            serde_json::from_value(meaning("StationInspection", "Station inspection")).unwrap(),
+        );
         let mut changed_layout = tail.clone();
         changed_layout.vehicles[0].half_extents_m[0] = 2.;
         let mut stale = tail.clone();
@@ -705,6 +797,7 @@ mod tests {
             moved_anchor,
             changed_pose,
             changed_layout,
+            changed_meaning,
             stale,
             wrong_run,
             local,

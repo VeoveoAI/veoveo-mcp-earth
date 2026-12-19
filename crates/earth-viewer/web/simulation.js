@@ -53,7 +53,7 @@ export async function prepareSimulation() {
   status.textContent = recording ? "Loading recording…" : "Waiting for the simulation…";
   const seek = document.getElementById("simulation-seek");
   const play = document.getElementById("simulation-play");
-  const delivery = document.getElementById("simulation-delivery");
+  const eventButton = document.getElementById("simulation-event");
   const display = document.getElementById("simulation-display");
   const camera = document.getElementById("simulation-camera");
   window.earthSimulationCameraCommand = undefined;
@@ -70,6 +70,12 @@ export async function prepareSimulation() {
   play.addEventListener("click", () => {
     invalidateInspection();
     window.earthSimulationCommand = "play";
+  });
+  eventButton.addEventListener("click", () => {
+    if (!eventButton.hidden) {
+      invalidateInspection();
+      window.earthSimulationCommand = "event";
+    }
   });
   if (recording) {
     window.earthSimulationData = undefined;
@@ -106,14 +112,10 @@ export async function prepareSimulation() {
     inspector.addEventListener("toggle", invalidateInspection);
     document.getElementById("simulation-inspection-link").addEventListener("change", invalidateInspection);
     refresh.addEventListener("click", invalidateInspection);
-    delivery.addEventListener("click", () => {
-      invalidateInspection();
-      window.earthSimulationCommand = "delivery";
-    });
     return;
   }
   play.textContent = "Hold";
-  delivery.hidden = true;
+  eventButton.hidden = true;
   window.earthSimulationRun = run;
   window.earthSimulationReconnecting = true;
   const control = rerouteControl(run);
@@ -234,6 +236,18 @@ export async function prepareSimulation() {
   });
 }
 
+function matchingConfirmation(request, receipt) {
+  if (!receipt || receipt.origin !== "caller" || receipt.commandId !== request.commandId ||
+      receipt.run !== request.run || receipt.entity !== request.entity) return false;
+  const point = typeof receipt.sourcePoint === "string" && /^run-[0-9a-f]{32}:(0|[1-9][0-9]{0,19})$/.exec(receipt.sourcePoint);
+  const u32 = value => Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff;
+  if (!point || point[0] !== receipt.sourcePoint || BigInt(point[1]) > 0xffffffffffffffffn || !u32(receipt.requestedTick) || !u32(receipt.effectiveTick) ||
+      receipt.requestedTick + 1 !== receipt.effectiveTick) return false;
+  const destination = receipt.destinationXzM;
+  return Array.isArray(destination) && destination.length === 2 && destination.every((value, index) =>
+    Number.isFinite(value) && Number.isFinite(Math.fround(value)) && Math.fround(value) === Math.fround(request.destinationXzM[index]));
+}
+
 function rerouteControl(run) {
   const form = document.getElementById("simulation-reroute");
   const status = document.getElementById("simulation-control-status");
@@ -282,7 +296,7 @@ function rerouteControl(run) {
       if (!response.ok) throw new Error(await response.text());
       const receipt = await response.json();
       if (inFlight !== attempt) return;
-      if (receipt.commandId !== attempt.request.commandId) throw new Error("No matching solver confirmation arrived. Try again.");
+      if (!matchingConfirmation(attempt.request, receipt)) throw new Error("No matching solver confirmation arrived. Try again.");
       status.textContent = `Rerouted ${receipt.entity} at tick ${receipt.effectiveTick}.`;
       pending = undefined;
     } catch (error) {
@@ -296,7 +310,7 @@ function rerouteControl(run) {
   });
   return {
     observe(vehicles) {
-      const open = vehicles.filter((vehicle) => vehicle.deliveredTick == null).map((vehicle) => vehicle.entity);
+      const open = vehicles.filter((vehicle) => vehicle.observedTick == null).map((vehicle) => vehicle.entity);
       const next = JSON.stringify(open);
       active = true;
       if (shape !== next) {

@@ -30,7 +30,7 @@ use veoveo_mcp_artifact::{client::ArtifactClient, contract::ArtifactId};
 use veoveo_mcp_sim::api::{
     live::{
         AppliedReroute, MAX_VEHICLE_VISUAL_BYTES, ObservationState, ReadObservations,
-        ReadVehicleVisual, RerouteVehicle, RunObservations, VehicleVisual,
+        ReadVehicleVisual, RerouteVehicle, RouteOrigin, RunObservations, VehicleVisual,
     },
     replay::{MAX_RECORDING_BYTES, Replay},
 };
@@ -215,6 +215,7 @@ fn observation_events(
             let (event, terminal) = match update {
                 Ok(observations)
                     if observations.run == run
+                        && (observations.frames.is_empty() || observations.meaning.is_some())
                         && (observations.state != ObservationState::Stopped
                             || observations.valid_window(run)) =>
                 {
@@ -233,11 +234,46 @@ fn observation_events(
     )
 }
 
+/// Confirmation must belong to this exact caller command. The admitted native
+/// source point names its solver boundary independently of the displayed pose.
+fn matching_confirmation(request: &RerouteVehicle, receipt: &AppliedReroute) -> bool {
+    let point = receipt
+        .source_point
+        .split_once(':')
+        .is_some_and(|(run, step)| {
+            run.strip_prefix("run-").is_some_and(|run| {
+                run.len() == 32
+                    && run
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            }) && step
+                .parse::<u64>()
+                .is_ok_and(|value| value.to_string() == step)
+        });
+    receipt.origin == RouteOrigin::Caller
+        && receipt.command_id == request.command_id
+        && receipt.run == request.run
+        && receipt.entity == request.entity
+        && receipt.destination_xz_m.into_iter().all(f32::is_finite)
+        && receipt.destination_xz_m == request.destination_xz_m
+        && point
+        && receipt.requested_tick.checked_add(1) == Some(receipt.effective_tick)
+}
+
 pub(crate) async fn command(
     caller: HubClient,
     request: RerouteVehicle,
 ) -> Result<AppliedReroute, CallError> {
-    caller.call(request).timeout(Duration::from_secs(15)).await
+    let receipt = caller
+        .call(request.clone())
+        .timeout(Duration::from_secs(15))
+        .await?;
+    if !matching_confirmation(&request, &receipt) {
+        return Err(CallError::Tool {
+            message: "No matching solver confirmation arrived. Try again.".into(),
+        });
+    }
+    Ok(receipt)
 }
 
 async fn reroute(
@@ -358,13 +394,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_measured_terminal_event_sends_the_final_delivery_and_ends_the_subscription() {
+    async fn a_measured_terminal_event_sends_the_final_observation_and_ends_the_subscription() {
         use veoveo_mcp_sim::api::{
             ground::GroundGrid,
             live::{GeographicAnchor, ObservationFrame, ObservedVehicle, PoseObservation},
         };
 
         let mut tail = observed(ObservationState::Stopped);
+        tail.meaning=Some(serde_json::from_value(serde_json::json!({"eventType":"https://veoveo.ai/vocab/StationInspection","label":"Station inspection","definition":format!("sha384:{}","a".repeat(96)),"interpretation":format!("sha384:{}","b".repeat(96))})).unwrap());
         tail.geographic_anchor = Some(GeographicAnchor {
             latitude: 59.3,
             longitude: 18.1,
@@ -384,9 +421,9 @@ mod tests {
             half_extents_m: [0.5; 3],
             start_xz_m: [0.; 2],
             destination_xz_m: [8., 0.],
-            delivered_tick: Some(417),
+            observed_tick: Some(417),
             parts: Vec::new(),
-            delivery_link: None,
+            observation_link: None,
         });
         tail.frames.push(ObservationFrame {
             tick: 417,
@@ -400,7 +437,7 @@ mod tests {
         });
         let mut active = tail.clone();
         active.state = ObservationState::Advancing;
-        active.vehicles[0].delivered_tick = None;
+        active.vehicles[0].observed_tick = None;
         active.frames[0].poses[0].translation_m[1] = 0.5;
         active.frames[0].tick = 416;
         active.first_tick = Some(416);
@@ -430,9 +467,12 @@ mod tests {
 
         let mut malformed = tail.clone();
         malformed.frames[0].tick = 416;
+        let mut missing_meaning = tail.clone();
+        missing_meaning.meaning = None;
         for (update, expected, forbidden) in [
-            (tail, r#""deliveredTick":417"#, "event: unavailable"),
-            (malformed, "event: unavailable", r#""deliveredTick""#),
+            (tail, r#""observedTick":417"#, "event: unavailable"),
+            (malformed, "event: unavailable", r#""observedTick""#),
+            (missing_meaning, "event: unavailable", r#""observedTick""#),
         ] {
             let updates = stream::iter([Ok(update)]).chain(stream::pending());
             let body = Sse::new(observation_events(
@@ -462,6 +502,7 @@ mod tests {
             frame: veoveo_mcp_sim::api::live::NEXUS_FRAME.into(),
             state,
             ticks_per_second: 60,
+            meaning: None,
             geographic_anchor: None,
             ground: None,
             vehicles: Vec::new(),
@@ -470,6 +511,52 @@ mod tests {
             frames: Vec::new(),
             routes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_route_confirmation_binds_the_complete_caller_command_and_checked_native_point() {
+        let request:RerouteVehicle=serde_json::from_value(serde_json::json!({"run":fixture_run(),"commandId":"019a5b30-0000-7000-8000-000000000001","entity":"cart","destinationXzM":[1.23456789,2]})).unwrap();
+        let point = format!("run-{}:3", "a".repeat(32));
+        let valid:AppliedReroute=serde_json::from_value(serde_json::json!({"origin":"caller","sourcePoint":point,"requestedTick":11,"effectiveTick":12,"run":request.run,"commandId":request.command_id,"entity":request.entity,"destinationXzM":[1.2345679,2]})).unwrap();
+        assert!(matching_confirmation(&request, &valid));
+        assert!(matching_confirmation(&request, &valid.clone()));
+        let mut displaced = valid.clone();
+        displaced.origin = RouteOrigin::Script;
+        assert!(!matching_confirmation(&request, &displaced));
+        let mut displaced = valid.clone();
+        displaced.source_point = "run-invalid:3".into();
+        assert!(!matching_confirmation(&request, &displaced));
+        for step in [
+            "0",
+            "4294967296",
+            "9007199254740993",
+            "18446744073709551615",
+        ] {
+            let mut receipt = valid.clone();
+            receipt.source_point = format!("run-{}:{step}", "a".repeat(32));
+            assert!(matching_confirmation(&request, &receipt));
+        }
+        for step in ["18446744073709551616", "01", "+1", "3\n", "0\r\n"] {
+            let mut receipt = valid.clone();
+            receipt.source_point = format!("run-{}:{step}", "a".repeat(32));
+            assert!(!matching_confirmation(&request, &receipt));
+        }
+        let mut displaced = valid.clone();
+        displaced.requested_tick = u32::MAX;
+        displaced.effective_tick = 0;
+        assert!(!matching_confirmation(&request, &displaced));
+        let mut displaced = valid.clone();
+        displaced.destination_xz_m[0] += 0.5;
+        assert!(!matching_confirmation(&request, &displaced));
+        let mut displaced = valid.clone();
+        displaced.entity = "other".into();
+        assert!(!matching_confirmation(&request, &displaced));
+        let mut displaced = valid.clone();
+        displaced.run = TaskId::from_uuid(uuid::Uuid::from_u128(1));
+        assert!(!matching_confirmation(&request, &displaced));
+        let mut displaced = valid;
+        displaced.command_id = "019a5b30-0000-7000-8000-000000000002".parse().unwrap();
+        assert!(!matching_confirmation(&request, &displaced));
     }
 
     #[test]

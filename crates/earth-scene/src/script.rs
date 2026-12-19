@@ -6,6 +6,8 @@
 //! `properties`. A GeoJSON text is read straight into these types, its numbers never
 //! passing through Rhai's values or Serde's, whose numbers a dependency enabling
 //! `serde_json`'s `arbitrary_precision` changes.
+pub mod runtime;
+
 use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map};
 use serde_json::Value;
 

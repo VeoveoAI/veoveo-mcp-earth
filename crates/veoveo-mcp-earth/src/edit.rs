@@ -3,37 +3,32 @@
 //! `fetch(url)`. Entities cross as Earth's `Entity` values, each with
 //! its `Pose`, never as maps. The script changes its copy; when it ends without an
 //! error the scene takes every change together, or none of them, and every page is told.
-use std::{
-    num::NonZeroU32,
-    sync::{Arc, Mutex, PoisonError},
-};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use earth_scene::{
     Entity, EntityId, Place, Pose, SceneName,
-    script::{self, ScriptEntity, ScriptPose},
+    script::{self, ScriptEntity, ScriptPose, runtime::Host},
 };
-use rhai::{Dynamic, Engine, OptimizationLevel, module_resolvers::StaticModuleResolver};
+use rhai::{Dynamic, Engine};
 use serde_json::Value;
 use veoveo_hub_sdk::{
     HubInternalIdentity,
     hosting::ForwardedBearer,
     rhai::{
-        Diagnostic, DiagnosticPhase, Effect, EntryPoint, ModuleImports, RhaiContext,
-        RhaiConvention, ScriptValidation,
+        EntryDescription, PhaseDescription, ReturnedEffect, RhaiContext, ScriptSource,
+        ScriptValidation, rhai_context, script_validation,
     },
 };
 use veoveo_types::TenantId;
 
 use crate::{
-    contract::{MAX_SCRIPT_BYTES, SceneEdit},
+    contract::SceneEdit,
     fetch::Fetcher,
     scenes::{Change, Placed, Scenes, now_s},
 };
 
-/// The most operations an edit's script may take.
-const MAX_OPERATIONS: u64 = 1_000_000;
 /// The most bytes an edit fetches, all URLs together.
-const MAX_FETCH_BYTES: usize = 16 * 1024 * 1024;
+const MAX_FETCH_BYTES: usize = script::runtime::EDIT_FETCH_BYTES;
 /// Fetches a URL for a script: the URL and the bytes left, to the body as text or why not.
 pub type Fetch = Arc<dyn Fn(&str, usize) -> Result<String, String> + Send + Sync>;
 
@@ -99,17 +94,7 @@ fn put_of(value: &Dynamic, t: f64) -> script::Fallible<(Entity, Option<Pose>)> {
 
 /// The engine of one edit, with its draft and its fetch.
 fn engine(draft: &Arc<Mutex<Draft>>, fetch: Fetch) -> Engine {
-    let mut engine = Engine::new();
-    engine.set_module_resolver(StaticModuleResolver::new());
-    engine.set_max_operations(MAX_OPERATIONS);
-    engine.set_max_expr_depths(64, 32);
-    engine.set_max_call_levels(32);
-    engine.set_max_string_size(MAX_FETCH_BYTES);
-    engine.set_max_array_size(1_000_000);
-    engine.set_max_map_size(100_000);
-    engine.on_print(|_| {});
-    engine.on_debug(|_, _, _| {});
-    script::register(&mut engine);
+    let mut engine = Host::SceneEdit.engine().expect("Earth scene-edit profile");
     let d = draft.clone();
     engine.register_fn("entities", move || -> rhai::Array {
         lock(&d).entities.iter().map(typed).collect()
@@ -208,73 +193,41 @@ fn engine(draft: &Arc<Mutex<Draft>>, fetch: Fetch) -> Engine {
 }
 
 fn inspection_engine() -> Engine {
-    let draft = Arc::default();
-    let mut engine = engine(
-        &draft,
+    engine(
+        &Arc::default(),
         Arc::new(|_, _| Err("data fetch is unavailable during validation".to_owned())),
-    );
-    engine.set_optimization_level(OptimizationLevel::None);
-    engine
+    )
 }
-
-pub(crate) fn context() -> serde_json::Result<RhaiContext> {
-    let effect = |operation: &str, description: &str| Effect {
-        phase: "sceneEdit".to_owned(),
-        operation: operation.to_owned(),
-        description: description.to_owned(),
-    };
-    Ok(RhaiContext {
-        convention: RhaiConvention::Rhai,
-        context: "earth.scene-edit".to_owned(),
-        entry_points: vec![EntryPoint {
-            name: "script".to_owned(),
-            parameters: Vec::new(),
-            result: "Dynamic".to_owned(),
-            optional: false,
-        }],
-        module_imports: ModuleImports::Disabled,
-        max_source_bytes: NonZeroU32::new(
-            MAX_SCRIPT_BYTES
-                .try_into()
-                .expect("script limit fits contract"),
-        )
-        .expect("nonzero script limit"),
-        effects: vec![
-            effect(
-                "fetch",
-                "Read data over bounded HTTP(S) with caller authority on the configured Hub origin.",
-            ),
-            effect("put", "Stage an authorized scene entity or shape."),
-            effect("remove", "Stage removal of an entity the caller owns."),
-        ],
-        bindings: serde_json::from_str(&inspection_engine().gen_fn_metadata_to_json(false)?)?,
-    })
+fn context_for(engine: &Engine) -> anyhow::Result<RhaiContext> {
+    let host = Host::SceneEdit;
+    let phase = host.phase();
+    let profile = host.profile();
+    let interface = host.interface(engine)?;
+    let mut entry = EntryDescription::new(&profile.phases[phase].entries[0], vec![], "Dynamic");
+    entry.returned_effects.push(ReturnedEffect{operation:"apply_scene_draft".into(),description:"Apply the authorized scene changes together after successful evaluation. Fetches read bounded data as the current caller.".into()});
+    Ok(rhai_context(
+        profile,
+        None,
+        std::collections::BTreeMap::from([(
+            phase.to_owned(),
+            PhaseDescription {
+                entries: vec![entry],
+                bindings: interface.metadata().clone(),
+            },
+        )]),
+    )?)
 }
-
-pub(crate) fn validate(source: &str) -> ScriptValidation {
-    let diagnostic = if source.len() > MAX_SCRIPT_BYTES {
-        Some((
-            "scene edit script exceeds 64 KiB".to_owned(),
-            rhai::Position::NONE,
-        ))
-    } else {
-        inspection_engine()
-            .compile(source)
-            .err()
-            .map(|error| (error.to_string(), error.position()))
-    };
-    ScriptValidation {
-        valid: diagnostic.is_none(),
-        diagnostics: diagnostic
-            .into_iter()
-            .map(|(message, position)| Diagnostic {
-                phase: DiagnosticPhase::Compile,
-                message,
-                line: position.line(),
-                column: position.position(),
-            })
-            .collect(),
-    }
+pub(crate) fn context() -> anyhow::Result<RhaiContext> {
+    context_for(&inspection_engine())
+}
+pub(crate) fn validate(source: &ScriptSource) -> anyhow::Result<ScriptValidation> {
+    let mut compiler = inspection_engine();
+    let result = source.check(&context_for(&compiler)?).and_then(|()| {
+        Host::SceneEdit
+            .validate(&mut compiler, &source.script)
+            .map(|_| ())
+    });
+    Ok(script_validation(result.err().into_iter().collect())?)
 }
 
 /// Run `source` against `scene` as `person` of `tenant` and apply what it changed: the
@@ -286,7 +239,13 @@ pub fn run(
     source: &str,
     fetch: Fetch,
 ) -> Result<SceneEdit, String> {
-    if source.len() > MAX_SCRIPT_BYTES {
+    let host = Host::SceneEdit;
+    if source.len()
+        > host.profile().phases[host.phase()]
+            .limits
+            .source_bytes
+            .get() as usize
+    {
         return Err("a script is at most 64 KiB".to_owned());
     }
     let draft = Arc::new(Mutex::new(Draft {
@@ -294,9 +253,9 @@ pub fn run(
         fetch_left: MAX_FETCH_BYTES,
         ..Draft::default()
     }));
-    let engine = engine(&draft, fetch);
-    let ast = engine
-        .compile(source)
+    let mut engine = engine(&draft, fetch);
+    let ast = Host::SceneEdit
+        .validate(&mut engine, source)
         .map_err(|error| format!("the script does not compile: {error}"))?;
     let value: Dynamic = engine
         .eval_ast(&ast)
@@ -331,16 +290,35 @@ mod tests {
     #[test]
     fn context_lists_the_real_bindings_and_validation_does_not_apply_effects() {
         let descriptor = context().unwrap();
-        let metadata = descriptor.bindings.to_string();
+        let phase = Host::SceneEdit.phase();
+        assert_eq!(
+            descriptor.profile.phases[phase].limits.source_bytes.get() as usize,
+            crate::contract::MAX_SCRIPT_BYTES
+        );
+        let metadata = descriptor.phases[phase].bindings.to_string();
         assert!(
             metadata.contains("fetch") && metadata.contains("put") && metadata.contains("Entity")
         );
         assert!(
-            validate("fetch(\"https://unused.invalid/source\"); throw \"not executed\";").valid
+            validate(&ScriptSource::new(
+                "fetch(\"https://unused.invalid/source\"); throw \"not executed\";"
+            ))
+            .unwrap()
+            .valid
         );
-        let invalid = validate("let valid = 1;\nif (");
+        let invalid = validate(&ScriptSource::new("let valid = 1;\nif (")).unwrap();
         assert!(!invalid.valid);
         assert!(invalid.diagnostics[0].line.is_some());
+        assert!(
+            !validate(&ScriptSource::new("eval(\"fetch(1)\")"))
+                .unwrap()
+                .valid
+        );
+        assert!(
+            !validate(&ScriptSource::new("fn deferred() { model() } deferred()"))
+                .unwrap()
+                .valid
+        );
     }
 
     #[test]
@@ -354,7 +332,8 @@ mod tests {
             module.to_str().unwrap()
         );
         let result = engine(&Arc::default(), no_fetch()).eval::<Dynamic>(&source);
-        assert!(result.unwrap_err().to_string().contains("Module not found"));
+        assert!(result.is_err());
+        assert!(!validate(&ScriptSource::new(source)).unwrap().valid);
     }
 
     fn tenant() -> TenantId {
